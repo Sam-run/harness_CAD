@@ -8,6 +8,8 @@ __pycache__/
 data/jobs/*
 data/scenes/*
 data/plans/*
+# 页面原型用的导出数据，含真实任务内容
+data/ui/
 artifacts/models/*
 artifacts/previews/*
 artifacts/logs/*
