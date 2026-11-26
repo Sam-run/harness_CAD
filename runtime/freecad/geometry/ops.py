@@ -156,7 +156,7 @@ def create_primitive(workdir: Path, a: dict) -> dict:
         obj.Radius = p["radius"]
     elif kind == "cone":
         obj.Radius1, obj.Radius2, obj.Height = p["radius1"], p["radius2"], p["height"]
-    pos =a.get("position") or {}
+    pos = a.get("position") or {}
     obj.Placement = Placement(Vector(pos.get("x", 0), pos.get("y", 0), pos.get("z", 0)), Rotation())
     recompute_checked(doc)
     summary = shape_summary(obj.Shape)
