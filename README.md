@@ -1,7 +1,6 @@
 # dsh-ai-cad
 
 DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL。
-阶段验证结论见 `docs/phase0.md`。
 
 ## 结构
 
@@ -101,7 +100,7 @@ cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q
 npm test
 ```
 
-`docs/phase0.md` 记录了尚未验证的一环：在 Harness 桌面应用里挂载 preset 并跑完整流程。前三步都通过但会话里工具不可用时，先查这一环。
+还有一环没有自动化覆盖：在 Harness 桌面应用里挂载 preset 并跑完整流程（`desktop` profile 只能由 Electron 应用管理，命令行无法启动）。前三步都通过但会话里工具不可用时，先查这一环。
 
 ## 开发
 
