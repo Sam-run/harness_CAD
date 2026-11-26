@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createJob, loadJob, updateJob, listJobs, JobError } from '../../lib/jobs.js'
-import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan } from '../../lib/tools.js'
+import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, reusablePlan } from '../../lib/tools.js'
 import { FAKE_ENV, PNG_BYTES, sha256Id, makeFetch, GOOD_SCENE, GOOD_PLAN, FAN_REQUEST } from './helpers/fake-kimi.js'
 
 async function workspace() {
@@ -204,6 +204,142 @@ test('cad_create_plan：返回给模型的文本带完整步骤；重新规划�
     assert.ok(text.includes(JSON.stringify(GOOD_PLAN.steps[1].arguments)))
     assert.match(text, /导出 FCStd、STEP、STL/)
     assert.match(text, /"expect_bbox_diameter_mm":1800/)
+  } finally {
+    await ws.cleanup()
+  }
+})
+
+// 建一个已经规划好的任务（状态 MODELING，带计划）
+async function plannedJob(ws) {
+  const analyze = makeAnalyzeImage({ getAttachments: () => ws.attachments, dataDir: ws.dataDir })
+  const confirm = makeConfirmDimensions({ dataDir: ws.dataDir })
+  const plan = makeCreatePlan({ dataDir: ws.dataDir })
+  const { job_id } = await withFakeGateway([JSON.stringify(GOOD_SCENE)], () => analyze.execute({ request: FAN_REQUEST }, {}))
+  await confirm.execute({ job_id, confirmations: [{ component_id: 'Shaft', name: 'diameter', value: 100 }] })
+  const first = await withFakeGateway([JSON.stringify(GOOD_PLAN)], () => plan.execute({ job_id }, {}))
+  assert.equal(first.ok, true, first.error)
+  return { job_id, plan, confirm }
+}
+
+test('cad_create_plan：已有有效计划时直接返回，不再调用 Kimi，也不改计划和保存时间', async () => {
+  const ws = await workspace()
+  try {
+    const { job_id, plan } = await plannedJob(ws)
+    const before = await loadJob(ws.dataDir, job_id)
+    const again = await withFakeGateway([], async (calls) => {
+      const r = await plan.execute({ job_id }, {})
+      assert.equal(calls.length, 0, '沿用计划不应该请求 Kimi')
+      return r
+    })
+    assert.equal(again.ok, true, again.error)
+    assert.equal(again.reused, true)
+    assert.equal(again.state, 'MODELING')
+    assert.deepEqual(again.plan, before.plan)
+    const after = await loadJob(ws.dataDir, job_id)
+    assert.equal(after.plan_at, before.plan_at)
+    assert.equal(after.updated_at, before.updated_at)
+
+    // 返回给模型的文本说明是沿用，并且仍带完整步骤，模型不需要为了拿步骤再规划一次
+    const text = plan.output.render({}, again)[0].text
+    assert.match(text, /直接沿用/)
+    for (const step of GOOD_PLAN.steps) assert.ok(text.includes(step.step_id) && text.includes(step.tool), step.step_id)
+  } finally {
+    await ws.cleanup()
+  }
+})
+
+test('cad_create_plan：replan 为 true 时丢弃已有计划重新规划，并清掉旧进度', async () => {
+  const ws = await workspace()
+  try {
+    const { job_id, plan } = await plannedJob(ws)
+    await updateJob(ws.dataDir, job_id, { progress: { s1: { status: 'COMPLETED', attempts: 1 } } })
+    const newPlan = { ...GOOD_PLAN, plan_id: 'fan-2' }
+    const r = await withFakeGateway([JSON.stringify(newPlan)], async (calls) => {
+      const out = await plan.execute({ job_id, replan: true }, {})
+      assert.equal(calls.length, 1)
+      return out
+    })
+    assert.equal(r.ok, true, r.error)
+    assert.equal(r.reused, undefined)
+    const job = await loadJob(ws.dataDir, job_id)
+    assert.equal(job.plan.plan_id, 'fan-2')
+    assert.deepEqual(job.progress, {})
+  } finally {
+    await ws.cleanup()
+  }
+})
+
+test('cad_create_plan：规划之后用户又确认了尺寸，旧计划作废，下次调用重新规划', async () => {
+  const ws = await workspace()
+  try {
+    const { job_id, plan, confirm } = await plannedJob(ws)
+    // 确认的时间戳要晚于计划保存时间
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const changed = await confirm.execute({ job_id, confirmations: [{ component_id: 'Shaft', name: 'diameter', value: 130 }] })
+    assert.equal(changed.ok, true)
+    assert.equal(reusablePlan(await loadJob(ws.dataDir, job_id)), null)
+
+    const newPlan = { ...GOOD_PLAN, plan_id: 'fan-3' }
+    const r = await withFakeGateway([JSON.stringify(newPlan)], async (calls) => {
+      const out = await plan.execute({ job_id }, {})
+      assert.equal(calls.length, 1, '尺寸变了必须重新规划')
+      return out
+    })
+    assert.equal(r.ok, true, r.error)
+    assert.equal((await loadJob(ws.dataDir, job_id)).plan.plan_id, 'fan-3')
+  } finally {
+    await ws.cleanup()
+  }
+})
+
+test('reusablePlan：只有带计划且正在执行的任务可以沿用；FAILED、没有计划、保存时间不明的都不行', () => {
+  const base = { plan: GOOD_PLAN, plan_at: '2026-01-01T00:00:10.000Z', confirmations: [], history: [] }
+  for (const state of ['MODELING', 'VALIDATING', 'EXPORTING', 'COMPLETED']) assert.equal(reusablePlan({ ...base, state }), GOOD_PLAN, state)
+  for (const state of ['CREATED', 'ANALYZING', 'PLANNING', 'FAILED', 'REPAIRING']) assert.equal(reusablePlan({ ...base, state }), null, state)
+  assert.equal(reusablePlan({ ...base, state: 'MODELING', plan: null }), null)
+  // 计划保存之前的确认不影响计划，之后的才会让它作废
+  const early = { component_id: 'Shaft', name: 'diameter', value: 1, at: '2026-01-01T00:00:05.000Z' }
+  const late = { ...early, at: '2026-01-01T00:00:20.000Z' }
+  assert.equal(reusablePlan({ ...base, state: 'MODELING', confirmations: [early] }), GOOD_PLAN)
+  assert.equal(reusablePlan({ ...base, state: 'MODELING', confirmations: [early, late] }), null)
+  // 旧记录没有 plan_at：用最近一次进入 MODELING 的时间；也没有就保守地重新规划
+  const old = { ...base, plan_at: null, state: 'MODELING' }
+  assert.equal(reusablePlan({ ...old, history: [{ at: '2026-01-01T00:00:10.000Z', state: 'MODELING' }] }), GOOD_PLAN)
+  assert.equal(reusablePlan(old), null)
+})
+
+test('cad_create_plan：用户中止时任务保持原状态，已有的计划不丢；其他失败仍然记成 FAILED', async () => {
+  const ws = await workspace()
+  try {
+    const { job_id, plan } = await plannedJob(ws)
+    // 重新规划到一半被用户中止：网关请求被取消
+    const controller = new AbortController()
+    const hang = (init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+    const oldFetch = globalThis.fetch
+    const saved = Object.fromEntries(Object.keys(FAKE_ENV).map((k) => [k, process.env[k]]))
+    Object.assign(process.env, FAKE_ENV)
+    globalThis.fetch = (_url, init) => {
+      setTimeout(() => controller.abort(), 5)
+      return hang(init)
+    }
+    let r
+    try {
+      r = await plan.execute({ job_id, replan: true }, { signal: controller.signal })
+    } finally {
+      globalThis.fetch = oldFetch
+      for (const [k, v] of Object.entries(saved)) (v === undefined ? delete process.env[k] : (process.env[k] = v))
+    }
+    assert.equal(r.ok, false)
+    assert.match(r.error, /请求已取消/)
+    const job = await loadJob(ws.dataDir, job_id)
+    assert.equal(job.state, 'MODELING')
+    assert.equal(job.error, null)
+    assert.equal(job.plan.plan_id, 'fan-1')
+
+    // 没有被中止的失败（这里是网关返回 500）照旧记成 FAILED
+    const broken = await withFakeGateway([new Response('boom', { status: 500 })], () => plan.execute({ job_id, replan: true }, {}))
+    assert.equal(broken.ok, false)
+    assert.equal((await loadJob(ws.dataDir, job_id)).state, 'FAILED')
   } finally {
     await ws.cleanup()
   }
