@@ -139,8 +139,15 @@ def create_primitive(workdir: Path, a: dict) -> dict:
     ensure_new_name(doc, a["component_name"])
     p = a["parameters"]
     kind = a["primitive_type"]
-    type_id = {"cylinder": "Part::Cylinder", "box": "Part::Box", "sphere": "Part::Sphere", "cone": "Part::Cone", "tube": "Part::Tube"}[kind]
-    obj = doc.addObject(type_id, a["component_name"])
+    if kind == "tube":
+        # FreeCAD 没有 Part::Tube 文档对象类型，BasicShapes 里的 makeTube 只返回 Shape，
+        # 所以用 Part::Feature 承载。这样创建出来的管体不能事后改尺寸，需要改就重新创建。
+        from BasicShapes.Shapes import makeTube
+        obj = doc.addObject("Part::Feature", a["component_name"])
+        obj.Shape = makeTube(p["outer_radius"], p["inner_radius"], p["height"])
+    else:
+        type_id = {"cylinder": "Part::Cylinder", "box": "Part::Box", "sphere": "Part::Sphere", "cone": "Part::Cone"}[kind]
+        obj = doc.addObject(type_id, a["component_name"])
     if kind == "cylinder":
         obj.Radius, obj.Height = p["radius"], p["height"]
     elif kind == "box":
@@ -149,9 +156,7 @@ def create_primitive(workdir: Path, a: dict) -> dict:
         obj.Radius = p["radius"]
     elif kind == "cone":
         obj.Radius1, obj.Radius2, obj.Height = p["radius1"], p["radius2"], p["height"]
-    elif kind == "tube":
-        obj.OuterRadius, obj.InnerRadius, obj.Height = p["outer_radius"], p["inner_radius"], p["height"]
-    pos = a.get("position") or {}
+    pos =a.get("position") or {}
     obj.Placement = Placement(Vector(pos.get("x", 0), pos.get("y", 0), pos.get("z", 0)), Rotation())
     recompute_checked(doc)
     summary = shape_summary(obj.Shape)
