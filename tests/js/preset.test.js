@@ -117,6 +117,42 @@ test('插件注册七个 Node 侧工具和一个 skill provider，工具名不�
   assert.match(def.content, /cad_create_plan/)
 })
 
+// Harness 的 ctx.tools.register 会拒绝子集之外的输出 Schema（例如 type 数组），拒绝后插件激活失败，
+// preset 会被标成 broken 并从下拉里消失。上面的假 ctx 不做这项检查，所以在这里按 Harness 的规则（见
+// @deepseek-ai/dsh-tools 的 json-schema）复核：只允许 type / oneOf / properties / required /
+// additionalProperties / items / enum / const 和注释类关键字，type 必须是单个字符串。
+const ALLOWED_KEYS = new Set(['type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const', 'description', 'title', 'default', 'examples'])
+const SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'])
+
+function schemaViolations(node, path = 'schema') {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return [`${path} 必须是对象`]
+  const out = []
+  for (const key of Object.keys(node)) if (!ALLOWED_KEYS.has(key)) out.push(`${path}.${key} 不在 Harness 支持的关键字里`)
+  if ('type' in node && !(typeof node.type === 'string' && SCHEMA_TYPES.has(node.type))) out.push(`${path}.type 必须是单个类型字符串（不支持数组）`)
+  if ('type' in node && 'oneOf' in node) out.push(`${path} 不能同时有 type 和 oneOf`)
+  if ('oneOf' in node) {
+    if (!Array.isArray(node.oneOf) || node.oneOf.length < 2) out.push(`${path}.oneOf 至少要有两个分支`)
+    else node.oneOf.forEach((branch, i) => out.push(...schemaViolations(branch, `${path}.oneOf[${i}]`)))
+  }
+  for (const [key, child] of Object.entries(node.properties ?? {})) out.push(...schemaViolations(child, `${path}.properties.${key}`))
+  if (node.items !== undefined) out.push(...schemaViolations(node.items, `${path}.items`))
+  for (const key of node.required ?? []) if (!(key in (node.properties ?? {}))) out.push(`${path}.required 里的 ${key} 不在 properties 中`)
+  return out
+}
+
+test('所有 Node 侧工具的输出 Schema 都在 Harness 支持的子集内，否则 preset 激活失败、下拉里看不到', () => {
+  const { ctx, tools } = fakeCtx()
+  apply(ctx, { syncIntervalMs: 0 })
+  assert.equal(tools.length, 7)
+  for (const t of tools) {
+    assert.equal(typeof t.output?.render, 'function', `${t.name} 缺少 output.render`)
+    assert.deepEqual(schemaViolations(t.output.schema), [], t.name)
+  }
+  // 校验器本身要能抓到出事的写法
+  assert.ok(schemaViolations({ type: 'object', properties: { error: { type: ['string', 'null'] } } }).length > 0)
+  assert.deepEqual(schemaViolations({ type: 'object', properties: { error: { oneOf: [{ type: 'string' }, { type: 'null' }] } } }), [])
+})
+
 test('clientOnly 时不注册任何工具', () => {
   const { ctx, tools } = fakeCtx()
   apply(ctx, { clientOnly: true })
