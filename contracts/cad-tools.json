@@ -1,0 +1,160 @@
+{
+  "description": "FreeCAD MCP 工具的参数契约（设计文档 9.1）。单位统一为 mm 和度，Z 轴为旋转轴。CADPlan 的 steps[].arguments 按这里校验；mcp/freecad-mcp 的 pydantic 模型必须与它一致（tests/py 里有一致性测试）",
+  "tools": {
+    "cad_create_document": {
+      "priority": "P0",
+      "description": "创建 CAD 文档（FCStd），并把全局参数写入 Params 表格。必须是计划的第一步",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document"],
+        "properties": {
+          "document": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$", "description": "文档名，也是文件名" },
+          "parameters": { "type": "object", "additionalProperties": { "type": "number" }, "description": "全局参数，写入 Params 表格" },
+          "overwrite": { "type": "boolean", "description": "文件已存在时是否覆盖，覆盖需用户确认" }
+        }
+      }
+    },
+    "cad_create_primitive": {
+      "priority": "P0",
+      "description": "创建基础几何体组件。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "component_name", "primitive_type", "parameters"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "primitive_type": { "type": "string", "enum": ["cylinder", "box", "sphere", "cone", "tube"] },
+          "parameters": { "type": "object", "additionalProperties": { "type": "number" } },
+          "position": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } },
+            "description": "底面中心位置 mm，默认原点，轴线沿 Z"
+          }
+        }
+      }
+    },
+    "cad_create_blade": {
+      "priority": "P0",
+      "description": "创建一片扭转叶片：多个翼型截面沿径向放样。叶片根部在 hub_radius，尖部在 tip_radius，沿 Z 轴方向的叶片中心线位于 z=0",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "component_name", "hub_radius", "tip_radius", "root_chord", "tip_chord", "thickness_ratio", "twist_deg"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "hub_radius": { "type": "number", "exclusiveMinimum": 0 },
+          "tip_radius": { "type": "number", "exclusiveMinimum": 0 },
+          "root_chord": { "type": "number", "exclusiveMinimum": 0, "description": "根部弦长 mm" },
+          "tip_chord": { "type": "number", "exclusiveMinimum": 0, "description": "尖部弦长 mm" },
+          "thickness_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.4, "description": "厚度与弦长之比" },
+          "twist_deg": { "type": "number", "description": "从根部到尖部的总扭转角，度" },
+          "sections": { "type": "integer", "minimum": 2, "maximum": 12, "description": "放样截面数，默认 5" },
+          "overlap_into_hub": { "type": "number", "minimum": 0, "description": "叶根向轮毂内延伸 mm，保证融合后是同一实体，默认 5" }
+        }
+      }
+    },
+    "cad_create_pattern": {
+      "priority": "P0",
+      "description": "把一个组件绕 Z 轴做圆周阵列",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "source_component", "count"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$", "description": "阵列结果名，默认 <源组件>_Pattern" },
+          "source_component": { "type": "string" },
+          "count": { "type": "integer", "minimum": 2, "maximum": 1000 },
+          "angle_deg": { "type": "number", "exclusiveMinimum": 0, "maximum": 360, "description": "总角度，默认 360" }
+        }
+      }
+    },
+    "cad_assemble": {
+      "priority": "P0",
+      "description": "把多个组件装配为一个装配体（融合为单一实体或保留为复合体）",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "assembly_name", "components"],
+        "properties": {
+          "document": { "type": "string" },
+          "assembly_name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$" },
+          "components": { "type": "array", "minItems": 2, "items": { "type": "string" } },
+          "mode": { "type": "string", "enum": ["fuse", "compound"], "description": "fuse 融合为一个实体（默认），compound 保持独立实体" }
+        }
+      }
+    },
+    "cad_modify_component": {
+      "priority": "P0",
+      "description": "修改组件或全局参数并重新计算。component_name 为 Params 时修改全局参数",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "component_name", "parameters"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string" },
+          "parameters": { "type": "object", "additionalProperties": { "type": "number" } }
+        }
+      }
+    },
+    "cad_validate": {
+      "priority": "P0",
+      "description": "几何质量检查：Shape 有效性、实体数量、体积、包围盒，并与期望值对账",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string", "description": "只检查这个组件；不填则检查文档里的最终组件" },
+          "expect_solids": { "type": "integer", "minimum": 1 },
+          "expect_bbox_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 }
+        }
+      }
+    },
+    "cad_export": {
+      "priority": "P0",
+      "description": "导出模型并检查文件存在、可读、可重新导入",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "formats"],
+        "properties": {
+          "document": { "type": "string" },
+          "formats": { "type": "array", "minItems": 1, "items": { "type": "string", "enum": ["FCStd", "STEP", "STL"] }, "uniqueItems": true },
+          "component_name": { "type": "string", "description": "导出这个组件；不填则导出最终组件" },
+          "overwrite": { "type": "boolean" }
+        }
+      }
+    },
+    "cad_render_preview": {
+      "priority": "P0",
+      "description": "渲染模型预览图（四个视角）",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document"],
+        "properties": {
+          "document": { "type": "string" },
+          "views": { "type": "array", "items": { "type": "string", "enum": ["iso", "front", "side", "top"] }, "uniqueItems": true }
+        }
+      }
+    },
+    "cad_get_job": {
+      "priority": "P0",
+      "description": "查询异步任务状态和结果。不进入 CADPlan，由执行方在每个工具返回 job_id 后调用",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["job_id"],
+        "properties": { "job_id": { "type": "string" } }
+      }
+    }
+  }
+}

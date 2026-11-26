@@ -1,0 +1,445 @@
+"""CAD 操作的实现：每个函数对应一个 MCP 工具，在 FreeCAD 自带 Python 里运行。
+
+约定：
+- 文档保存在 <workdir>/<document>.FCStd，每个操作都是"打开 -> 修改 -> 重算 -> 保存"，状态全在文件里。
+- 参数全部来自 Pydantic 校验过的 JSON，这里不执行任何传入的代码。
+- 任何失败都抛 CadError，消息直接给用户看；成功返回可 JSON 序列化的字典。
+- 单位 mm，角度度，Z 为旋转轴。
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import FreeCAD
+import Part
+from FreeCAD import Placement, Rotation, Vector
+
+sys.path.insert(0, str(Path(__file__).parent))
+from blade import make_blade_shape  # noqa: E402
+
+PARAMS_SHEET = "Params"
+FINAL_PROPERTY = "AiCadFinal"  # 记录"最终组件"的文档属性，导出和校验默认用它
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+
+class CadError(Exception):
+    """可以直接展示给用户的错误。"""
+
+
+# ---------------------------------------------------------------- 文档读写
+
+def doc_path(workdir: Path, document: str) -> Path:
+    if not NAME_RE.match(document):
+        raise CadError(f"文档名 {document!r} 不合法")
+    path = (workdir / f"{document}.FCStd").resolve()
+    if workdir.resolve() not in path.parents:
+        raise CadError("文档路径越界")
+    return path
+
+
+def open_doc(workdir: Path, document: str):
+    path = doc_path(workdir, document)
+    if not path.exists():
+        raise CadError(f"文档 {document} 不存在，请先创建")
+    return FreeCAD.openDocument(str(path))
+
+
+def save_doc(doc, workdir: Path, document: str) -> Path:
+    path = doc_path(workdir, document)
+    doc.saveAs(str(path))
+    FreeCAD.closeDocument(doc.Name)
+    return path
+
+
+def recompute_checked(doc) -> None:
+    """重算并检查对象状态，任何对象出错都算失败，避免"提交成功被当成建模成功"。"""
+    doc.recompute()
+    bad = [f"{o.Label}: {', '.join(s for s in o.State if s != 'Touched')}" for o in doc.Objects
+           if any(s in ("Invalid",) or s.startswith("Error") for s in o.State)]
+    if bad:
+        raise CadError("重新计算失败：" + "；".join(bad))
+
+
+def get_obj(doc, name: str):
+    """先按内部名找，找不到再按标签找。Draft 阵列这类对象的内部名由 FreeCAD 决定，标签才是我们起的名字。"""
+    obj = doc.getObject(name)
+    if obj is None:
+        matches = doc.getObjectsByLabel(name)
+        obj = matches[0] if matches else None
+    if obj is None:
+        raise CadError(f"组件 {name} 不存在")
+    return obj
+
+
+def ensure_new_name(doc, name: str) -> None:
+    if doc.getObject(name) is not None or doc.getObjectsByLabel(name):
+        raise CadError(f"组件 {name} 已存在")
+
+
+def shape_summary(shape) -> dict[str, Any]:
+    bb = shape.BoundBox
+    return {
+        "valid": bool(shape.isValid()),
+        "solids": len(shape.Solids),
+        "volume_mm3": round(shape.Volume, 3),
+        "bbox_mm": {"x": round(bb.XLength, 3), "y": round(bb.YLength, 3), "z": round(bb.ZLength, 3)},
+    }
+
+
+def final_component(doc, requested: str | None = None):
+    if requested:
+        return get_obj(doc, requested)
+    name = getattr(doc, FINAL_PROPERTY, None) if FINAL_PROPERTY in doc.PropertiesList else None
+    if name:
+        return get_obj(doc, name)
+    shapes = [o for o in doc.Objects if hasattr(o, "Shape") and o.TypeId != "Spreadsheet::Sheet"]
+    if not shapes:
+        raise CadError("文档里还没有任何几何组件")
+    return shapes[-1]
+
+
+def set_final(doc, obj) -> None:
+    if FINAL_PROPERTY not in doc.PropertiesList:
+        doc.addProperty("App::PropertyString", FINAL_PROPERTY, "AiCad", "最终组件")
+    setattr(doc, FINAL_PROPERTY, obj.Label)
+
+
+# ---------------------------------------------------------------- 工具实现
+
+def create_document(workdir: Path, a: dict) -> dict:
+    path = doc_path(workdir, a["document"])
+    if path.exists() and not a.get("overwrite"):
+        raise CadError(f"文件 {path.name} 已存在。覆盖需要用户确认，确认后带 overwrite=true 重新调用")
+    doc = FreeCAD.newDocument(a["document"])
+    sheet = doc.addObject("Spreadsheet::Sheet", PARAMS_SHEET)
+    for row, (key, value) in enumerate((a.get("parameters") or {}).items(), start=1):
+        sheet.set(f"A{row}", key)
+        sheet.set(f"B{row}", repr(float(value)))
+        sheet.setAlias(f"B{row}", key)
+    recompute_checked(doc)
+    save_doc(doc, workdir, a["document"])
+    return {"document": a["document"], "path": str(path), "parameters": a.get("parameters") or {}}
+
+
+def _bind(obj, prop: str, alias: str, params: dict) -> None:
+    """属性绑定到 Params 表格的同名参数，改参数后可重算。"""
+    if alias in params:
+        obj.setExpression(prop, f"{PARAMS_SHEET}.{alias}")
+
+
+def create_primitive(workdir: Path, a: dict) -> dict:
+    doc = open_doc(workdir, a["document"])
+    ensure_new_name(doc, a["component_name"])
+    p = a["parameters"]
+    kind = a["primitive_type"]
+    type_id = {"cylinder": "Part::Cylinder", "box": "Part::Box", "sphere": "Part::Sphere", "cone": "Part::Cone", "tube": "Part::Tube"}[kind]
+    obj = doc.addObject(type_id, a["component_name"])
+    if kind == "cylinder":
+        obj.Radius, obj.Height = p["radius"], p["height"]
+    elif kind == "box":
+        obj.Length, obj.Width, obj.Height = p["length"], p["width"], p["height"]
+    elif kind == "sphere":
+        obj.Radius = p["radius"]
+    elif kind == "cone":
+        obj.Radius1, obj.Radius2, obj.Height = p["radius1"], p["radius2"], p["height"]
+    elif kind == "tube":
+        obj.OuterRadius, obj.InnerRadius, obj.Height = p["outer_radius"], p["inner_radius"], p["height"]
+    pos = a.get("position") or {}
+    obj.Placement = Placement(Vector(pos.get("x", 0), pos.get("y", 0), pos.get("z", 0)), Rotation())
+    recompute_checked(doc)
+    summary = shape_summary(obj.Shape)
+    if not summary["valid"] or summary["solids"] != 1:
+        raise CadError(f"{a['component_name']} 几何无效：{summary}")
+    set_final(doc, obj)
+    save_doc(doc, workdir, a["document"])
+    return {"component": a["component_name"], "type": kind, **summary}
+
+
+class BladeProxy:
+    """叶片是 FeaturePython：几何由属性生成，重算时读取 Params，改参数后自动更新。"""
+
+    def __init__(self, obj):
+        obj.Proxy = self
+        for name, default in (("HubRadius", 250.0), ("TipRadius", 900.0), ("RootChord", 100.0), ("TipChord", 80.0),
+                              ("ThicknessRatio", 0.12), ("TwistDeg", 25.0), ("OverlapIntoHub", 5.0)):
+            obj.addProperty("App::PropertyFloat", name, "Blade", name)
+            setattr(obj, name, default)
+        obj.addProperty("App::PropertyInteger", "Sections", "Blade", "Sections")
+        obj.Sections = 5
+
+    def execute(self, obj):
+        obj.Shape = make_blade_shape(obj.HubRadius, obj.TipRadius, obj.RootChord, obj.TipChord,
+                                     obj.ThicknessRatio, obj.TwistDeg, obj.Sections, obj.OverlapIntoHub)
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        return None
+
+
+def attach_blade_proxy(obj) -> None:
+    """重新打开 FCStd 后，FeaturePython 的 Proxy 需要重新挂上才能重算。"""
+    if getattr(obj, "Proxy", None) is None or not hasattr(obj.Proxy, "execute"):
+        obj.Proxy = BladeProxy.__new__(BladeProxy)
+
+
+def create_blade(workdir: Path, a: dict) -> dict:
+    doc = open_doc(workdir, a["document"])
+    ensure_new_name(doc, a["component_name"])
+    obj = doc.addObject("Part::FeaturePython", a["component_name"])
+    BladeProxy(obj)
+    obj.HubRadius, obj.TipRadius = a["hub_radius"], a["tip_radius"]
+    obj.RootChord, obj.TipChord = a["root_chord"], a["tip_chord"]
+    obj.ThicknessRatio, obj.TwistDeg = a["thickness_ratio"], a["twist_deg"]
+    obj.Sections = a.get("sections", 5)
+    obj.OverlapIntoHub = a.get("overlap_into_hub", 5.0)
+    params = _params(doc)
+    # 与全局参数同名时自动绑定：叶尖半径 = 风扇直径/2，叶根半径 = 轮毂直径/2，扭转角 = twist
+    if "fan_diameter" in params and abs(params["fan_diameter"] / 2 - a["tip_radius"]) < 1e-6:
+        obj.setExpression("TipRadius", f"{PARAMS_SHEET}.fan_diameter / 2")
+    if "hub_diameter" in params and abs(params["hub_diameter"] / 2 - a["hub_radius"]) < 1e-6:
+        obj.setExpression("HubRadius", f"{PARAMS_SHEET}.hub_diameter / 2")
+    if "twist" in params and abs(params["twist"] - a["twist_deg"]) < 1e-6:
+        obj.setExpression("TwistDeg", f"{PARAMS_SHEET}.twist")
+    recompute_checked(doc)
+    summary = shape_summary(obj.Shape)
+    if not summary["valid"] or summary["solids"] != 1 or summary["volume_mm3"] <= 0:
+        raise CadError(f"叶片几何无效：{summary}")
+    set_final(doc, obj)
+    bound = sorted(e[0] for e in obj.ExpressionEngine)  # save_doc 会关闭文档，对象随之销毁，所以先取值
+    save_doc(doc, workdir, a["document"])
+    return {"component": a["component_name"], "bound_to_params": bound, **summary}
+
+
+def _sheet_rows(doc) -> dict[str, int]:
+    """参数名 -> 行号。字符串单元格的内容带一个前导单引号（FreeCAD 的文本标记），读取时要去掉。"""
+    sheet = doc.getObject(PARAMS_SHEET)
+    rows: dict[str, int] = {}
+    if sheet is None:
+        return rows
+    row = 1
+    while True:
+        key = sheet.getContents(f"A{row}").lstrip("'")
+        if not key:
+            break
+        rows[key] = row
+        row += 1
+    return rows
+
+
+def _params(doc) -> dict[str, float]:
+    sheet = doc.getObject(PARAMS_SHEET)
+    out: dict[str, float] = {}
+    for key, row in _sheet_rows(doc).items():
+        try:
+            out[key] = float(sheet.getContents(f"B{row}"))
+        except ValueError:
+            pass
+    return out
+
+
+def create_pattern(workdir: Path, a: dict) -> dict:
+    import Draft
+
+    doc = open_doc(workdir, a["document"])
+    source = get_obj(doc, a["source_component"])
+    name = a.get("component_name") or f"{a['source_component']}_Pattern"
+    ensure_new_name(doc, name)
+    array = Draft.make_polar_array(source, number=a["count"], angle=a.get("angle_deg", 360.0), use_link=False)
+    array.Label = name
+    array.Fuse = False
+    # 阵列数量与 Params.blade_count 同值时绑定，之后改参数即可重算
+    params = _params(doc)
+    if "blade_count" in params and int(params["blade_count"]) == a["count"]:
+        array.setExpression("NumberPolar", f"{PARAMS_SHEET}.blade_count")
+    recompute_checked(doc)
+    summary = shape_summary(array.Shape)
+    if not summary["valid"] or summary["solids"] != a["count"] and a.get("angle_deg", 360.0) == 360.0:
+        raise CadError(f"阵列结果与期望不符：期望 {a['count']} 个实体，实际 {summary['solids']}，valid={summary['valid']}")
+    set_final(doc, array)
+    save_doc(doc, workdir, a["document"])
+    return {"component": name, "count": a["count"], **summary}
+
+
+def assemble(workdir: Path, a: dict) -> dict:
+    doc = open_doc(workdir, a["document"])
+    ensure_new_name(doc, a["assembly_name"])
+    parts = [get_obj(doc, n) for n in a["components"]]
+    if a.get("mode", "fuse") == "fuse":
+        obj = doc.addObject("Part::MultiFuse", a["assembly_name"])
+        obj.Shapes = parts
+    else:
+        obj = doc.addObject("Part::Compound", a["assembly_name"])
+        obj.Links = parts
+    recompute_checked(doc)
+    summary = shape_summary(obj.Shape)
+    if not summary["valid"]:
+        raise CadError(f"装配结果无效：{summary}")
+    set_final(doc, obj)
+    save_doc(doc, workdir, a["document"])
+    return {"component": a["assembly_name"], "mode": a.get("mode", "fuse"), **summary}
+
+
+def modify_component(workdir: Path, a: dict) -> dict:
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    name = a["component_name"]
+    changed: dict[str, float] = {}
+    if name == PARAMS_SHEET:
+        sheet = get_obj(doc, PARAMS_SHEET)
+        params = _params(doc)
+        row_of = _sheet_rows(doc)
+        for key, value in a["parameters"].items():
+            if key not in row_of:
+                raise CadError(f"全局参数 {key} 不存在。现有参数：{', '.join(sorted(params)) or '无'}")
+            sheet.set(f"B{row_of[key]}", repr(float(value)))
+            changed[key] = value
+    else:
+        obj = get_obj(doc, name)
+        for key, value in a["parameters"].items():
+            if key not in obj.PropertiesList:
+                raise CadError(f"组件 {name} 没有参数 {key}")
+            if obj.getTypeIdOfProperty(key) == "App::PropertyInteger":
+                if int(value) != value:
+                    raise CadError(f"参数 {key} 必须是整数")
+                value = int(value)
+            if any(e[0] == key for e in obj.ExpressionEngine):
+                raise CadError(f"{name}.{key} 由全局参数驱动，请改 Params 里对应的参数")
+            setattr(obj, key, value)
+            changed[key] = value
+    recompute_checked(doc)
+    final = final_component(doc)
+    summary = shape_summary(final.Shape)
+    if not summary["valid"]:
+        raise CadError(f"修改后几何无效：{summary}，原文件未被覆盖")
+    final_name = final.Label
+    save_doc(doc, workdir, a["document"])
+    return {"changed": changed, "final_component": final_name, **summary}
+
+
+def validate(workdir: Path, a: dict) -> dict:
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    doc.recompute()
+    obj = final_component(doc, a.get("component_name"))
+    summary = shape_summary(obj.Shape)
+    failures: list[str] = []
+    if not summary["valid"]:
+        failures.append("Shape 无效")
+    if summary["volume_mm3"] <= 0:
+        failures.append("体积必须大于 0")
+    if a.get("expect_solids") is not None and summary["solids"] != a["expect_solids"]:
+        failures.append(f"实体数量 {summary['solids']}，期望 {a['expect_solids']}")
+    if a.get("expect_bbox_diameter_mm") is not None:
+        tol = a.get("bbox_tolerance_ratio") if a.get("bbox_tolerance_ratio") is not None else 0.02
+        expected = a["expect_bbox_diameter_mm"]
+        for axis in ("x", "y"):
+            actual = summary["bbox_mm"][axis]
+            if abs(actual - expected) > expected * tol:
+                failures.append(f"包围盒 {axis.upper()} 方向 {actual:g} mm，期望 {expected:g} mm（容差 {tol:.1%}）")
+    component_name = obj.Label  # 关闭文档后对象会被销毁，先取出名字
+    FreeCAD.closeDocument(doc.Name)
+    report = {"component": component_name, "passed": not failures, "failures": failures, **summary}
+    if failures:
+        raise CadError("几何检查未通过：" + "；".join(failures))
+    return report
+
+
+def _export_one(obj, fmt: str, target: Path) -> dict:
+    import Mesh
+    import MeshPart
+
+    if fmt == "STEP":
+        Part.export([obj], str(target))
+    elif fmt == "STL":
+        mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=0.5, AngularDeflection=0.3)
+        mesh.write(str(target))
+    return {"format": fmt, "path": str(target)}
+
+
+def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
+    """导出后检查：文件存在、非空、可读、可重新导入（设计文档 13.9）。"""
+    if not path.exists() or path.stat().st_size == 0:
+        raise CadError(f"{fmt} 文件没有生成或为空：{path.name}")
+    info: dict[str, Any] = {"format": fmt, "path": str(path), "bytes": path.stat().st_size}
+    if fmt == "STEP":
+        shape = Part.read(str(path))
+        info.update(reimport_solids=len(shape.Solids), reimport_valid=bool(shape.isValid()))
+        if not shape.isValid() or not shape.Solids:
+            raise CadError("STEP 重新导入后几何无效")
+        if expected_solids is not None and len(shape.Solids) != expected_solids:
+            raise CadError(f"STEP 重新导入实体数 {len(shape.Solids)}，期望 {expected_solids}")
+    elif fmt == "STL":
+        import Mesh
+
+        mesh = Mesh.Mesh(str(path))
+        info.update(reimport_facets=mesh.CountFacets, reimport_closed=bool(mesh.isSolid()))
+        if mesh.CountFacets == 0:
+            raise CadError("STL 重新导入后没有面片")
+    elif fmt == "FCStd":
+        reopened = FreeCAD.openDocument(str(path))
+        try:
+            reopened.recompute()
+            info.update(reimport_objects=len(reopened.Objects))
+            if not reopened.Objects:
+                raise CadError("FCStd 重新打开后没有对象")
+        finally:
+            FreeCAD.closeDocument(reopened.Name)
+    return info
+
+
+def export(workdir: Path, a: dict) -> dict:
+    export_dir = workdir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    targets = {"FCStd": export_dir / f"{a['document']}.FCStd", "STEP": export_dir / f"{a['document']}.step", "STL": export_dir / f"{a['document']}.stl"}
+    existing = [t.name for f, t in targets.items() if f in a["formats"] and t.exists()]
+    if existing and not a.get("overwrite"):
+        raise CadError(f"文件已存在：{', '.join(existing)}。覆盖需要用户确认，确认后带 overwrite=true 重新调用")
+
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    doc.recompute()
+    obj = final_component(doc, a.get("component_name"))
+    expected_solids = len(obj.Shape.Solids)
+    results = []
+    for fmt in a["formats"]:
+        if fmt == "FCStd":
+            doc.saveCopy(str(targets["FCStd"]))
+        else:
+            _export_one(obj, fmt, targets[fmt])
+    component_name = obj.Label
+    FreeCAD.closeDocument(doc.Name)
+    for fmt in a["formats"]:
+        results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None))
+    return {"files": results, "component": component_name}
+
+
+def render_preview(workdir: Path, a: dict) -> dict:
+    raise CadError("cad_render_preview 尚未实现，计划在 Phase 4 用导出的 STL 在 Blender 里渲染")
+
+
+HANDLERS = {
+    "cad_create_document": create_document,
+    "cad_create_primitive": create_primitive,
+    "cad_create_blade": create_blade,
+    "cad_create_pattern": create_pattern,
+    "cad_assemble": assemble,
+    "cad_modify_component": modify_component,
+    "cad_validate": validate,
+    "cad_export": export,
+    "cad_render_preview": render_preview,
+}

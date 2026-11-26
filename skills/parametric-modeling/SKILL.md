@@ -1,0 +1,30 @@
+---
+name: parametric-modeling
+description: FreeCAD 参数化建模约定：全局参数表、组件独立建模再装配、改参数后重算。用户要求修改已建模型的参数（如叶片数量、风扇直径），或需要了解模型的可编辑结构时加载。
+---
+
+## 模型的可编辑结构
+
+每个 FCStd 文档里：
+
+- `Params`（Spreadsheet）：全局参数，建文档时由 CADPlan 的 `parameters` 写入，例如 `fan_diameter`、`hub_diameter`、`blade_count`。
+- 各组件是独立的对象（`Hub`、`Shaft`、`Blade` 等），先独立建模，再由 `cad_assemble` 装配为最终组件。
+- 对象之间保留依赖，改参数后可以重新计算。
+
+直接给对象赋 `Part.Shape` 只是几何结果，没有特征树，不算完整的参数化模型。本项目的工具会尽量保留参数和依赖，做不到时会在返回里写明。
+
+## 修改参数
+
+用户要改参数（例如"叶片改成 20 片"）：
+
+1. 确认要改的是哪个参数、新值多少。新值必须是用户明确给出的数，不要自己选。
+2. 调用 `mcp__freecad__cad_modify_component`：`component_name` 为 `Params` 时改全局参数，否则改对应组件。
+3. 轮询 `cad_get_job` 到完成。
+4. 重新调用 `mcp__freecad__cad_validate`，用新的期望值核对（叶片数变了，期望的实体数和体积也可能变）。
+5. 需要新文件时再调用 `mcp__freecad__cad_export`。覆盖已有文件前要问用户。
+
+## 注意
+
+- 不要为了改一个参数而重建整个模型，优先用 `cad_modify_component`。
+- 修改失败时保留原模型，告诉用户失败原因，不要假装改成功。
+- 用户要求的修改超出现有工具能力时（例如换叶型），如实说明，不要想办法执行任意代码。

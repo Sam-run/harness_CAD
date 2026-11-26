@@ -1,0 +1,126 @@
+// cordis.patch.yml 是"建模只走受控工具"的执行点：preset 里没有 shell、文件写入和子智能体类插件。
+// 这里按文本检查，防止有人把它们加回来而不自知。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { apply, inject, name, parseSkill, resolveDataDir } from '../../index.js'
+import { PROVIDER_NAME } from '../../lib/skill-provider.js'
+
+const root = new URL('../../', import.meta.url)
+const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
+const body = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
+const pluginNames = [...body.matchAll(/^\s*name:\s*'?([^'\s]+)'?\s*$/gm)].map((m) => m[1])
+
+test('只声明一个 preset，并挂载本 bundle', () => {
+  assert.match(body, /id:\s*preset-ai-cad/)
+  assert.match(body, /name:\s*'@deepseek-ai\/dsh-agent-preset'/)
+  assert.match(body, /id:\s*ai-cad\s*\n\s*name:\s*dsh-ai-cad/)
+  const rows = [...body.matchAll(/^\s{4}- id:\s*(\S+)/gm)].map((m) => m[1])
+  assert.deepEqual(rows, ['preset-ai-cad'], '不能有全局条目，工具只能挂在 preset 里')
+})
+
+test('preset 里没有 shell、终端、子智能体、工作流和插件管理类插件', () => {
+  const forbidden = [/tool-bash/, /tool-pwsh/, /terminal/, /tool-subagent/, /tool-workflow/, /workflow-ptc/, /tool-ralph/, /tool-cordis/, /plugin-manager/, /tool-web/]
+  for (const n of pluginNames) for (const p of forbidden) assert.doesNotMatch(n, p, `${n} 不能挂在 AI CAD preset 里`)
+})
+
+test('tool-fs 只开 read_image', () => {
+  const block = /name:\s*'@deepseek-ai\/dsh-tool-fs'\s*\n\s*config:\s*\n((?:\s+\w+:.*\n)+)/.exec(`${body}\n`)
+  assert.ok(block, 'tool-fs 配置存在')
+  const config = Object.fromEntries([...block[1].matchAll(/(\w+):\s*(\w+)/g)].map((m) => [m[1], m[2]]))
+  assert.deepEqual(config, { read: 'false', readImage: 'true', write: 'false', edit: 'false' })
+})
+
+test('只挂一个 MCP 服务 freecad，用 stdio 启动本项目 venv 里的 Python，且不通过 env 传密钥', () => {
+  const mcpRows = body.match(/name:\s*'@deepseek-ai\/dsh-mcp-client'/g) ?? []
+  assert.equal(mcpRows.length, 1)
+  assert.match(body, /serverName:\s*freecad/)
+  assert.match(body, /transport:\s*stdio/)
+  assert.match(body, /command:\s*\/.*\/mcp\/freecad-mcp\/\.venv\/bin\/python/)
+  assert.doesNotMatch(body, /\benv:/, 'MCP 不应显式传环境变量')
+  assert.doesNotMatch(body, /llm_key|api[_-]?key|secret|token/i)
+})
+
+test('persona 要求：不写脚本、尺寸必须确认、已提交不等于成功', () => {
+  assert.match(body, /不写 Scene 和 Plan，也不写任何 CAD 脚本/)
+  assert.match(body, /estimated 或 unknown/)
+  assert.match(body, /已提交.*不等于建模成功/)
+  assert.match(body, /覆盖已有文件前先用 ask_user/)
+})
+
+test('五个 Skill 都存在，frontmatter 合法，目录名与 name 一致，并在 preset 里启用 skill 工具', () => {
+  const dirs = readdirSync(new URL('skills/', root)).sort()
+  assert.deepEqual(dirs, ['cad-planning', 'cad-validation', 'mechanical-analysis', 'mechanical-vision', 'parametric-modeling'])
+  for (const dir of dirs) {
+    const skill = parseSkill(readFileSync(new URL(`skills/${dir}/SKILL.md`, root), 'utf8'))
+    assert.equal(skill.name, dir)
+    assert.ok(skill.description.length > 20)
+    assert.ok(skill.content.length > 200, `${dir} 不能是空壳`)
+  }
+  assert.ok(pluginNames.includes('@deepseek-ai/dsh-tool-skill'))
+})
+
+test('Kimi 的提示词放在 prompts/，不在 skills/ 下，主模型加载不到', () => {
+  for (const f of ['scene.md', 'plan.md']) {
+    const text = readFileSync(new URL(`prompts/${f}`, root), 'utf8')
+    assert.ok(text.length > 300)
+    assert.doesNotMatch(text, /^---\n/)
+  }
+  assert.ok(!existsSync(new URL('skills/scene', root)))
+})
+
+test('Skill 里引用的 FreeCAD 工具名带 mcp__freecad__ 前缀，且都是已定义的工具', () => {
+  const tools = Object.keys(JSON.parse(readFileSync(new URL('contracts/cad-tools.json', root), 'utf8')).tools)
+  const text = readdirSync(new URL('skills/', root)).map((d) => readFileSync(new URL(`skills/${d}/SKILL.md`, root), 'utf8')).join('\n')
+  const used = new Set([...text.matchAll(/mcp__freecad__(\w+)/g)].map((m) => m[1]))
+  assert.ok(used.size > 0)
+  for (const t of used) assert.ok(tools.includes(t), `${t} 不在 contracts/cad-tools.json`)
+})
+
+test('package.json 随包发布运行所需目录，并锁定 dsh 版本范围', () => {
+  const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'))
+  for (const entry of ['lib', 'contracts', 'prompts', 'skills', 'mcp', 'cordis.patch.yml', 'index.js']) assert.ok(pkg.files.includes(entry), `files 缺少 ${entry}`)
+  assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
+  assert.match(pkg.engines.dsh, /0\.2\.2-rc\.5/)
+  assert.equal(pkg.dependencies, undefined, 'Node 侧不引入依赖')
+})
+
+function fakeCtx({ withAttachments = true } = {}) {
+  const tools = []
+  const providers = []
+  const make = () => ({ get: (k) => (k === 'attachments' ? { imageHostPath: () => '/x' } : undefined), tools: { register: (t) => tools.push(t) } })
+  const ctx = {
+    ...make(),
+    inject(keys, cb) {
+      if (keys[0] === 'attachments' && withAttachments) cb(make())
+      if (keys[0] === 'skills') cb({ skills: { registerProvider: (create) => providers.push(create({})) } })
+    },
+  }
+  return { ctx, tools, providers }
+}
+
+test('插件注册三个 Kimi 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
+  assert.equal(name, 'ai-cad')
+  assert.deepEqual(inject, ['tools'])
+  const { ctx, tools, providers } = fakeCtx()
+  apply(ctx, {})
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan'])
+  for (const t of tools) assert.doesNotMatch(t.name, /^mcp__/)
+  assert.equal(providers.length, 1)
+  assert.equal(providers[0].name, PROVIDER_NAME)
+  const list = await providers[0].list({})
+  assert.equal(list.length, 5)
+  const def = await providers[0].get(list.find((s) => s.name === 'cad-planning'), {})
+  assert.match(def.content, /cad_create_plan/)
+})
+
+test('clientOnly 时不注册任何工具', () => {
+  const { ctx, tools } = fakeCtx()
+  apply(ctx, { clientOnly: true })
+  assert.equal(tools.length, 0)
+})
+
+test('dataDir 只接受绝对路径，其余回退到 bundle 内的 data 目录', () => {
+  assert.equal(resolveDataDir('/var/aicad'), '/var/aicad')
+  for (const v of [undefined, '', '  ', 'relative/dir', '~/x', 7]) assert.match(resolveDataDir(v), /harness_CAD\/data$/)
+})

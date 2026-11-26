@@ -1,0 +1,17 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+# 运行产物：只保留目录占位
+data/jobs/*
+data/scenes/*
+data/plans/*
+artifacts/models/*
+artifacts/previews/*
+artifacts/logs/*
+!**/.gitkeep
+
+# FreeCAD 任务队列、模型文件和导出
+data/freecad/

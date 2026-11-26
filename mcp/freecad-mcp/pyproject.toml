@@ -1,0 +1,16 @@
+[project]
+name = "freecad-mcp"
+version = "0.1.0"
+description = "AI CAD Designer 的 FreeCAD MCP Server（只暴露结构化 CAD 工具，不提供任意代码执行）"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mcp>=1.2,<2",
+    "pydantic>=2.7,<3",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["../../tests"]
+pythonpath = ["."]
