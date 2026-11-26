@@ -6,7 +6,7 @@ DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs` |
+| Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs`；用户决定：`cad_review_decision` |
 | 右侧结果页 | `client-src/`、`client.js`、`lib/result.js` | 浏览器端，见下文“右侧结果页”。`client.js` 是构建产物，已提交 |
 | Kimi 配置 | `config/model.yaml`、`~/.dsh/.env` | 变量名 `llm_url`、`llm_model`、`llm_key`，只有 Node 侧读取 |
 | 契约 | `contracts/` | MechanicalScene、CADPlan 的 JSON Schema，FreeCAD 工具参数契约 |
@@ -110,14 +110,14 @@ cd mcp/freecad-mcp && uv sync --python 3.12     # 建 MCP 环境
 npm install                                       # 只有构建浏览器端要用：esbuild、three（devDependencies）
 npm run build:client                              # 改了 client-src/ 之后重新生成 client.js，并提交它
 npm test                                          # Node 侧用例，不联网
-cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（88 个用例）
+cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（172 个用例）
 ```
 
 ## 执行进度与恢复
 
 Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 的任务目录（`<数据目录>/jobs/{queue,running,results,logs}`），
 按“同一工具且计划参数是任务入参的子集”把每个 FreeCAD 任务对应到 CADPlan 的步骤，推导出每步状态，并推进任务状态
-`MODELING → VALIDATING → EXPORTING → COMPLETED`。后台每 5 秒同步一次（`syncIntervalMs`，0 关闭），工具调用时也会同步。
+`MODELING → VALIDATING → REVIEWING → EXPORTING → COMPLETED`（`REVIEWING` 见下文“预览自评闸门”）。后台每 5 秒同步一次（`syncIntervalMs`，0 关闭），工具调用时也会同步。
 
 - 模型做完之后又改了模型（追加修改），旧的校验和导出标记为 `STALE`，任务回到 `VALIDATING`，不会误报完成。
 - 模型把校验期望改松再提交，入参不覆盖计划，不算完成计划里的校验步骤。
@@ -127,7 +127,33 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
   Node 读进度前先比对。两边默认都是 `<bundle>/data/freecad`；改了 MCP 的 `AICAD_DATA_DIR` 时，在 `ai-cad` 的 config 里设 `freecadDataDir`。
   核对不通过时 `cad_job_status` 返回 `monitoring: false` 和 `monitor_problem`（写明 Node 读的路径和 MCP 实际写的路径），任务状态不会被错误数据改写，修复和预览自评也会拒绝执行。
   按 inode 比较，所以符号链接、大小写不同的写法都算同一个目录；MCP 进程已退出时，残留的登记按 pid 判断为无效。
-- `cad_render_preview` 用 matplotlib 在 FreeCAD 自带 Python 里出图（正交投影，PNG 640×640），`cad_review_preview` 把图交给 Kimi 判断结构是否符合需求，结论只记录，不改任务状态。
+- `cad_render_preview` 用 matplotlib 在 FreeCAD 自带 Python 里出图（正交投影，PNG 640×640），`cad_review_preview` 把图交给 Kimi 判断结构是否符合需求。结论是导出前的闸门，见下文。
+
+## 预览自评闸门
+
+校验通过后，导出和“完成”要等预览自评放行，不再是“完成之后才发现不符合”：
+
+- 计划里的预览步骤放在校验之前（代码调整，不依赖 Kimi 的排序）。校验通过后调用 `cad_review_preview`。
+- 自评通过：放行，进入导出。自评发现 `major` 问题，或预览还没评：任务停在 `REVIEWING`，不会变成 `COMPLETED`，即使主模型绕过提示照样导出。
+- 用户决定：`cad_review_decision` 的 `accepted`（看过问题，接受现状）或 `skipped`（渲染或自评一直失败，跳过）。只有用户明确说了才能调用。决定只对那一次预览有效，重新渲染或模型改过后作废。
+- 导出发生在放行之前时，`cad_job_status` 的 `warnings` 会写明。
+- 只对新生成的计划生效（任务记录里的 `review_gate`）。旧任务的状态推导不变。
+
+## 计划校验与布局修复
+
+计划里的校验由代码按 Scene 补齐，不靠 Kimi 记得写（`lib/contracts.js` 的 `normalizePlan`）：
+
+- `expect_length_mm`：Scene 的 `assembly.overall_length`，核对轴向总长。
+- `expect_within`：Scene 里 `contains` 关系的容器（机匣）和被包含的部件，核对部件的包围盒都在容器内。部件放到机匣外面时，外径和实体数都看不出来，只有它能发现，失败信息会写出每个越界部件的实际范围和容器范围。
+- 预览调整到校验之前，导出总是追加 GLB。
+
+发现布局问题后可以局部修复：`cad_move_component` 把一个或一组已建好的组件整体平移（相对位移）。修复方案里挪动不超过 2000 mm、且不离开轴线时可以自动执行，否则需要用户确认。同时移动一个组件和它依赖的组件（阵列和它的源）会被拒绝，避免位移两次。
+
+需求里当前工具做不到的部分（透明显示、剖切、孔阵列、倒角圆角等）写进 Scene 的 `limitations`，主模型必须先让用户选方案再往下走。管体支持 `open_angle_deg`（0 到 300）开一个朝 -Y 的扇形窗口来露出内部。
+
+## 批量执行
+
+`cad_run_steps` 一次提交最多 60 个步骤，按顺序执行，每一步仍是独立的 FreeCAD 任务，进度仍由 `cad_job_status` 推导。提交前整批逐项校验，有一项不合格就整批不提交。某一步失败时，同一批里还在排队的步骤变成 `CANCELLED`（没有执行，步骤保持待做）。`cad_create_linear_pattern` 沿 Z 轴等间距重复一个组件，多段相同的机匣、多个相同的轮盘用它，一步完成。
 
 ## 按部件导出（GLB）
 

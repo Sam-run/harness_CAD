@@ -135,6 +135,19 @@ def _bind(obj, prop: str, alias: str, params: dict) -> None:
         obj.setExpression(prop, f"{PARAMS_SHEET}.{alias}")
 
 
+def _tube_shape(outer: float, inner: float, height: float, open_angle_deg: float | None):
+    """管体。open_angle_deg 不为空时沿轴向开一个扇形窗口，窗口中心朝 -Y（正视和等轴测都正对它），露出里面的部件。"""
+    if not open_angle_deg:
+        from BasicShapes.Shapes import makeTube
+        return makeTube(outer, inner, height)
+    wall = 360.0 - open_angle_deg
+    axis, origin = Vector(0, 0, 1), Vector(0, 0, 0)
+    sector = Part.makeCylinder(outer, height, origin, axis, wall).cut(Part.makeCylinder(inner, height, origin, axis, wall))
+    # 扇形从 +X 起逆时针 wall 度。窗口居中在 270°（-Y），管壁从 270° + 窗口半角 开始
+    sector.rotate(origin, axis, 270.0 + open_angle_deg / 2.0)
+    return sector
+
+
 def create_primitive(workdir: Path, a: dict) -> dict:
     doc = open_doc(workdir, a["document"])
     ensure_new_name(doc, a["component_name"])
@@ -143,9 +156,8 @@ def create_primitive(workdir: Path, a: dict) -> dict:
     if kind == "tube":
         # FreeCAD 没有 Part::Tube 文档对象类型，BasicShapes 里的 makeTube 只返回 Shape，
         # 所以用 Part::Feature 承载。这样创建出来的管体不能事后改尺寸，需要改就重新创建。
-        from BasicShapes.Shapes import makeTube
         obj = doc.addObject("Part::Feature", a["component_name"])
-        obj.Shape = makeTube(p["outer_radius"], p["inner_radius"], p["height"])
+        obj.Shape = _tube_shape(p["outer_radius"], p["inner_radius"], p["height"], p.get("open_angle_deg"))
     else:
         type_id = {"cylinder": "Part::Cylinder", "box": "Part::Box", "sphere": "Part::Sphere", "cone": "Part::Cone"}[kind]
         obj = doc.addObject(type_id, a["component_name"])
@@ -275,6 +287,70 @@ def create_pattern(workdir: Path, a: dict) -> dict:
     return {"component": name, "count": a["count"], **summary}
 
 
+# 线性阵列的拷贝互相重叠的容差（mm）：首尾相接（间距等于长度）不算重叠
+OVERLAP_TOLERANCE_MM = 1e-3
+
+
+def create_linear_pattern(workdir: Path, a: dict) -> dict:
+    import Draft
+
+    doc = open_doc(workdir, a["document"])
+    source = get_obj(doc, a["source_component"])
+    name = a.get("component_name") or f"{a['source_component']}_LinearPattern"
+    ensure_new_name(doc, name)
+    spacing, count = float(a["spacing_mm"]), a["count"]
+    length = source.Shape.BoundBox.ZLength
+    if abs(spacing) + OVERLAP_TOLERANCE_MM < length:
+        raise CadError(f"间距 {abs(spacing):g} mm 小于 {a['source_component']} 的轴向长度 {length:g} mm，拷贝会互相重叠。间距是起点到起点，不是空隙")
+    array = Draft.make_ortho_array(source, v_x=Vector(10, 0, 0), v_y=Vector(0, 10, 0), v_z=Vector(0, 0, spacing),
+                                   n_x=1, n_y=1, n_z=count, use_link=False)
+    array.Label = name
+    array.Fuse = False
+    recompute_checked(doc)
+    summary = shape_summary(array.Shape)
+    if not summary["valid"] or summary["solids"] != count * len(source.Shape.Solids):
+        raise CadError(f"线性阵列结果与期望不符：期望 {count * len(source.Shape.Solids)} 个实体，实际 {summary['solids']}，valid={summary['valid']}")
+    set_final(doc, array)
+    save_doc(doc, workdir, a["document"])
+    return {"component": name, "count": count, "spacing_mm": spacing, **summary}
+
+
+def _z_range(obj) -> list[float]:
+    bb = obj.Shape.BoundBox
+    return [round(bb.ZMin, 3), round(bb.ZMax, 3)]
+
+
+def move_component(workdir: Path, a: dict) -> dict:
+    """把组件整体平移。装配体（复合体、融合）会跟着依赖的组件自动更新。"""
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    objs = [get_obj(doc, n) for n in a["component_names"]]
+    # 同时移动一个组件和它依赖的组件（阵列和它的源、装配和它的部件）会让位移叠加两次
+    named = {o.Name for o in objs}
+    for o in objs:
+        overlap = sorted(d.Label for d in o.OutListRecursive if d.Name in named)
+        if overlap:
+            raise CadError(f"{o.Label} 依赖 {', '.join(overlap)}，同时移动会位移两次。只移动 {o.Label}，或只移动它依赖的组件")
+    off = a["offset"]
+    delta = Vector(off.get("x", 0.0), off.get("y", 0.0), off.get("z", 0.0))
+    before = {o.Label: _z_range(o) for o in objs}
+    for o in objs:
+        if o.ExpressionEngine and any(e[0].startswith("Placement") for e in o.ExpressionEngine):
+            raise CadError(f"{o.Label} 的位置由表达式驱动，不能直接移动")
+        o.Placement = Placement(o.Placement.Base + delta, o.Placement.Rotation)
+    recompute_checked(doc)
+    final = final_component(doc)
+    summary = shape_summary(final.Shape)
+    if not summary["valid"]:
+        raise CadError(f"移动后几何无效：{summary}，原文件未被覆盖")
+    moved = [{"component": o.Label, "z_before": before[o.Label], "z_after": _z_range(o)} for o in objs]
+    final_name = final.Label
+    save_doc(doc, workdir, a["document"])
+    return {"moved": moved, "offset": {"x": delta.x, "y": delta.y, "z": delta.z}, "final_component": final_name, **summary}
+
+
 def assemble(workdir: Path, a: dict) -> dict:
     doc = open_doc(workdir, a["document"])
     ensure_new_name(doc, a["assembly_name"])
@@ -333,6 +409,42 @@ def modify_component(workdir: Path, a: dict) -> dict:
     return {"changed": changed, "final_component": final_name, **summary}
 
 
+MAX_WITHIN_FAILURES = 8
+
+
+def _within_failures(doc, spec: dict, tol: float) -> list[str]:
+    """包含关系：components 的包围盒必须落在 container（合并包围盒）里，每个方向的容差是容器尺寸乘 tol。
+
+    错误信息写出实际范围和容器范围，修复方案可以直接据此算出要移动多少。
+    """
+    box = None
+    for name in spec["container"]:
+        bb = FreeCAD.BoundBox(get_obj(doc, name).Shape.BoundBox)
+        if box is None:
+            box = bb
+        else:
+            box.add(bb)
+    slack = {"X": box.XLength * tol, "Y": box.YLength * tol, "Z": box.ZLength * tol}
+    lows = {"X": box.XMin, "Y": box.YMin, "Z": box.ZMin}
+    highs = {"X": box.XMax, "Y": box.YMax, "Z": box.ZMax}
+    container = "、".join(spec["container"])
+    failures: list[str] = []
+    outside = 0
+    for name in spec["components"]:
+        bb = get_obj(doc, name).Shape.BoundBox
+        mins, maxs = {"X": bb.XMin, "Y": bb.YMin, "Z": bb.ZMin}, {"X": bb.XMax, "Y": bb.YMax, "Z": bb.ZMax}
+        bad = [ax for ax in "XYZ" if mins[ax] < lows[ax] - slack[ax] or maxs[ax] > highs[ax] + slack[ax]]
+        if not bad:
+            continue
+        outside += 1
+        if len(failures) < MAX_WITHIN_FAILURES:
+            detail = "；".join(f"{ax} 方向 [{mins[ax]:g}, {maxs[ax]:g}] 超出 [{lows[ax]:g}, {highs[ax]:g}]" for ax in bad)
+            failures.append(f"{name} 在 {container} 之外：{detail}（单位 mm）")
+    if outside > len(failures):
+        failures.append(f"另有 {outside - len(failures)} 个部件也在 {container} 之外")
+    return failures
+
+
 def validate(workdir: Path, a: dict) -> dict:
     doc = open_doc(workdir, a["document"])
     for obj in doc.Objects:
@@ -355,6 +467,13 @@ def validate(workdir: Path, a: dict) -> dict:
             actual = summary["bbox_mm"][axis]
             if abs(actual - expected) > expected * tol:
                 failures.append(f"包围盒 {axis.upper()} 方向 {actual:g} mm，期望 {expected:g} mm（容差 {tol:.1%}）")
+    tol = a.get("bbox_tolerance_ratio") if a.get("bbox_tolerance_ratio") is not None else 0.02
+    if a.get("expect_length_mm") is not None:
+        expected, actual = a["expect_length_mm"], summary["bbox_mm"]["z"]
+        if abs(actual - expected) > expected * tol:
+            failures.append(f"轴向总长（Z 方向）{actual:g} mm，期望 {expected:g} mm（容差 {tol:.1%}）")
+    if a.get("expect_within"):
+        failures.extend(_within_failures(doc, a["expect_within"], tol))
     component_name = obj.Label  # 关闭文档后对象会被销毁，先取出名字
     FreeCAD.closeDocument(doc.Name)
     report = {"component": component_name, "passed": not failures, "failures": failures, **summary}
@@ -642,8 +761,10 @@ HANDLERS = {
     "cad_create_primitive": create_primitive,
     "cad_create_blade": create_blade,
     "cad_create_pattern": create_pattern,
+    "cad_create_linear_pattern": create_linear_pattern,
     "cad_assemble": assemble,
     "cad_modify_component": modify_component,
+    "cad_move_component": move_component,
     "cad_validate": validate,
     "cad_export": export,
     "cad_render_preview": render_preview,

@@ -104,3 +104,53 @@ def test_导出格式不能为空或重复():
     for bad in ([], ["EXE"], ["STEP", "STEP"], ["glb"], ["GLB", "GLB"]):
         with pytest.raises(ValidationError):
             Export(document="F", formats=bad)
+
+
+# ---------------------------------------------------------------- 新工具：契约与 pydantic 的行为对账
+
+def test_批量步骤可用的工具与契约枚举一致():
+    from freecad_mcp.schemas import BATCH_TOOLS, MAX_BATCH_STEPS
+
+    items = CONTRACT["cad_run_steps"]["arguments"]["properties"]["steps"]
+    assert set(items["items"]["properties"]["tool"]["enum"]) == set(BATCH_TOOLS)
+    assert items["maxItems"] == MAX_BATCH_STEPS
+    # 批量里可以放的工具必须都是登记过的，并且不含它自己和 cad_get_job
+    assert set(BATCH_TOOLS) <= set(CONTRACT)
+    assert "cad_run_steps" not in BATCH_TOOLS and "cad_get_job" not in BATCH_TOOLS
+
+
+def test_契约里的数值边界和pydantic一致():
+    from freecad_mcp.schemas import CreateLinearPattern, MoveComponent, Validate, WithinSpec
+
+    lin = CONTRACT["cad_create_linear_pattern"]["arguments"]["properties"]
+    assert (lin["count"]["minimum"], lin["count"]["maximum"]) == (2, 1000)
+    for bad in (1, 1001):
+        with pytest.raises(ValidationError):
+            CreateLinearPattern(document="D", source_component="S", count=bad, spacing_mm=1)
+    for bad in (0, float("nan"), float("inf"), 1e9):
+        with pytest.raises(ValidationError):
+            CreateLinearPattern(document="D", source_component="S", count=2, spacing_mm=bad)
+    assert CreateLinearPattern(document="D", source_component="S", count=2, spacing_mm=-325).spacing_mm == -325
+
+    mv = CONTRACT["cad_move_component"]["arguments"]["properties"]
+    assert (mv["component_names"]["minItems"], mv["component_names"]["maxItems"]) == (1, 60)
+    assert mv["offset"]["minProperties"] == 1
+    with pytest.raises(ValidationError):
+        MoveComponent(document="D", component_names=[], offset={"z": 1})
+    with pytest.raises(ValidationError):
+        MoveComponent(document="D", component_names=["A"], offset={"z": 0})
+    with pytest.raises(ValidationError):
+        MoveComponent(document="D", component_names=["A"], offset={"w": 1})
+    with pytest.raises(ValidationError):
+        MoveComponent(document="D", component_names=["A", "A"], offset={"z": 1})
+    assert MoveComponent(document="D", component_names=["A"], offset={"z": 1}).offset.x == 0
+
+    val = CONTRACT["cad_validate"]["arguments"]["properties"]
+    assert set(val["expect_within"]["required"]) == {"container", "components"}
+    with pytest.raises(ValidationError):
+        Validate(document="D", expect_length_mm=0)
+    with pytest.raises(ValidationError):
+        Validate(document="D", expect_within={"container": ["C"]})
+    with pytest.raises(ValidationError):
+        WithinSpec(container=[], components=["A"])
+    assert Validate(document="D", expect_length_mm=1500, expect_within={"container": ["C"], "components": ["A"]}).expect_within.container == ["C"]

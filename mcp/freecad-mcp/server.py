@@ -26,7 +26,7 @@ from pydantic import ValidationError  # noqa: E402
 from freecad_mcp.executor import Executor  # noqa: E402
 from freecad_mcp.identity import register as register_instance, unregister as unregister_instance  # noqa: E402
 from freecad_mcp.jobs import JobStore, JobStoreError  # noqa: E402
-from freecad_mcp.schemas import TOOL_MODELS  # noqa: E402
+from freecad_mcp.schemas import MAX_BATCH_STEPS, TOOL_MODELS  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("AICAD_DATA_DIR") or PROJECT / "data" / "freecad").resolve()
@@ -86,7 +86,7 @@ def cad_create_primitive(
     parameters: dict[str, float],
     position: dict[str, float] | None = None,
 ) -> str:
-    """创建基础几何体。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height。position 是底面中心（mm），轴线沿 Z。"""
+    """创建基础几何体。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height，tube 可选 open_angle_deg（扇形窗口角度，0 到 300，窗口朝 -Y，用来露出内部）。position 是底面中心（mm），轴线沿 Z。"""
     return _submit(
         "cad_create_primitive",
         {"document": document, "component_name": component_name, "primitive_type": primitive_type, "parameters": parameters, "position": position},
@@ -116,6 +116,12 @@ def cad_create_blade(
 
 
 @mcp.tool()
+def cad_create_linear_pattern(document: str, source_component: str, count: int, spacing_mm: float, component_name: str | None = None) -> str:
+    """把一个组件沿 Z 轴等间距重复排列（线性阵列）。spacing_mm 是相邻两份的间距（起点到起点，负值向 -Z）。形状不同的部件不能用它。"""
+    return _submit("cad_create_linear_pattern", {"document": document, "source_component": source_component, "count": count, "spacing_mm": spacing_mm, "component_name": component_name})
+
+
+@mcp.tool()
 def cad_create_pattern(document: str, source_component: str, count: int, component_name: str | None = None, angle_deg: float | None = None) -> str:
     """把一个组件绕 Z 轴做圆周阵列。angle_deg 默认 360。"""
     return _submit("cad_create_pattern", {"document": document, "source_component": source_component, "count": count, "component_name": component_name, "angle_deg": angle_deg})
@@ -134,17 +140,27 @@ def cad_modify_component(document: str, component_name: str, parameters: dict[st
 
 
 @mcp.tool()
+def cad_move_component(document: str, component_names: list[str], offset: dict[str, float]) -> str:
+    """把已建好的组件整体平移（相对位移 mm，offset 的 x、y、z 没写的为 0）。用于修正布局。阵列填阵列结果名，不要同时填阵列和它的源组件。"""
+    return _submit("cad_move_component", {"document": document, "component_names": component_names, "offset": offset})
+
+
+@mcp.tool()
 def cad_validate(
     document: str,
     component_name: str | None = None,
     expect_solids: int | None = None,
     expect_bbox_diameter_mm: float | None = None,
     bbox_tolerance_ratio: float | None = None,
+    expect_length_mm: float | None = None,
+    expect_within: dict[str, list[str]] | None = None,
 ) -> str:
-    """几何质量检查：Shape 有效性、实体数量、体积、包围盒，并与期望值对账。不符合期望时任务为 FAILED。"""
+    """几何质量检查：Shape 有效性、实体数量、体积、包围盒（外径、轴向总长 expect_length_mm），并与期望值对账；
+    expect_within 核对 components 是否都落在 container 的范围内。不符合期望时任务为 FAILED。"""
     args = {
         "document": document, "component_name": component_name, "expect_solids": expect_solids,
         "expect_bbox_diameter_mm": expect_bbox_diameter_mm, "bbox_tolerance_ratio": bbox_tolerance_ratio,
+        "expect_length_mm": expect_length_mm, "expect_within": expect_within,
     }
     return _submit("cad_validate", args)
 
@@ -162,8 +178,37 @@ def cad_render_preview(document: str, views: list[str] | None = None) -> str:
 
 
 @mcp.tool()
+def cad_run_steps(steps: list[dict[str, Any]]) -> str:
+    """按顺序一次提交多个建模步骤，每项是 {"tool": 工具名, "arguments": 该工具的参数}。每一步仍是独立的 FreeCAD 任务，返回每步的 job_id。
+    某一步失败时，同一批里后面还在排队的步骤会被取消（CANCELLED）。整批在提交前逐项校验，有一项不合格就整批不提交。不能嵌套本工具。"""
+    if len(steps) > MAX_BATCH_STEPS:
+        return json.dumps({"ok": False, "error": f"一批最多 {MAX_BATCH_STEPS} 步，实际 {len(steps)} 步，请分批提交"}, ensure_ascii=False)
+    try:
+        batch = TOOL_MODELS["cad_run_steps"](steps=steps)
+    except ValidationError as exc:
+        return json.dumps({"ok": False, "error": f"参数不合格：{_validation_message(exc)}"}, ensure_ascii=False)
+    clean: list[tuple[str, dict[str, Any]]] = []
+    for i, step in enumerate(batch.steps, start=1):
+        try:
+            clean.append((step.tool, TOOL_MODELS[step.tool](**step.arguments).model_dump(exclude_none=True)))
+        except ValidationError as exc:
+            return json.dumps({"ok": False, "error": f"第 {i} 步（{step.tool}）参数不合格：{_validation_message(exc)}。整批都没有提交"}, ensure_ascii=False)
+    batch_id, jobs = store.submit_batch(clean)
+    executor.notify()
+    return json.dumps(
+        {
+            "ok": True,
+            "batch_id": batch_id,
+            "jobs": [{"step": i, "tool": j["tool"], "job_id": j["job_id"]} for i, j in enumerate(jobs, start=1)],
+            "note": f"{len(jobs)} 个步骤已按顺序提交，尚未执行。用 cad_job_status 看进度；某一步失败时后面的会变成 CANCELLED",
+        },
+        ensure_ascii=False,
+    )
+
+
+@mcp.tool()
 def cad_get_job(job_id: str) -> str:
-    """查询任务状态和结果。state 为 QUEUED、RUNNING、COMPLETED 或 FAILED；FAILED 时 error 给出原因，log 给出执行日志末尾。"""
+    """查询任务状态和结果。state 为 QUEUED、RUNNING、COMPLETED、FAILED 或 CANCELLED（批量里前面的步骤失败，没有执行）；FAILED 时 error 给出原因，log 给出执行日志末尾。"""
     try:
         job = store.get(job_id)
     except JobStoreError as exc:

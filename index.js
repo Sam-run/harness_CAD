@@ -1,4 +1,4 @@
-// 插件入口：注册 Kimi 侧的三个工具和五个 CAD Skill（skill 每次加载都重新读文件）。
+// 插件入口：注册 Kimi 侧的工具和五个 CAD Skill（skill 每次加载都重新读文件）。
 // 不 import 任何 DSH 包，所以从 Git 或 link 安装都不需要构建。
 //
 // FreeCAD 工具不在这里：它们由 mcp/freecad-mcp 提供，经 cordis.patch.yml 里的 dsh-mcp-client 挂到 preset，
@@ -21,7 +21,7 @@ import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setKimiOptions } from './lib/kimi.js'
 import { makeSkillProvider, parseSkill } from './lib/skill-provider.js'
-import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeReviewPreview } from './lib/tools.js'
+import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeReviewPreview, makeReviewDecision } from './lib/tools.js'
 import { resolveFreecadDir } from './lib/freecad-store.js'
 import { syncActiveJobs } from './lib/progress.js'
 
@@ -63,6 +63,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(makeListJobs({ dataDir }))
   ctx.tools.register(makeProposeRepair({ dataDir, fcDir }))
   ctx.tools.register(makeReviewPreview({ dataDir, fcDir }))
+  ctx.tools.register(makeReviewDecision({ dataDir, fcDir }))
 
   // 后台定时读 FreeCAD 任务记录，让 job.json 跟上真实进度（会话中断后重新打开也是最新的）。unref 不阻止进程退出
   const interval = resolveSyncInterval(config.syncIntervalMs)

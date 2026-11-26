@@ -78,6 +78,10 @@ export function parseManifest(text) {
         rev: typeof raw.previews?.rev === 'string' ? raw.previews.rev : '',
         files: arr(raw.previews?.files).filter((f) => isObject(f) && typeof f.path === 'string').map((f) => ({ view: str(f.view), path: f.path })),
       },
+      gate: isObject(raw.gate)
+        ? { status: str(raw.gate.status, 'off'), open: raw.gate.open !== false, decision: typeof raw.gate.decision === 'string' ? raw.gate.decision : null, note: str(raw.gate.note) }
+        : { status: 'off', open: true, decision: null, note: '' },
+      limitations: arr(raw.limitations).filter((l) => typeof l === 'string' && l),
       review: review && {
         matches: review.matches === true,
         confidence: num(review.confidence),
@@ -133,8 +137,10 @@ const STEP_KIND = {
   cad_create_primitive: 'build',
   cad_create_blade: 'build',
   cad_create_pattern: 'build',
+  cad_create_linear_pattern: 'build',
   cad_assemble: 'assemble',
   cad_modify_component: 'build',
+  cad_move_component: 'build',
   cad_validate: 'check',
   cad_export: 'export',
   cad_render_preview: 'preview',
@@ -166,6 +172,8 @@ export function phaseOf(data) {
 /** 总览一行：状态徽标的文案键和色调 */
 export function badgeOf(data) {
   if (data.state === 'FAILED') return { key: 'failed', tone: 'bad' }
+  // 等预览自评或等用户决定：不是“完成”，也不是“建模中”
+  if (data.state === 'REVIEWING') return data.gate?.status === 'blocked' ? { key: 'needsDecision', tone: 'warn' } : { key: 'reviewing', tone: 'active' }
   if (data.validation?.stale || data.exports.stale) return { key: 'stale', tone: 'warn' }
   if (data.state === 'COMPLETED') return { key: data.validation && !data.validation.passed ? 'checkFailed' : 'completed', tone: data.validation && !data.validation.passed ? 'bad' : 'ok' }
   return { key: 'running', tone: 'active' }

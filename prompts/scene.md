@@ -17,6 +17,7 @@
 - `relations`：关系数组，每项含 `type`、`from`、`to`，可选 `note`。`type` 只能是 `coaxial`、`connected`、`contains`、`adjacent`、`rotates_about`、`pattern_of`。
 - `assumptions`：你做出的假设，字符串数组。
 - `unknowns`：还不能确定的信息，字符串数组。
+- `limitations`：用户的要求里，下面“当前建模能力”做不到、或只能近似的部分，字符串数组，没有就给空数组。每条写清三件事：用户要什么、能做到什么程度、可选的替代做法。
 
 ## 尺寸来源规则
 
@@ -36,6 +37,12 @@
 `axial_fan_rotor`（轴流风扇转子）通常包含 `Hub`（轮毂，圆柱）、`Shaft`（主轴，圆柱）、`Blade`（叶片，`geometry_type` 为 `blade`，`count` 为叶片数）。
 常用尺寸：`assembly.fan_diameter`（风扇外径，mm）、`Hub.diameter`（轮毂直径，mm）、`Hub.height`（轮毂轴向长度，mm）、`Shaft.diameter`、`Shaft.length`、`Blade.count`（count）、`Blade.twist_angle`（deg）、`Blade.root_chord`（根部弦长，mm）、`Blade.tip_chord`（尖部弦长，mm）。厚度比没有对应的单位，不要列入 `dimensions`，需要时写进 `assumptions`。
 叶片与轮毂的关系用 `pattern_of`，轮毂与主轴用 `coaxial`。
+
+## 当前建模能力
+
+可以做：圆柱、长方体、球、圆锥（含圆台）、管（可沿轴向开一个扇形窗口，窗口最大 300°，用来露出内部结构）、扭转叶片及其圆周阵列、沿轴线等间距的线性阵列、融合或复合装配、整体平移。
+做不到：透明或半透明显示（颜色、材质、透明度都没有）、剖切面或剖面线、孔阵列和螺栓孔、倒角圆角、非轴对称的外形、曲线轮廓的旋转体（只有圆锥和圆柱，没有任意曲线）、真实翼型。
+用户要求里出现这些做不到的内容时，不要悄悄换成别的做法，写进 `limitations`，并写明近似方案。例如“保留可见内部结构”：做不到透明机匣，近似方案是机匣开一个窗口，或不建机匣。
 
 ## 要求
 

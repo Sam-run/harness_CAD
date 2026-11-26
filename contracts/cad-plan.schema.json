@@ -30,8 +30,10 @@
               "cad_create_primitive",
               "cad_create_blade",
               "cad_create_pattern",
+              "cad_create_linear_pattern",
               "cad_assemble",
               "cad_modify_component",
+              "cad_move_component",
               "cad_validate",
               "cad_export",
               "cad_render_preview"
@@ -64,7 +66,18 @@
       "properties": {
         "expect_solids": { "type": "integer", "minimum": 1 },
         "expect_bbox_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
-        "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 }
+        "expect_length_mm": { "type": "number", "exclusiveMinimum": 0, "description": "沿 Z 轴的总长。由代码按 Scene 的 assembly.overall_length 补齐，Kimi 不用写" },
+        "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "expect_within": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["container", "components"],
+          "properties": {
+            "container": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "components": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          },
+          "description": "包含关系核对。由代码按 Scene 的 contains 关系补齐，Kimi 不用写"
+        }
       }
     },
     "exports": {

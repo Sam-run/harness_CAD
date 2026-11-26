@@ -13,13 +13,13 @@
     "user_question": { "type": "string" },
     "actions": {
       "type": "array",
-      "description": "重做失败步骤之前先执行的修改，只能是 cad_modify_component",
+      "description": "重做失败步骤之前先执行的修改，只能是 cad_modify_component（改参数）或 cad_move_component（挪位置）",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["tool", "arguments"],
         "properties": {
-          "tool": { "type": "string", "enum": ["cad_modify_component"] },
+          "tool": { "type": "string", "enum": ["cad_modify_component", "cad_move_component"] },
           "arguments": { "type": "object" },
           "note": { "type": "string" }
         }

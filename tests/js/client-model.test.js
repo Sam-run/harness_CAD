@@ -187,6 +187,20 @@ test('phaseOf / badgeOf：有 STL 就显示模型；失败但没导出过显示�
   assert.deepEqual(badgeOf({ ...withStl, state: 'COMPLETED', exports: { stale: true, files: [{ format: 'STL' }] } }), { key: 'stale', tone: 'warn' })
 })
 
+test('badgeOf：等预览自评或等用户决定时不是“已完成”；清单里没有闸门字段（旧清单）按 off 处理', () => {
+  const base = { state: 'REVIEWING', validation: { stale: false, passed: true }, exports: { stale: false, files: [] } }
+  assert.deepEqual(badgeOf({ ...base, gate: { status: 'not_reviewed', open: false } }), { key: 'reviewing', tone: 'active' })
+  assert.deepEqual(badgeOf({ ...base, gate: { status: 'blocked', open: false } }), { key: 'needsDecision', tone: 'warn' })
+  assert.deepEqual(badgeOf({ ...base, state: 'COMPLETED', gate: { status: 'accepted', open: true } }), { key: 'completed', tone: 'ok' })
+  const parsed = parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED' }))
+  assert.deepEqual(parsed.data.gate, { status: 'off', open: true, decision: null, note: '' })
+  assert.deepEqual(parsed.data.limitations, [])
+  const withGate = parseManifest(JSON.stringify({ schema: 1, state: 'REVIEWING', gate: { status: 'blocked', open: false, decision: null, note: '' }, limitations: ['透明机匣做不到', 7] }))
+  assert.equal(withGate.data.gate.status, 'blocked')
+  assert.equal(withGate.data.gate.open, false)
+  assert.deepEqual(withGate.data.limitations, ['透明机匣做不到'], '非字符串的条目被丢弃')
+})
+
 // ---------------------------------------------------------------- 格式和小工具
 
 test('格式：字节、毫米、体积、包围盒、千分位', () => {
@@ -266,7 +280,8 @@ test('文案：中英文键一致，占位符一致；界面用到的步骤工�
   assert.deepEqual(Object.keys(DICTS.zh).sort(), Object.keys(DICTS.en).sort())
   const holes = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',')
   for (const key of Object.keys(DICTS.zh)) assert.equal(holes(DICTS.zh[key]), holes(DICTS.en[key]), `占位符不一致：${key}`)
-  const tools = Object.keys(JSON.parse(readFileSyncText('../../contracts/cad-tools.json')).tools).filter((n) => n !== 'cad_get_job')
+  // cad_get_job 只查询，cad_run_steps 只是提交方式，两者都不会作为计划步骤出现在界面里
+  const tools = Object.keys(JSON.parse(readFileSyncText('../../contracts/cad-tools.json')).tools).filter((n) => n !== 'cad_get_job' && n !== 'cad_run_steps')
   for (const tool of tools) assert.ok(`tool_${tool}` in DICTS.zh, `缺少 ${tool} 的译文`)
   for (const status of ['PENDING', 'QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'STALE']) assert.ok(`step_${status}` in DICTS.zh)
 })

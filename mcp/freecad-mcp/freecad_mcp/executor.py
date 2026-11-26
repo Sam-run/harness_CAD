@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -64,6 +65,22 @@ class Executor:
             self.run_job(job)
 
     def run_job(self, job: dict) -> None:
+        self._run(job)
+        self._cancel_rest_if_failed(job)
+
+    def _cancel_rest_if_failed(self, job: dict) -> None:
+        """批量提交的任务失败后，同一批里还在排队的不再执行：后面的步骤依赖前面的结果，继续跑只会得到一串连锁的错误。"""
+        batch = job.get("batch")
+        if not batch:
+            return
+        try:
+            record = json.loads((self.store.root / "results" / f"{job['job_id']}.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        if record.get("state") == "FAILED":
+            self.store.cancel_batch(batch["id"], f"同一批里第 {batch['index'] + 1} 步（{job['tool']}）失败，后面的步骤已取消，没有执行")
+
+    def _run(self, job: dict) -> None:
         job_id = job["job_id"]
         if not self.available():
             self.store.finish(job, ok=False, error=f"找不到 FreeCAD（{self.freecadcmd}）。请安装 FreeCAD，或设置环境变量 AICAD_FREECADCMD")

@@ -17,7 +17,7 @@
     },
     "cad_create_primitive": {
       "priority": "P0",
-      "description": "创建基础几何体组件。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height",
+      "description": "创建基础几何体组件。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height，tube 可选 open_angle_deg（沿轴向开一个扇形窗口，大于 0 且不超过 300，窗口朝 -Y，用来露出内部结构；没有透明显示，要看内部只能开窗）",
       "arguments": {
         "type": "object",
         "additionalProperties": false,
@@ -73,6 +73,22 @@
         }
       }
     },
+    "cad_create_linear_pattern": {
+      "priority": "P0",
+      "description": "把一个组件沿 Z 轴等间距重复排列（线性阵列），例如多段相同的机匣、多个相同的轮盘。结果是一个组件，包含 count 份拷贝。形状不同的部件（例如半径逐级变化的压气机级）不能用它，逐个创建",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "source_component", "count", "spacing_mm"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$", "description": "阵列结果名，默认 <源组件>_LinearPattern" },
+          "source_component": { "type": "string" },
+          "count": { "type": "integer", "minimum": 2, "maximum": 1000 },
+          "spacing_mm": { "type": "number", "description": "相邻两份沿 Z 的间距 mm（起点到起点，不是空隙），负值向 -Z 方向，不能为 0" }
+        }
+      }
+    },
     "cad_assemble": {
       "priority": "P0",
       "description": "把多个组件装配为一个装配体（融合为单一实体或保留为复合体）",
@@ -102,9 +118,29 @@
         }
       }
     },
+    "cad_move_component": {
+      "priority": "P0",
+      "description": "把已建好的组件整体平移（相对位移，mm）。用于修正布局：组件放错了轴向位置，或一组部件需要一起挪动。不改变形状和尺寸。组件名用它自己的名字，阵列填阵列结果名，不要同时填阵列和它的源组件",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document", "component_names", "offset"],
+        "properties": {
+          "document": { "type": "string" },
+          "component_names": { "type": "array", "minItems": 1, "maxItems": 60, "uniqueItems": true, "items": { "type": "string" } },
+          "offset": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } },
+            "description": "相对位移 mm，没写的轴为 0，不能全为 0"
+          }
+        }
+      }
+    },
     "cad_validate": {
       "priority": "P0",
-      "description": "几何质量检查：Shape 有效性、实体数量、体积、包围盒，并与期望值对账",
+      "description": "几何质量检查：Shape 有效性、实体数量、体积、包围盒（外径、轴向总长），并与期望值对账；还能核对一组部件是否都落在容器范围内",
       "arguments": {
         "type": "object",
         "additionalProperties": false,
@@ -114,7 +150,18 @@
           "component_name": { "type": "string", "description": "只检查这个组件；不填则检查文档里的最终组件" },
           "expect_solids": { "type": "integer", "minimum": 1 },
           "expect_bbox_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
-          "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 }
+          "expect_length_mm": { "type": "number", "exclusiveMinimum": 0, "description": "沿 Z 轴的总长 mm，按 bbox_tolerance_ratio 对账" },
+          "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 },
+          "expect_within": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["container", "components"],
+            "properties": {
+              "container": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "string" }, "description": "容器组件名（多个时取合并包围盒），例如机匣" },
+              "components": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string" }, "description": "必须落在容器包围盒内的组件名" }
+            },
+            "description": "包含关系核对：components 的包围盒要在 container 的包围盒内（X、Y、Z 三个方向），容差是 bbox_tolerance_ratio 乘容器尺寸。部件放到机匣外面会让校验失败"
+          }
         }
       }
     },
@@ -143,6 +190,31 @@
         "properties": {
           "document": { "type": "string" },
           "views": { "type": "array", "items": { "type": "string", "enum": ["iso", "front", "side", "top"] }, "uniqueItems": true }
+        }
+      }
+    },
+    "cad_run_steps": {
+      "priority": "P0",
+      "description": "按顺序一次提交多个建模步骤，比逐个调用快得多。每个步骤是下面某个工具加它的参数，仍然各是一个独立的 FreeCAD 任务，用 cad_job_status 看进度。某一步失败时，同一批里后面还没开始的步骤会被取消。不能嵌套 cad_run_steps，也不能放 cad_get_job",
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["steps"],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 60,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tool", "arguments"],
+              "properties": {
+                "tool": { "type": "string", "enum": ["cad_create_document", "cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern", "cad_assemble", "cad_modify_component", "cad_move_component", "cad_validate", "cad_export", "cad_render_preview"] },
+                "arguments": { "type": "object" }
+              }
+            }
+          }
         }
       }
     },

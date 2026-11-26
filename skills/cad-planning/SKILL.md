@@ -8,9 +8,9 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 ## 规划
 
 1. 确认 `cad_confirm_dimensions` 返回的 `pending` 为空。有待确认尺寸时 `cad_create_plan` 会拒绝，并列出缺哪些，回到 `mechanical-vision` 的"确认尺寸"。
-2. 调用 `cad_create_plan`，参数是 `job_id`。规划要调用 Kimi，通常需要两三分钟，等它返回，不要中途重复调用。
+2. 调用 `cad_create_plan`，参数是 `job_id`。规划要调用 Kimi，通常需要两三分钟，等它返回，不要中途重复调用。返回里的“代码已补充”是代码按 Scene 自动加的校验（总长、部件必须在机匣内）、预览步骤和 GLB，照常执行。
 3. 工具返回的文本里逐行列出了每一步的 `step_id`、`tool` 和 `arguments`，这就是要执行的步骤。向用户简要说明：几个步骤、建哪些组件、导出哪些格式。
-4. 用户原话没有指定导出格式时，计划默认导出 FCStd、STEP、STL、GLB 四种。GLB 是按部件拆开的网格，右侧结果页用它按部件显示模型。说明时告诉用户这是默认值，用户要改就带 `replan: true` 重新调用 `cad_create_plan`。
+4. 用户原话没有指定导出格式时，计划默认导出 FCStd、STEP、STL、GLB 四种；用户点名了格式，也会额外带上 GLB。GLB 是按部件拆开的网格，只给右侧结果页按部件显示模型用，不是交付物。用户要改格式就带 `replan: true` 重新调用 `cad_create_plan`。
 5. 任务已有有效计划时，`cad_create_plan` 直接返回它，不再调用 Kimi，所以再调一次是安全的、很快的。如果返回里没有步骤列表（只有步数），不要凭印象建模，也不要带 `replan: true`：直接再调用一次 `cad_create_plan`（不带 `replan`），它会返回已保存的完整计划；仍然没有步骤列表就如实告诉用户。`replan: true` 只在用户要求换一种做法时使用。
 
 ## 执行
@@ -23,15 +23,26 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 | `cad_create_primitive` | `mcp__freecad__cad_create_primitive` |
 | `cad_create_blade` | `mcp__freecad__cad_create_blade` |
 | `cad_create_pattern` | `mcp__freecad__cad_create_pattern` |
+| `cad_create_linear_pattern` | `mcp__freecad__cad_create_linear_pattern` |
 | `cad_assemble` | `mcp__freecad__cad_assemble` |
 | `cad_modify_component` | `mcp__freecad__cad_modify_component` |
+| `cad_move_component` | `mcp__freecad__cad_move_component` |
 | `cad_validate` | `mcp__freecad__cad_validate` |
-| `cad_export` | `mcp__freecad__cad_export` |
+| `cad_export` | `mcp__freecad__cad_export`（要等预览自评放行，见下） |
 | `cad_render_preview` | `mcp__freecad__cad_render_preview` |
+
+### 批量提交
+
+步骤多时不要一个一个提交再轮询，用 `mcp__freecad__cad_run_steps` 一次提交一批：参数是 `steps`，每项是 `{ "tool": 计划里的 tool, "arguments": 计划里的 arguments }`，一批最多 60 步，按顺序执行。
+
+- **分批要在“建好之后、依赖结果之前”的位置**：先提交建模步骤（文档、各组件、装配、预览），用 `cad_job_status` 等到全部完成，再提交校验。校验通过、预览自评放行之后，再提交导出。不要把校验和导出放进同一批，否则校验没通过也会接着导出。
+- 同一批里某一步失败时，后面还没开始的步骤会变成 `CANCELLED`，没有执行。`cad_job_status` 里这些步骤仍是 `PENDING`，修好失败的步骤后，重新提交失败的那一步和后面没做的。
+- `cad_run_steps` 返回的 `job_id` 不用逐个查询，用 `cad_job_status` 看整体进度和下一步。
+- 提交前整批会逐项校验，有一项参数不合格就整批都不提交，错误里会写是第几步。
 
 规则：
 
-- 每个工具返回 `job_id` 和状态。用 `mcp__freecad__cad_get_job` 查询，直到状态是 `COMPLETED` 或 `FAILED`，再做下一步。"已提交"不是"已完成"。
+- 单个提交的工具返回 `job_id` 和状态。用 `mcp__freecad__cad_get_job` 查询，直到状态是 `COMPLETED` 或 `FAILED`，再做下一步。"已提交"不是"已完成"。
 - 不要改计划里的参数，不要加计划里没有的步骤，不要跳步。
 - 某一步 `FAILED` 时停止执行，读 `error` 和日志，如实转告用户，再加载 `cad-validation` 处理。
 
@@ -52,10 +63,22 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 1. 用户给了任务 ID 就直接用；没有就调用 `cad_list_jobs`，和用户确认是哪一个。
 2. 调用 `cad_job_status`，按 `state`、`next_step` 和 `hint` 继续。不要重新分析图片，不要重新规划，除非状态是 `PLANNING` 之前。
 3. 状态是 `REPAIRING` 时，先读 `last_repair`，按修复方案继续（见 `cad-validation`）。
+4. 状态是 `REVIEWING` 时，按 `hint` 走预览自评闸门，不要导出。
 
-## 预览
+## 预览自评闸门：导出之前先过它
 
-计划里如果有 `cad_render_preview`，它是可选步骤，失败不影响任务。渲染完成后可以调用 `cad_review_preview`，让 Kimi 看图判断结构是否符合需求。它的结论只是视觉判断，把问题如实告诉用户，由用户决定是否修改。
+校验通过后，任务不会直接导出，要先过预览自评：
+
+1. 计划里的 `cad_render_preview` 在校验之前已经渲染好。校验通过后调用 `cad_review_preview`，让 Kimi 看图判断结构是否符合需求。
+2. 结论是“符合”：任务放行，继续提交导出。
+3. 结论是“不符合”或有 `major` 问题：任务停在 `REVIEWING`，**不能导出**。如实告诉用户问题，用 `ask_user` 让用户选：
+   - 修改模型：按用户的要求改（不要自行改用户给定的尺寸），改完重新渲染、校验、检查。
+   - 接受现状继续导出：用户明确同意后，调用 `cad_review_decision`，`decision` 为 `accepted`，`note` 写用户的原话。
+4. 渲染或自评一直失败（不是模型的问题）：如实告诉用户，由用户决定是否跳过，同意后 `cad_review_decision`，`decision` 为 `skipped`。
+5. 用户的决定只对当前这一次预览有效，模型改过或重新渲染后作废，要重新评。
+6. 汇报时：用户接受了问题，要写明这些问题；跳过了预览检查，要写明没有做过视觉检查。
+
+自评只是视觉判断，不替代几何校验的数字。
 - 导出时如果返回文件已存在，要用 `ask_user` 征得用户同意，用户同意后才能带 `overwrite: true` 重新调用。
 
 ## 单位和坐标系

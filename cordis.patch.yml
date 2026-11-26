@@ -2,7 +2,8 @@
 #
 # 这个 preset 没有 bash、write、edit：模型能调用的只有下面列出的工具。
 #   - Node 侧（本 bundle）：cad_analyze_image / cad_confirm_dimensions / cad_create_plan（Kimi），
-#     cad_job_status / cad_list_jobs（读 FreeCAD 任务记录），cad_propose_repair / cad_review_preview（Kimi）
+#     cad_job_status / cad_list_jobs（读 FreeCAD 任务记录），cad_propose_repair / cad_review_preview（Kimi），
+#     cad_review_decision（记录用户对预览自评的决定）
 #   - FreeCAD 侧：mcp__freecad__cad_*（mcp/freecad-mcp，Python，经 dsh-mcp-client 的 stdio 挂载）
 # 把 bash 之类的行加回来，"建模只走受控工具"的约束就不成立了。tests/js/preset.test.js 会检查这一点。
 #
@@ -40,6 +41,7 @@
                 FreeCAD 工具会返回 job_id。工具返回"已提交"不等于建模成功，必须用 mcp__freecad__cad_get_job 读到 COMPLETED 和结果后，才能说成功。失败时如实转告原因，不要编造结果。
                 任务的真实进度以 cad_job_status 为准（它直接读取 FreeCAD 的任务记录），会话中断后用 cad_list_jobs 和 cad_job_status 恢复。失败后最多自动修复 3 次，修复方案由 cad_propose_repair 给出，用完就停下来向用户报告。
                 覆盖已有文件前先用 ask_user 征得用户同意。
+                cad_analyze_image 返回“做不到或只能近似的要求”时，先用 ask_user 让用户选方案，不要悄悄换做法。步骤多时用 mcp__freecad__cad_run_steps 分批提交。校验通过后要先过预览自评（cad_review_preview）才能导出；自评发现问题、任务停在 REVIEWING 时，由用户决定修改还是接受，不要替用户选。
               complete: true
               includeRuntimeContext: false
           # 只用来读图（read_image）；read、write、edit 全部关闭

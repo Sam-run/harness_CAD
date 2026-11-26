@@ -11,7 +11,8 @@ description: 理解用户的建模需求和机械图片（工程图、专利附�
 2. 调用 `cad_analyze_image`：
    - `request` 写用户原话，不要改写，不要补充用户没说过的数字。
    - 耗时通常几十秒到几分钟，等它返回，不要重复调用。
-3. 读返回的 `pending`（待确认尺寸）、`warnings`、Scene 的 `assumptions` 和 `unknowns`，如实转述给用户，不要夸大或淡化。
+3. 读返回的 `pending`（待确认尺寸）、`warnings`、Scene 的 `assumptions`、`unknowns` 和 `limitations`，如实转述给用户，不要夸大或淡化。
+4. `limitations` 是用户的要求里当前工具做不到、或只能近似的部分（例如透明机匣、孔阵列、倒角）。**有的话先用 `ask_user` 让用户选**，再确认尺寸：接受近似方案，还是去掉这项要求，还是改需求。不要悄悄换成别的做法，也不要直接往下走。用户的选择要在后面确认尺寸、规划时体现（需要改需求就带着用户的新说法重新调用 `cad_analyze_image`）。
 
 ## 尺寸来源
 

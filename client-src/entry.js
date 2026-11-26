@@ -402,6 +402,8 @@ window.__ModuleLoader__.load({
           h('span', { className: 'acad-badge', 'data-tone': badge.tone }, t(`badge${badge.key[0].toUpperCase()}${badge.key.slice(1)}`))),
         (data.summary || data.request) && h('div', { className: 'acad-sub', title: data.summary || data.request }, data.summary || data.request),
         (data.validation?.stale || data.exports.stale) && h('div', { className: 'acad-banner', 'data-tone': 'warn' }, t('staleNote')),
+        data.state === 'REVIEWING' && h(GateBanner, { data, t }),
+        data.gate.status === 'accepted' || data.gate.status === 'skipped' ? h(GateBanner, { data, t }) : null,
         data.state === 'FAILED' && data.error && h('div', { className: 'acad-banner', 'data-tone': 'bad' }, t('failedNote', { error: data.error })))
     }
 
@@ -419,6 +421,19 @@ window.__ModuleLoader__.load({
             h('span', { className: 'acad-stat-value', style: { color: v.valid ? 'var(--acad-ok)' : 'var(--acad-bad)' } }, v.valid ? t('validGeometry') : t('invalidGeometry'))),
           h(Stat, { label: t('bbox'), value: formatBbox(v.bbox), wide: true })),
         v.failures.length > 0 && h('ul', { className: 'acad-list' }, v.failures.map((f, i) => h('li', { key: i, className: 'acad-issue' }, h(Pill, { tone: 'bad' }, '✗'), h('span', null, f)))))
+    }
+
+    function GateBanner({ data, t }) {
+      const g = data.gate
+      const key = { no_render: 'gateNoRender', not_reviewed: 'gateNotReviewed', blocked: 'gateBlocked', accepted: 'gateAccepted', skipped: 'gateSkipped' }[g.status]
+      if (!key) return null
+      return h('div', { className: 'acad-banner', 'data-tone': g.open ? 'warn' : g.status === 'blocked' ? 'bad' : 'warn' }, t(key), g.note && g.open ? ` “${g.note}”` : '')
+    }
+
+    function LimitsCard({ data, t }) {
+      if (!data.limitations.length) return null
+      return h(Card, { title: t('sectionLimits') },
+        h('ul', { className: 'acad-list' }, data.limitations.map((l, i) => h('li', { key: i, className: 'acad-issue' }, h(Pill, { tone: 'warn' }, '!'), h('span', null, l)))))
     }
 
     function ReviewCard({ data, t }) {
@@ -539,6 +554,7 @@ window.__ModuleLoader__.load({
           : [h(BuildingPanel, { key: 'b', data, t }), h(PartsCard, { key: 'p', data, t })],
         h(CheckCard, { data, t }),
         h(ReviewCard, { data, t }),
+        h(LimitsCard, { data, t }),
         h(FilesCard, { data, t }),
         h(StepsCard, { data, t, defaultOpen: phase !== 'ready' }))
     }
@@ -581,6 +597,7 @@ window.__ModuleLoader__.load({
       const state = parsed.state
       const title = documentNameOf(parsed.resultFile) || parsed.jobId
       const sub = state === 'COMPLETED' ? t('badgeCompleted')
+        : state === 'REVIEWING' ? `${t('badgeReviewing')} · ${parsed.done}/${parsed.total}`
         : state === 'FAILED' ? `${t('badgeFailed')} · ${parsed.done}/${parsed.total}`
         : `${t('badgeRunning')} · ${parsed.done}/${parsed.total}`
       return line(state === 'FAILED' ? 'error' : 'ok', Svg(state === 'FAILED' ? ICON.cross : ICON.cube, { width: 18, height: 18 }), title, sub,

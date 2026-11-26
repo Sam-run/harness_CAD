@@ -62,6 +62,11 @@
       }
     },
     "assumptions": { "type": "array", "items": { "type": "string" } },
-    "unknowns": { "type": "array", "items": { "type": "string" } }
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "limitations": {
+      "type": "array",
+      "description": "需求里当前建模工具做不到、或只能近似的部分。每项写清楚：要求什么、能怎么近似或做不到",
+      "items": { "type": "string" }
+    }
   }
 }

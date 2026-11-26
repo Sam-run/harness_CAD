@@ -101,14 +101,14 @@ function fakeCtx({ withAttachments = true } = {}) {
   return { ctx, tools, providers }
 }
 
-test('插件注册七个 Node 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
+test('插件注册八个 Node 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
   assert.equal(name, 'ai-cad')
   assert.deepEqual(inject, ['tools'])
   const { ctx, tools, providers } = fakeCtx()
   apply(ctx, { syncIntervalMs: 0 })
   assert.deepEqual(
     tools.map((t) => t.name).sort(),
-    ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan', 'cad_job_status', 'cad_list_jobs', 'cad_propose_repair', 'cad_review_preview'],
+    ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan', 'cad_job_status', 'cad_list_jobs', 'cad_propose_repair', 'cad_review_decision', 'cad_review_preview'],
   )
   for (const t of tools) assert.doesNotMatch(t.name, /^mcp__/)
   assert.equal(providers.length, 1)
@@ -145,7 +145,7 @@ function schemaViolations(node, path = 'schema') {
 test('所有 Node 侧工具的输出 Schema 都在 Harness 支持的子集内，否则 preset 激活失败、下拉里看不到', () => {
   const { ctx, tools } = fakeCtx()
   apply(ctx, { syncIntervalMs: 0 })
-  assert.equal(tools.length, 7)
+  assert.equal(tools.length, 8)
   for (const t of tools) {
     assert.equal(typeof t.output?.render, 'function', `${t.name} 缺少 output.render`)
     assert.deepEqual(schemaViolations(t.output.schema), [], t.name)
