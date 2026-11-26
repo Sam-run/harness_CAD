@@ -10,7 +10,7 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 1. 确认 `cad_confirm_dimensions` 返回的 `pending` 为空。有待确认尺寸时 `cad_create_plan` 会拒绝，并列出缺哪些，回到 `mechanical-vision` 的"确认尺寸"。
 2. 调用 `cad_create_plan`，参数是 `job_id`。规划要调用 Kimi，通常需要两三分钟，等它返回，不要中途重复调用。
 3. 工具返回的文本里逐行列出了每一步的 `step_id`、`tool` 和 `arguments`，这就是要执行的步骤。向用户简要说明：几个步骤、建哪些组件、导出哪些格式。
-4. 用户原话没有指定导出格式时，计划默认导出 FCStd、STEP、STL 三种。说明时告诉用户这是默认值，用户要改就带 `replan: true` 重新调用 `cad_create_plan`。
+4. 用户原话没有指定导出格式时，计划默认导出 FCStd、STEP、STL、GLB 四种。GLB 是按部件拆开的网格，右侧结果页用它按部件显示模型。说明时告诉用户这是默认值，用户要改就带 `replan: true` 重新调用 `cad_create_plan`。
 5. 任务已有有效计划时，`cad_create_plan` 直接返回它，不再调用 Kimi，所以再调一次是安全的、很快的。如果返回里没有步骤列表（只有步数），不要凭印象建模，也不要带 `replan: true`：直接再调用一次 `cad_create_plan`（不带 `replan`），它会返回已保存的完整计划；仍然没有步骤列表就如实告诉用户。`replan: true` 只在用户要求换一种做法时使用。
 
 ## 执行

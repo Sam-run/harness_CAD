@@ -11,7 +11,7 @@
 - `steps`：步骤数组，按执行顺序排列。每项含 `step_id`、`tool`、`arguments`，可选 `depends_on`（前面步骤的 `step_id` 数组）、`component_id`、`note`。
 - `assembly_constraints`：可选，装配约束数组。每项的 `components` 至少列 2 个组件，不满足就不要写这一项。
 - `validation`：`{ "expect_solids": 整数, "expect_bbox_diameter_mm": 数字, "bbox_tolerance_ratio": 数字 }`。`expect_solids` 必填。
-- `exports`：要导出的格式，只能是 `FCStd`、`STEP`、`STL`。用户指定了格式就按用户的，没指定就取全部三种 `["FCStd", "STEP", "STL"]`。不要返回空数组。
+- `exports`：要导出的格式，只能是 `FCStd`、`STEP`、`STL`、`GLB`。`GLB` 按部件导出（装配体的每个直接子组件一个节点），供查看器按部件显示，不是用户通常会点名的格式。用户指定了格式就按用户的，没指定就取全部四种 `["FCStd", "STEP", "STL", "GLB"]`。不要返回空数组。
 
 ## 可用工具
 

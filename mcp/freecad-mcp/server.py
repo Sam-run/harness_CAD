@@ -151,7 +151,7 @@ def cad_validate(
 
 @mcp.tool()
 def cad_export(document: str, formats: list[str], component_name: str | None = None, overwrite: bool = False) -> str:
-    """导出模型（FCStd、STEP、STL）并检查文件存在、可读、可重新导入。文件已存在时需要用户确认后带 overwrite=true。"""
+    """导出模型（FCStd、STEP、STL、GLB）并检查文件存在、可读、可重新导入。GLB 按部件导出，每个部件一个节点。文件已存在时需要用户确认后带 overwrite=true。"""
     return _submit("cad_export", {"document": document, "formats": formats, "component_name": component_name, "overwrite": overwrite})
 
 

@@ -142,7 +142,7 @@ class Validate(_Strict):
 
 class Export(_Strict):
     document: Name
-    formats: Annotated[list[Literal["FCStd", "STEP", "STL"]], Field(min_length=1)]
+    formats: Annotated[list[Literal["FCStd", "STEP", "STL", "GLB"]], Field(min_length=1)]
     component_name: Name | None = None
     overwrite: bool = False
 

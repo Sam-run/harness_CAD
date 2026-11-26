@@ -35,7 +35,13 @@ def test_枚举值与契约一致():
     prim = CONTRACT["cad_create_primitive"]["arguments"]["properties"]["primitive_type"]["enum"]
     assert set(prim) == set(CreatePrimitive.model_fields["primitive_type"].annotation.__args__)
     fmts = CONTRACT["cad_export"]["arguments"]["properties"]["formats"]["items"]["enum"]
-    assert set(fmts) == {"FCStd", "STEP", "STL"}
+    assert set(fmts) == {"FCStd", "STEP", "STL", "GLB"}
+    # 模型和契约接受的格式必须完全一致：契约里的每一个都能通过，契约之外的都被拒绝
+    for fmt in fmts:
+        Export(document="F", formats=[fmt])
+    for bad in ("glb", "OBJ", "3MF"):
+        with pytest.raises(ValidationError):
+            Export(document="F", formats=[bad])
 
 
 def test_多传字段被拒绝_不能夹带代码():
@@ -94,7 +100,7 @@ def test_阵列数量范围():
 
 
 def test_导出格式不能为空或重复():
-    Export(document="F", formats=["FCStd", "STEP", "STL"])
-    for bad in ([], ["EXE"], ["STEP", "STEP"]):
+    Export(document="F", formats=["FCStd", "STEP", "STL", "GLB"])
+    for bad in ([], ["EXE"], ["STEP", "STEP"], ["glb"], ["GLB", "GLB"]):
         with pytest.raises(ValidationError):
             Export(document="F", formats=bad)

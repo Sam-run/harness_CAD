@@ -23,6 +23,7 @@ from FreeCAD import Placement, Rotation, Vector
 
 sys.path.insert(0, str(Path(__file__).parent))
 from blade import make_blade_shape  # noqa: E402
+import glb  # noqa: E402
 
 PARAMS_SHEET = "Params"
 FINAL_PROPERTY = "AiCadFinal"  # 记录"最终组件"的文档属性，导出和校验默认用它
@@ -362,16 +363,86 @@ def validate(workdir: Path, a: dict) -> dict:
     return report
 
 
+# STL 和 GLB 用同一组网格参数：同一个模型两种格式的几何一致，查看器里的部件和 STL 整体对得上
+MESH_LINEAR_DEFLECTION = 0.5
+MESH_ANGULAR_DEFLECTION = 0.3
+# 逐个部件核对"读回的网格体积 / 部件实体体积"：粗网格会略小（实测 0.98 到 1.0），
+# 面片朝向写反会得到负数，坐标写错会差几倍。只拦这类明显错误，不拦网格精度
+GLB_VOLUME_RATIO = (0.5, 1.5)
+
+
 def _export_one(obj, fmt: str, target: Path) -> dict:
-    import Mesh
     import MeshPart
 
     if fmt == "STEP":
         Part.export([obj], str(target))
     elif fmt == "STL":
-        mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=0.5, AngularDeflection=0.3)
+        mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
         mesh.write(str(target))
     return {"format": fmt, "path": str(target)}
+
+
+def part_objects(final) -> list:
+    """按部件导出时的"部件"：装配体的直接子组件。
+
+    Compound 取 Links，融合装配（MultiFuse）取参与融合的 Shapes，其余（单个组件、阵列）就是它自己。
+    只展开一层：子组件本身是装配体时仍算一个部件。
+    """
+    if final.TypeId == "Part::Compound":
+        parts = list(final.Links)
+    elif final.TypeId == "Part::MultiFuse":
+        parts = list(final.Shapes)
+    else:
+        parts = []
+    return parts or [final]
+
+
+def _write_parts_glb(parts: list, target: Path, root_name: str) -> list[dict]:
+    """每个部件剖分成三角网格，写成一个 GLB（一个部件一个节点）。返回每个部件的期望值，供读回核对。"""
+    import MeshPart
+
+    payload, expected = [], []
+    for part in parts:
+        shape = part.Shape
+        mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
+        points, facets = mesh.Topology
+        if not facets:
+            raise CadError(f"部件 {part.Label} 没有可导出的面片")
+        vertices = [(p.x, p.y, p.z) for p in points]
+        faces = [tuple(f) for f in facets]
+        solids, volume = len(shape.Solids), round(shape.Volume, 3)
+        payload.append({"name": part.Label, "vertices": vertices, "faces": faces, "extras": {"solids": solids, "volume_mm3": volume}})
+        expected.append({"name": part.Label, "faces": len(faces), "solids": solids, "volume": shape.Volume})
+    try:
+        glb.write_glb(target, payload, root_name=root_name)
+    except glb.GlbError as exc:
+        raise CadError(f"GLB 写入失败：{exc}") from exc
+    return expected
+
+
+def _verify_glb(path: Path, expected: list[dict]) -> dict:
+    """GLB 读回核对：部件数和名字、每个部件的面片数、网格体积与实体体积的比值。"""
+    if not path.exists() or path.stat().st_size == 0:
+        raise CadError(f"GLB 文件没有生成或为空：{path.name}")
+    try:
+        parts = glb.read_glb(path)["parts"]
+    except glb.GlbError as exc:
+        raise CadError(f"GLB 重新读取失败：{exc}") from exc
+    if [p["name"] for p in parts] != [e["name"] for e in expected]:
+        raise CadError(f"GLB 读回的部件 {[p['name'] for p in parts]} 与导出的 {[e['name'] for e in expected]} 不一致")
+    low, high = GLB_VOLUME_RATIO
+    summary = []
+    for got, want in zip(parts, expected):
+        if len(got["faces"]) != want["faces"]:
+            raise CadError(f"GLB 部件 {want['name']} 读回 {len(got['faces'])} 个面片，导出时是 {want['faces']} 个")
+        ratio = glb.signed_volume(got["vertices"], got["faces"]) / want["volume"] if want["volume"] > 0 else 0.0
+        if not low <= ratio <= high:
+            raise CadError(f"GLB 部件 {want['name']} 的网格体积是实体体积的 {ratio:.2f} 倍，面片朝向或坐标可能写错了")
+        summary.append({"name": want["name"], "solids": want["solids"], "facets": want["faces"]})
+    return {
+        "format": "GLB", "path": str(path), "bytes": path.stat().st_size,
+        "reimport_parts": len(parts), "reimport_facets": sum(x["facets"] for x in summary), "parts": summary,
+    }
 
 
 def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
@@ -408,7 +479,8 @@ def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
 def export(workdir: Path, a: dict) -> dict:
     export_dir = workdir / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
-    targets = {"FCStd": export_dir / f"{a['document']}.FCStd", "STEP": export_dir / f"{a['document']}.step", "STL": export_dir / f"{a['document']}.stl"}
+    targets = {"FCStd": export_dir / f"{a['document']}.FCStd", "STEP": export_dir / f"{a['document']}.step", "STL": export_dir / f"{a['document']}.stl",
+               "GLB": export_dir / f"{a['document']}.glb"}
     existing = [t.name for f, t in targets.items() if f in a["formats"] and t.exists()]
     if existing and not a.get("overwrite"):
         raise CadError(f"文件已存在：{', '.join(existing)}。覆盖需要用户确认，确认后带 overwrite=true 重新调用")
@@ -420,16 +492,22 @@ def export(workdir: Path, a: dict) -> dict:
     doc.recompute()
     obj = final_component(doc, a.get("component_name"))
     expected_solids = len(obj.Shape.Solids)
+    expected_parts: list[dict] = []
     results = []
     for fmt in a["formats"]:
         if fmt == "FCStd":
             doc.saveCopy(str(targets["FCStd"]))
+        elif fmt == "GLB":
+            expected_parts = _write_parts_glb(part_objects(obj), targets["GLB"], obj.Label)
         else:
             _export_one(obj, fmt, targets[fmt])
     component_name = obj.Label
     FreeCAD.closeDocument(doc.Name)
     for fmt in a["formats"]:
-        results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None))
+        if fmt == "GLB":
+            results.append(_verify_glb(targets["GLB"], expected_parts))
+        else:
+            results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None))
     return {"files": results, "component": component_name}
 
 

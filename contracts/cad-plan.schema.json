@@ -70,7 +70,7 @@
     "exports": {
       "type": "array",
       "minItems": 1,
-      "items": { "type": "string", "enum": ["FCStd", "STEP", "STL"] },
+      "items": { "type": "string", "enum": ["FCStd", "STEP", "STL", "GLB"] },
       "uniqueItems": true
     }
   }
