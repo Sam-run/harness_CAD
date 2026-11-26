@@ -94,6 +94,7 @@ class JobStore:
             "state": "COMPLETED" if ok else "FAILED",
             "submitted_at": job.get("submitted_at"),
             "started_at": job.get("started_at"),
+            "arguments": job.get("arguments"),
             "finished_at": time.time(),
             "result": result if ok else None,
             "error": None if ok else (error or "未知错误"),

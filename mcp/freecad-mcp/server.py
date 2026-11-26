@@ -24,6 +24,7 @@ from mcp.server.fastmcp import FastMCP  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from freecad_mcp.executor import Executor  # noqa: E402
+from freecad_mcp.identity import register as register_instance, unregister as unregister_instance  # noqa: E402
 from freecad_mcp.jobs import JobStore, JobStoreError  # noqa: E402
 from freecad_mcp.schemas import TOOL_MODELS  # noqa: E402
 
@@ -156,7 +157,7 @@ def cad_export(document: str, formats: list[str], component_name: str | None = N
 
 @mcp.tool()
 def cad_render_preview(document: str, views: list[str] | None = None) -> str:
-    """渲染模型预览图（iso、front、side、top）。当前版本尚未实现，会返回失败。"""
+    """渲染最终组件的预览图（PNG，iso、front、side、top，默认全部）。同名文件直接覆盖。渲染完成后可调用 cad_review_preview 让 Kimi 检查。"""
     return _submit("cad_render_preview", {"document": document, "views": views})
 
 
@@ -178,11 +179,17 @@ def cad_get_job(job_id: str) -> str:
 def main() -> None:
     if not executor.available():
         print(f"警告：找不到 FreeCAD（{executor.freecadcmd}），建模任务会失败。可设置 AICAD_FREECADCMD", file=sys.stderr)
+    # 登记自己实际使用的数据目录，Node 侧据此确认读的是同一个目录。登记失败不影响建模，但 Node 会提示看不到进度
+    try:
+        register_instance(DATA_DIR)
+    except OSError as exc:
+        print(f"警告：无法登记数据目录 {DATA_DIR}：{exc}。Node 侧将无法确认进度来源", file=sys.stderr)
     executor.start()
     try:
         mcp.run(transport="stdio")
     finally:
         executor.stop()
+        unregister_instance(DATA_DIR)
 
 
 if __name__ == "__main__":

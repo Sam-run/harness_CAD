@@ -6,6 +6,10 @@
 //
 // 配置（cordis.patch.yml 的 config，均可选）：
 //   dataDir        任务记录目录，默认 <bundle>/data。绝对路径原样使用
+//   freecadDataDir FreeCAD MCP 的数据根目录（与 MCP 的 AICAD_DATA_DIR 一致），默认 <bundle>/data/freecad。绝对路径。
+//                  不一致时 Node 读进度前会核对 MCP 登记的目录，对不上就报告 monitoring=false，不会静默读错
+//                  Node 侧只读它的 jobs/ 来获知执行进度
+//   syncIntervalMs 后台同步执行进度的间隔，默认 5000，0 关闭（工具调用时仍会同步）
 //   kimiBaseUrl    Kimi 网关地址，优先于环境变量 llm_url（只接受 http/https）
 //   kimiModel      Kimi 模型名，优先于环境变量 llm_model
 //                  密钥只从环境变量 llm_key 读取，不放配置文件
@@ -15,7 +19,9 @@ import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setKimiOptions } from './lib/kimi.js'
 import { makeSkillProvider, parseSkill } from './lib/skill-provider.js'
-import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan } from './lib/tools.js'
+import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeReviewPreview } from './lib/tools.js'
+import { resolveFreecadDir } from './lib/freecad-store.js'
+import { syncActiveJobs } from './lib/progress.js'
 
 export { parseSkill }
 
@@ -29,10 +35,17 @@ export function resolveDataDir(value) {
   return typeof value === 'string' && value.trim() && isAbsolute(value.trim()) ? value.trim() : join(ROOT, 'data')
 }
 
+export const DEFAULT_SYNC_INTERVAL_MS = 5000
+
+export function resolveSyncInterval(value) {
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_SYNC_INTERVAL_MS
+}
+
 export function apply(ctx, config = {}) {
   if (config.clientOnly === true) return
   setKimiOptions(config)
   const dataDir = resolveDataDir(config.dataDir)
+  const fcDir = resolveFreecadDir(config.freecadDataDir, { root: ROOT })
 
   // 图片要经附件服务读取，服务没挂载时 cad_analyze_image 会明确报错
   let attachments
@@ -44,6 +57,18 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(makeAnalyzeImage({ getAttachments: () => attachments, dataDir, getSessionId }))
   ctx.tools.register(makeConfirmDimensions({ dataDir }))
   ctx.tools.register(makeCreatePlan({ dataDir }))
+  ctx.tools.register(makeJobStatus({ dataDir, fcDir }))
+  ctx.tools.register(makeListJobs({ dataDir }))
+  ctx.tools.register(makeProposeRepair({ dataDir, fcDir }))
+  ctx.tools.register(makeReviewPreview({ dataDir, fcDir }))
+
+  // 后台定时读 FreeCAD 任务记录，让 job.json 跟上真实进度（会话中断后重新打开也是最新的）。unref 不阻止进程退出
+  const interval = resolveSyncInterval(config.syncIntervalMs)
+  if (interval > 0) {
+    const timer = setInterval(() => syncActiveJobs(dataDir, fcDir).catch(() => {}), interval)
+    timer.unref?.()
+    ctx.on?.('dispose', () => clearInterval(timer))
+  }
 
   // 用 provider 注册：每次加载 skill 都重新读 SKILL.md，改了规则不用重启或重装
   ctx.inject(['skills'], (inner) => {

@@ -35,3 +35,12 @@
 ## 未验证
 - 在 Harness 桌面应用里实际挂载 preset、让模型走完整流程（`desktop` profile 只能由 Electron 应用管理，命令行无法启动）。
 - 切换会话模型对 Kimi 调用的影响：代码上不读取会话模型配置，但没有在 Harness 里实测。
+
+## Phase 4（截图反馈、修复、任务恢复）实现说明
+- 预览：不用 Blender。freecadcmd 自带 Python 里有 matplotlib、numpy，Agg 后端可无界面出图。自己做正交投影再画 2D 多边形，
+  内容铺满画面；不用 matplotlib 的 3D 坐标轴（边距大，物体只占一小部分）。每次渲染返回内容像素包围盒和覆盖率，测试据此核对。
+- 目录核对：MCP 启动时登记 `instances/<pid>.json`（实际目录、设备号、inode，后两者用字符串，64 位 inode 转成 JSON 数字会在 JavaScript 里丢精度），退出时注销，
+  下次启动清理已死进程的残留。Node 按 inode 比对，不比路径字符串（macOS 不区分大小写，符号链接也有多种写法）。
+- 进度：执行器写结果文件时保留入参（`arguments`），Node 侧只读 `jobs/` 目录。查询接口 `cad_get_job` 仍不回显入参。
+- 修复状态判断按 FreeCAD 任务 ID，不比较时间，Node 与 FreeCAD 的时钟不需要一致。
+- 未验证：在 Harness 桌面应用里让主模型按 `cad_job_status` 走完整流程；`cad_propose_repair` 与 `cad_review_preview` 在真实 Kimi 网关上的表现（目前只用假网关测试）。

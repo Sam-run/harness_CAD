@@ -135,7 +135,7 @@
     },
     "cad_render_preview": {
       "priority": "P0",
-      "description": "渲染模型预览图（四个视角）",
+      "description": "渲染最终组件的预览图（PNG，640×640，正交投影），默认四个视角 iso、front、side、top。预览是可重新生成的派生文件，同名文件直接覆盖",
       "arguments": {
         "type": "object",
         "additionalProperties": false,

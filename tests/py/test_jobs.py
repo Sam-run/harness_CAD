@@ -41,6 +41,19 @@ def test_查询结果不回显参数(store):
     assert "arguments" not in store.get(job["job_id"])
 
 
+def test_结果文件保留入参供Node侧对应计划步骤_但查询接口不回显(store):
+    args = {"document": "F", "component_name": "Hub"}
+    job = store.submit("cad_validate", args)
+    claimed = store.claim()
+    store.finish(claimed, ok=True, result={"passed": True})
+    on_disk = json.loads((store.root / "results" / f"{job['job_id']}.json").read_text(encoding="utf-8"))
+    assert on_disk["arguments"] == args
+    assert "arguments" not in store.get(job["job_id"])
+    failed = store.submit("cad_validate", args)
+    store.finish(store.claim(), ok=False, error="x")
+    assert json.loads((store.root / "results" / f"{failed['job_id']}.json").read_text(encoding="utf-8"))["arguments"] == args
+
+
 def test_两个执行器并发领取_每个任务只被领一次(store):
     ids = {store.submit("cad_validate", {"document": "F"})["job_id"] for _ in range(20)}
     got: list[str] = []

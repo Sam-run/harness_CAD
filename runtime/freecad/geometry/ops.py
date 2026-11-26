@@ -428,8 +428,130 @@ def export(workdir: Path, a: dict) -> dict:
     return {"files": results, "component": component_name}
 
 
+# 视角 -> (俯仰角 elev, 方位角 azim)。Z 轴向上；top 是沿 -Z 看向转轴，风扇类零件最有信息量
+PREVIEW_VIEWS = {"iso": (25, -60), "front": (0, -90), "side": (0, 0), "top": (90, -90)}
+PREVIEW_SIZE_PX = 640
+PREVIEW_DPI = 100
+PREVIEW_MAX_FACETS = 30000  # 面片太多时 matplotlib 渲染很慢，超过就放粗网格
+PREVIEW_MIN_COVERAGE = 0.005  # 非背景像素占比低于它视为空白图
+
+
+def _preview_mesh(shape):
+    """把最终组件剖分成三角网格，返回 (顶点数组 n×3, 三角形顶点索引 m×3)。"""
+    import MeshPart
+    import numpy as np
+
+    diag = shape.BoundBox.DiagonalLength or 1.0
+    deflection = max(0.5, diag / 500)
+    mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=deflection, AngularDeflection=0.35)
+    while mesh.CountFacets > PREVIEW_MAX_FACETS and deflection < diag:
+        deflection *= 2
+        mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=deflection, AngularDeflection=0.35)
+    points, facets = mesh.Topology
+    if not facets:
+        raise CadError("组件没有可渲染的面片")
+    return np.array([(p.x, p.y, p.z) for p in points], dtype=float), np.array(facets, dtype=int)
+
+
+def _shade(triangles):
+    """按法向给每个三角形一个灰蓝色明暗。用 |n·L| 让背面也不会变成纯黑。"""
+    import numpy as np
+
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    length = np.linalg.norm(normals, axis=1)
+    length[length == 0] = 1.0
+    normals = normals / length[:, None]
+    light = np.array([0.4, -0.5, 0.77])
+    light = light / np.linalg.norm(light)
+    intensity = 0.35 + 0.65 * np.abs(normals @ light)
+    return np.clip(np.array([0.45, 0.58, 0.78]) * intensity[:, None], 0, 1)
+
+
+def _camera(view: str):
+    """正交相机：返回 (右向量, 上向量, 指向相机的单位向量)。Z 轴向上；俯视时 X 向右、Y 向上。"""
+    import numpy as np
+
+    elev, azim = (math.radians(v) for v in PREVIEW_VIEWS[view])
+    toward = np.array([math.cos(elev) * math.cos(azim), math.cos(elev) * math.sin(azim), math.sin(elev)])
+    right = np.array([-math.sin(azim), math.cos(azim), 0.0])
+    up = np.cross(right, -toward)
+    return right, up, toward
+
+
+def _render_view(triangles, colors, view: str, target: Path) -> dict:
+    """自己做正交投影，再用 2D 多边形按深度从远到近绘制。
+
+    不用 matplotlib 的 3D 坐标轴：它给立方体留很大边距，物体只占画面一小部分，投影也不好核对。
+    这里按物体的实际投影范围铺满画面（留 5% 边距），并返回内容的像素包围盒，便于核对。
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.collections import PolyCollection
+
+    right, up, toward = _camera(view)
+    projected = triangles @ np.stack([right, up, toward], axis=1)  # m×3×3：屏幕 x、屏幕 y、深度
+    polys = projected[:, :, :2]
+    order = np.argsort(projected[:, :, 2].mean(axis=1))  # 深度小的（远的）先画
+    low, high = polys.reshape(-1, 2).min(axis=0), polys.reshape(-1, 2).max(axis=0)
+    center, half = (low + high) / 2, max((high - low).max() / 2, 1e-6) * 1.05
+
+    size_in = PREVIEW_SIZE_PX / PREVIEW_DPI
+    fig = plt.figure(figsize=(size_in, size_in), dpi=PREVIEW_DPI, facecolor="white")
+    try:
+        ax = fig.add_axes([0, 0, 1, 1])
+        ax.set_axis_off()
+        ax.set_xlim(center[0] - half, center[0] + half)
+        ax.set_ylim(center[1] - half, center[1] + half)
+        ax.set_aspect("equal")
+        # 边线用面的颜色，盖住相邻三角形之间的抗锯齿缝隙
+        ax.add_collection(PolyCollection(polys[order], facecolors=colors[order], edgecolors=colors[order], linewidths=0.3, antialiaseds=True))
+        fig.canvas.draw()
+        pixels = np.asarray(fig.canvas.buffer_rgba())[..., :3]
+        mask = pixels.min(axis=2) < 240
+        coverage = float(mask.mean())
+        if coverage < PREVIEW_MIN_COVERAGE:
+            raise CadError(f"{view} 视角渲染出来是空白图（覆盖率 {coverage:.2%}），模型可能不在视野内")
+        rows, cols = np.where(mask)
+        content = [int(cols.min()), int(rows.min()), int(cols.max()), int(rows.max())]
+        fig.savefig(str(target), dpi=PREVIEW_DPI, facecolor="white")
+    finally:
+        plt.close(fig)
+    if not target.exists() or target.stat().st_size == 0:
+        raise CadError(f"预览文件没有生成：{target.name}")
+    return {"view": view, "path": str(target), "bytes": target.stat().st_size, "width": PREVIEW_SIZE_PX, "height": PREVIEW_SIZE_PX,
+            "coverage": round(coverage, 4), "content_bbox_px": content}
+
+
 def render_preview(workdir: Path, a: dict) -> dict:
-    raise CadError("cad_render_preview 尚未实现，计划在 Phase 4 用导出的 STL 在 Blender 里渲染")
+    """渲染最终组件的预览图到 <workdir>/previews/<文档>_<视角>.png。
+
+    预览是可随时重新生成的派生文件，每次都覆盖同名文件，不走 overwrite 确认。
+    用 matplotlib 的 Agg 后端在 FreeCAD 自带 Python 里出图，不需要 GUI，也不依赖 Blender。
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    doc.recompute()
+    obj = final_component(doc)
+    summary = shape_summary(obj.Shape)
+    if not summary["valid"] or summary["volume_mm3"] <= 0:
+        FreeCAD.closeDocument(doc.Name)
+        raise CadError(f"最终组件几何无效，无法渲染预览：{summary}")
+    component_name = obj.Label  # 关闭文档后对象会被销毁，先取出名字和网格
+    vertices, facets = _preview_mesh(obj.Shape)
+    FreeCAD.closeDocument(doc.Name)
+
+    triangles = vertices[facets]
+    colors = _shade(triangles)
+    out_dir = workdir / "previews"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    views = list(dict.fromkeys(a.get("views") or PREVIEW_VIEWS))
+    files = [_render_view(triangles, colors, v, out_dir / f"{a['document']}_{v}.png") for v in views]
+    return {"component": component_name, "facets": int(len(facets)), "files": files, **summary}
 
 
 HANDLERS = {

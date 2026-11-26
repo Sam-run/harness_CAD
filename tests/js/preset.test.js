@@ -61,7 +61,7 @@ test('五个 Skill 都存在，frontmatter 合法，目录名与 name 一致，�
 })
 
 test('Kimi 的提示词放在 prompts/，不在 skills/ 下，主模型加载不到', () => {
-  for (const f of ['scene.md', 'plan.md']) {
+  for (const f of ['scene.md', 'plan.md', 'repair.md', 'review.md']) {
     const text = readFileSync(new URL(`prompts/${f}`, root), 'utf8')
     assert.ok(text.length > 300)
     assert.doesNotMatch(text, /^---\n/)
@@ -99,12 +99,15 @@ function fakeCtx({ withAttachments = true } = {}) {
   return { ctx, tools, providers }
 }
 
-test('插件注册三个 Kimi 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
+test('插件注册七个 Node 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
   assert.equal(name, 'ai-cad')
   assert.deepEqual(inject, ['tools'])
   const { ctx, tools, providers } = fakeCtx()
-  apply(ctx, {})
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan'])
+  apply(ctx, { syncIntervalMs: 0 })
+  assert.deepEqual(
+    tools.map((t) => t.name).sort(),
+    ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan', 'cad_job_status', 'cad_list_jobs', 'cad_propose_repair', 'cad_review_preview'],
+  )
   for (const t of tools) assert.doesNotMatch(t.name, /^mcp__/)
   assert.equal(providers.length, 1)
   assert.equal(providers[0].name, PROVIDER_NAME)

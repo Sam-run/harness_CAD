@@ -7,7 +7,7 @@ DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| Preset 与 Kimi 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan` |
+| Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs` |
 | Kimi 配置 | `config/model.yaml`、`~/.dsh/.env` | 变量名 `llm_url`、`llm_model`、`llm_key`，只有 Node 侧读取 |
 | 契约 | `contracts/` | MechanicalScene、CADPlan 的 JSON Schema，FreeCAD 工具参数契约 |
 | Skills | `skills/` | 五个 CAD skill，按需加载 |
@@ -86,9 +86,25 @@ npm test
 
 ```sh
 cd mcp/freecad-mcp && uv sync --python 3.12     # 建 MCP 环境
-npm test                                          # Node 侧用例，不联网
-cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 2 分钟
+npm test                                          # Node 侧用例（91 个），不联网
+cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（88 个用例）
 ```
+
+## 执行进度与恢复
+
+Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 的任务目录（`<数据目录>/jobs/{queue,running,results,logs}`），
+按“同一工具且计划参数是任务入参的子集”把每个 FreeCAD 任务对应到 CADPlan 的步骤，推导出每步状态，并推进任务状态
+`MODELING → VALIDATING → EXPORTING → COMPLETED`。后台每 5 秒同步一次（`syncIntervalMs`，0 关闭），工具调用时也会同步。
+
+- 模型做完之后又改了模型（追加修改），旧的校验和导出标记为 `STALE`，任务回到 `VALIDATING`，不会误报完成。
+- 模型把校验期望改松再提交，入参不覆盖计划，不算完成计划里的校验步骤。
+- 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。
+- 会话中断后 `cad_list_jobs` 找回任务，`cad_job_status` 给出真实进度和下一步。
+- Node 与 MCP 必须指向同一个数据目录，现在由代码核对，不再靠人记得：MCP 启动时在 `<数据目录>/instances/<pid>.json` 登记自己实际使用的目录（设备号和 inode），
+  Node 读进度前先比对。两边默认都是 `<bundle>/data/freecad`；改了 MCP 的 `AICAD_DATA_DIR` 时，在 `ai-cad` 的 config 里设 `freecadDataDir`。
+  核对不通过时 `cad_job_status` 返回 `monitoring: false` 和 `monitor_problem`（写明 Node 读的路径和 MCP 实际写的路径），任务状态不会被错误数据改写，修复和预览自评也会拒绝执行。
+  按 inode 比较，所以符号链接、大小写不同的写法都算同一个目录；MCP 进程已退出时，残留的登记按 pid 判断为无效。
+- `cad_render_preview` 用 matplotlib 在 FreeCAD 自带 Python 里出图（正交投影，PNG 640×640），`cad_review_preview` 把图交给 Kimi 判断结构是否符合需求，结论只记录，不改任务状态。
 
 ## 边界
 

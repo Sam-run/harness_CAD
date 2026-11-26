@@ -54,6 +54,27 @@ def test_工具集合固定_没有任意执行类工具(tmp_path):
     assert not any(k in n for n in names for k in ("python", "exec", "script", "eval", "shell"))
 
 
+def test_启动后在数据目录登记自己_退出后注销(tmp_path):
+    seen = {}
+
+    async def body(s):
+        # 会话还开着：MCP 进程存活，登记应该已经写好
+        files = sorted((tmp_path / "instances").glob("*.json"))
+        seen["files"] = files
+        seen["records"] = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+
+    run(_session(tmp_path, body))
+    assert len(seen["files"]) == 1
+    record = seen["records"][0]
+    st = tmp_path.stat()
+    assert seen["files"][0].name == f"{record['pid']}.json"
+    assert record["data_dir"] == str(tmp_path.resolve())
+    assert (record["dev"], record["ino"]) == (str(st.st_dev), str(st.st_ino))
+    assert record["pid"] != os.getpid(), "登记的是 MCP 子进程，不是测试进程"
+    # 会话结束、MCP 正常退出后，登记被注销
+    assert list((tmp_path / "instances").glob("*.json")) == []
+
+
 def test_非法参数在提交前被拒绝_不创建任务(tmp_path):
     async def body(s):
         bad = await call(s, "cad_create_primitive", document="E", component_name="Hub", primitive_type="cylinder", parameters={"radius": -5, "height": 10})

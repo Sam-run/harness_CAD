@@ -44,6 +44,8 @@ def main() -> int:
         "tool": job["tool"],
         "submitted_at": job.get("submitted_at"),
         "started_at": job.get("started_at"),
+        # 结果里保留入参：Node 侧据此把任务对应到 CADPlan 的步骤。MCP 的 cad_get_job 不会把它回显给模型
+        "arguments": job.get("arguments"),
     }
     try:
         import ops  # noqa: PLC0415  需要先把 geometry 放进 sys.path

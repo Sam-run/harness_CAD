@@ -34,6 +34,28 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 - 每个工具返回 `job_id` 和状态。用 `mcp__freecad__cad_get_job` 查询，直到状态是 `COMPLETED` 或 `FAILED`，再做下一步。"已提交"不是"已完成"。
 - 不要改计划里的参数，不要加计划里没有的步骤，不要跳步。
 - 某一步 `FAILED` 时停止执行，读 `error` 和日志，如实转告用户，再加载 `cad-validation` 处理。
+
+## 以 cad_job_status 为准
+
+任务的真实进度由 `cad_job_status` 给出：它直接读取 FreeCAD 的任务记录，把每个任务对应到计划步骤，不依赖你的记忆，你也不需要上报任何进度。
+
+- 提交完一步、遇到失败、不确定做到哪里时，调用 `cad_job_status`，按它的 `next_step` 继续。`next_step.arguments` 就是下一步要传的参数。
+- 步骤状态：`COMPLETED` 完成；`RUNNING`、`QUEUED` 还在执行，等它结束，不要重复提交；`FAILED` 失败；`STALE` 做完之后模型又被改动，结果作废，需要重做；`PENDING` 还没做。
+- 你用了和计划不一致的参数（例如去掉校验期望），该任务不会算作计划步骤完成，会列在 `extra_jobs` 里。
+- `warnings` 里的内容要如实告诉用户。
+- `monitoring` 为 false 表示 Node 侧看不到 FreeCAD 的执行过程，其他字段里的进度不可信（可能显示“一步没做”，实际已经做完）。把 `monitor_problem` 如实告诉用户，不要据此重复提交步骤，期间用 `cad_get_job` 逐个核对。原因可能是 MCP 还没启动（调用任意 `mcp__freecad__` 工具后再查一次），也可能是 `freecadDataDir` 与 MCP 的数据目录不一致，后者需要用户修改配置。
+
+## 恢复中断的任务
+
+会话中断或上下文被压缩后：
+
+1. 用户给了任务 ID 就直接用；没有就调用 `cad_list_jobs`，和用户确认是哪一个。
+2. 调用 `cad_job_status`，按 `state`、`next_step` 和 `hint` 继续。不要重新分析图片，不要重新规划，除非状态是 `PLANNING` 之前。
+3. 状态是 `REPAIRING` 时，先读 `last_repair`，按修复方案继续（见 `cad-validation`）。
+
+## 预览
+
+计划里如果有 `cad_render_preview`，它是可选步骤，失败不影响任务。渲染完成后可以调用 `cad_review_preview`，让 Kimi 看图判断结构是否符合需求。它的结论只是视觉判断，把问题如实告诉用户，由用户决定是否修改。
 - 导出时如果返回文件已存在，要用 `ask_user` 征得用户同意，用户同意后才能带 `overwrite: true` 重新调用。
 
 ## 单位和坐标系
