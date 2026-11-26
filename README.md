@@ -1,7 +1,7 @@
 # dsh-ai-cad
 
 DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL。
-设计文档见 `AI_CAD_Designer_开发设计文档_V1.0.md`，阶段验证结论见 `docs/phase0.md`。
+阶段验证结论见 `docs/phase0.md`。
 
 ## 结构
 

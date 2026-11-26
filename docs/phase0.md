@@ -20,7 +20,7 @@
 - 叶片放样不需要 PartDesign：FeaturePython + Spreadsheet 表达式已经满足"改参数后可重算"。
 - 工具必须异步：融合 24 片需要 8 到 11 秒。
 - 每个 job 单独起 `freecadcmd` 是可行的，状态靠 FCStd 文件保存。
-- 阵列用 Draft 对象，不是 PartDesign::PolarPattern。设计文档 10.3 里的 PolarPattern 留到后续。
+- 阵列用 Draft 对象，不是 PartDesign::PolarPattern。PartDesign::PolarPattern 留到后续。
 
 ## Kimi 实测（真实网关，配置来自 ~/.dsh/.env）
 - 纯文本：风扇需求 -> Scene，19 秒，1 次通过。

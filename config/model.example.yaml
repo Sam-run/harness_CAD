@@ -1,4 +1,4 @@
-# AI CAD 专用模型配置（设计文档 3.3）。
+# AI CAD 专用模型配置。
 # 与 Harness 会话模型完全独立：这里只描述 Kimi，不读取也不引用 profile 里的 llm-pi-ai / agent-default-model。
 # 密钥只能来自环境变量。Harness 启动时会加载 ~/.dsh/.env，已有的同名环境变量优先。
 # 修改后需要重启 Harness 才生效。
@@ -6,8 +6,8 @@
 provider:
   name: moonshot
   protocol: openai-compatible
-  # 设计文档里写的是 KIMI_BASE_URL / KIMI_API_KEY / KIMI_MODEL_ID，
-  # 本机 ~/.dsh/.env 使用的是下面三个变量名（与 dsh-patent-3d 相同）
+  # 变量名沿用 dsh-patent-3d：本机 ~/.dsh/.env 里是下面三个（llm_url、llm_key、llm_model），
+  # 不是 KIMI_BASE_URL / KIMI_API_KEY / KIMI_MODEL_ID
   base_url_env: llm_url
   api_key_env: llm_key
 
@@ -21,7 +21,7 @@ model:
     vision_analysis: true
     mechanical_analysis: true
     cad_planning: true
-    python_generation: false # 设计文档 8.2 的 generate-code 第一版不做
+    python_generation: false # 第一版不生成 CAD 脚本，规划只输出已登记工具的调用
     code_repair: false       # 修复只输出参数补丁，见 prompts/repair.md
 
 generation:

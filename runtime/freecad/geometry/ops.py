@@ -370,7 +370,7 @@ def _export_one(obj, fmt: str, target: Path) -> dict:
 
 
 def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
-    """导出后检查：文件存在、非空、可读、可重新导入（设计文档 13.9）。"""
+    """导出后检查：文件存在、非空、可读、可重新导入。"""
     if not path.exists() or path.stat().st_size == 0:
         raise CadError(f"{fmt} 文件没有生成或为空：{path.name}")
     info: dict[str, Any] = {"format": fmt, "path": str(path), "bytes": path.stat().st_size}

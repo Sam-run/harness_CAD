@@ -1,4 +1,4 @@
-"""FreeCAD MCP 工具的入参模型（设计文档 9.1、9.3）。
+"""FreeCAD MCP 工具的入参模型。
 
 这些模型必须与 contracts/cad-tools.json 保持一致（tests/py/test_schemas.py 会逐项比对），
 因为 Node 侧的 CADPlan 校验用的是那份 JSON，这里用的是 pydantic。两边不一致时，

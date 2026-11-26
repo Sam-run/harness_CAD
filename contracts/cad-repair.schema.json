@@ -1,7 +1,7 @@
 {
   "$id": "cad-repair",
   "title": "CADRepair",
-  "description": "Kimi 对一次失败给出的修复方案。只含参数调整和已登记工具的调用，不含代码（设计文档 11.3）",
+  "description": "Kimi 对一次失败给出的修复方案。只含参数调整和已登记工具的调用，不含代码",
   "type": "object",
   "additionalProperties": false,
   "required": ["diagnosis", "strategy", "can_auto_repair", "actions"],

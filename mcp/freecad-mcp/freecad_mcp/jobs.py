@@ -1,4 +1,4 @@
-"""任务队列：MCP Server 与 FreeCAD 执行器之间的文件协议（设计文档 10.2）。
+"""任务队列：MCP Server 与 FreeCAD 执行器之间的文件协议。
 
 目录布局（root 默认为 <项目>/data/freecad）：
     queue/<job_id>.json     待执行的任务，由 MCP 原子写入

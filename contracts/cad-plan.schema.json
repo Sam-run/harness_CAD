@@ -1,7 +1,7 @@
 {
   "$id": "cad-plan",
   "title": "CADPlan",
-  "description": "CAD 规划与 MCP 工具执行之间的标准中间层（设计文档 7.2）。steps 只能引用已注册的 CAD 工具，不含代码",
+  "description": "CAD 规划与 MCP 工具执行之间的标准中间层。steps 只能引用已注册的 CAD 工具，不含代码",
   "type": "object",
   "additionalProperties": false,
   "required": ["plan_id", "machine_type", "units", "steps", "validation", "exports"],

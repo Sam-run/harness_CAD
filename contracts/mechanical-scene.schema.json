@@ -1,7 +1,7 @@
 {
   "$id": "mechanical-scene",
   "title": "MechanicalScene",
-  "description": "视觉理解与 CAD 规划之间的标准中间层（设计文档 7.1）",
+  "description": "视觉理解与 CAD 规划之间的标准中间层",
   "type": "object",
   "additionalProperties": false,
   "required": ["machine_type", "components", "dimensions", "relations", "assumptions", "unknowns"],
@@ -41,7 +41,7 @@
           "source": {
             "type": "string",
             "enum": ["image_label", "user_input", "estimated", "unknown"],
-            "description": "尺寸来源（设计文档 6.3）。estimated 不得当作真实图纸尺寸"
+            "description": "尺寸来源。estimated 不得当作真实图纸尺寸"
           },
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
         }
