@@ -16,7 +16,9 @@ test('只声明一个 preset，并挂载本 bundle', () => {
   assert.match(body, /name:\s*'@deepseek-ai\/dsh-agent-preset'/)
   assert.match(body, /id:\s*ai-cad\s*\n\s*name:\s*dsh-ai-cad/)
   const rows = [...body.matchAll(/^\s{4}- id:\s*(\S+)/gm)].map((m) => m[1])
-  assert.deepEqual(rows, ['preset-ai-cad'], '不能有全局条目，工具只能挂在 preset 里')
+  // 全局条目只有一个 clientOnly 的浏览器端条目：它不注册工具，工具只能挂在 preset 里
+  assert.deepEqual(rows, ['ai-cad-client', 'preset-ai-cad'])
+  assert.match(body, /id:\s*ai-cad-client\s*\n\s*name:\s*dsh-ai-cad\s*\n\s*config:\s*\n\s*clientOnly:\s*true/)
 })
 
 test('preset 里没有 shell、终端、子智能体、工作流和插件管理类插件', () => {

@@ -14,8 +14,14 @@
 # 改了 MCP 的 AICAD_DATA_DIR 时，同时在 ai-cad 的 config 里设 freecadDataDir（绝对路径）。
 # 不一致时不会静默出错：MCP 启动时在数据目录里登记自己实际使用的目录，Node 读进度前核对，
 # 对不上就让 cad_job_status 返回 monitoring=false 和两边的路径。
-# 全局的 clientOnly 条目目前不需要（没有浏览器端组件），所以只插一个 preset。
+# 全局的 clientOnly 条目：让浏览器端的“AI CAD 结果”页（3D 模型、校验、文件、预览图）和 cad_job_status 的对话卡片被加载。
+# 浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到。它不注册任何工具和 skill，
+# 工具仍然只挂在下面的 preset 里。
 - insert:
+    - id: ai-cad-client
+      name: dsh-ai-cad
+      config:
+        clientOnly: true
     - id: preset-ai-cad
       name: '@deepseek-ai/dsh-agent-preset'
       config:

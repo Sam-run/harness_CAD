@@ -10,6 +10,8 @@ data/scenes/*
 data/plans/*
 # 页面原型用的导出数据，含真实任务内容
 data/ui/
+# 右侧结果页清单，含真实任务内容
+data/results/
 artifacts/models/*
 artifacts/previews/*
 artifacts/logs/*

@@ -13,7 +13,9 @@
 //   kimiBaseUrl    Kimi 网关地址，优先于环境变量 llm_url（只接受 http/https）
 //   kimiModel      Kimi 模型名，优先于环境变量 llm_model
 //                  密钥只从环境变量 llm_key 读取，不放配置文件
-//   clientOnly     预留：只让浏览器端加载，不注册工具和 skill
+//   clientOnly     只让浏览器端（右侧“AI CAD 结果”页、cad_job_status 卡片）加载，不注册工具和 skill。
+//                  浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到，
+//                  所以 cordis.patch.yml 另外插一行全局的 clientOnly 条目；工具仍然只挂在 preset 里
 
 import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'

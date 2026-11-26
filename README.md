@@ -1,12 +1,13 @@
 # dsh-ai-cad
 
-DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL。
+DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL，以及按部件拆开的 GLB。
 
 ## 结构
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
 | Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs` |
+| 右侧结果页 | `client-src/`、`client.js`、`lib/result.js` | 浏览器端，见下文“右侧结果页”。`client.js` 是构建产物，已提交 |
 | Kimi 配置 | `config/model.yaml`、`~/.dsh/.env` | 变量名 `llm_url`、`llm_model`、`llm_key`，只有 Node 侧读取 |
 | 契约 | `contracts/` | MechanicalScene、CADPlan 的 JSON Schema，FreeCAD 工具参数契约 |
 | Skills | `skills/` | 五个 CAD skill，按需加载 |
@@ -106,7 +107,9 @@ npm test
 
 ```sh
 cd mcp/freecad-mcp && uv sync --python 3.12     # 建 MCP 环境
-npm test                                          # Node 侧用例（91 个），不联网
+npm install                                       # 只有构建浏览器端要用：esbuild、three（devDependencies）
+npm run build:client                              # 改了 client-src/ 之后重新生成 client.js，并提交它
+npm test                                          # Node 侧用例，不联网
 cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（88 个用例）
 ```
 
@@ -125,6 +128,33 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
   核对不通过时 `cad_job_status` 返回 `monitoring: false` 和 `monitor_problem`（写明 Node 读的路径和 MCP 实际写的路径），任务状态不会被错误数据改写，修复和预览自评也会拒绝执行。
   按 inode 比较，所以符号链接、大小写不同的写法都算同一个目录；MCP 进程已退出时，残留的登记按 pid 判断为无效。
 - `cad_render_preview` 用 matplotlib 在 FreeCAD 自带 Python 里出图（正交投影，PNG 640×640），`cad_review_preview` 把图交给 Kimi 判断结构是否符合需求，结论只记录，不改任务状态。
+
+## 按部件导出（GLB）
+
+`cad_export` 的 `formats` 可以带 `GLB`：装配体的每个直接子组件是 GLB 里的一个节点，节点名就是组件名，节点的 `extras` 带实体数和体积。
+装配体用 `compound` 时取它的子组件，用 `fuse` 时取参与融合的组件，阵列算一个部件，单个组件就是只有一个节点的 GLB。只展开一层。
+
+- 几何和 STL 用同一组网格参数（线性偏差 0.5、角度偏差 0.3），所以同一个模型两种格式的面片总数相同。
+- 顶点保持 FreeCAD 的原始坐标（毫米，Z 向上）。根节点负责转成 glTF 的约定（缩放 0.001、绕 X 轴转 -90°），所以任何 glTF 查看器打开都是米制、Y 向上、正立的。
+- GLB 由 `runtime/freecad/geometry/glb.py` 自己写：FreeCAD 控制台模式里没有可用的 glTF 导出（`Mesh.export` 不认 `.glb`，`ImportGui` 需要界面）。只用标准库。
+- 导出后读回核对：部件数和名字、每个部件的面片数、网格体积与实体体积的比值在 0.5 到 1.5 之间（粗网格实测 0.98 到 1.0；面片朝向写反会得到负数）。任何一项不符都算导出失败。
+- 用 Khronos 的 gltf-validator 校验过真实的涡喷发动机导出（14 个部件，25,062 个面片，0 个错误、0 个警告）。
+
+## 右侧结果页
+
+任务有计划之后，Node 侧每次同步进度都会在 `<数据目录>/results/<job_id>/<文档名>.cad.json` 写一份清单（步骤进度、校验数字、导出文件、预览图、预览自评、组件），
+内容没变就不重写。浏览器端把 `.cad.json` 注册成文档预览，在 Harness 右侧栏显示：
+
+- 建模中：圆环进度和步骤列表，每 2.5 秒自己读一次清单，不用刷新。
+- 导出之后：three.js 查看器（拖动旋转、滚轮缩放、四个标准视角、线框、轮廓线、自动旋转），下面是部件列表、校验、预览自评、导出文件（含重新导入结果）和步骤。
+- 有 GLB 时按部件显示：点击模型或列表选中部件（Shift 或 Cmd 加选），其余部件淡出；双击部件飞过去聚焦；Esc 取消选中；每个部件可单独隐藏；爆炸滑块把部件沿离中心的方向拉开，并按展开后的整体重新取景。
+  对应同一个场景组件的部件归成一组（例如 5 个涡轮盘），组可以整组选中、隐藏，部件名用场景里的中文名。
+- 没有 GLB（旧任务，或用户没要这个格式）、GLB 读不出来时，退回用 STL 整体展示，部件列表换成场景里的“组成部分”标签。
+- 模型在导出之后又改过：校验、文件、预览标为“已过时”，旧的预览自评不再显示。浏览器不支持 WebGL 时只显示预览图。
+- 打开方式：`cad_job_status` 第一次返回清单路径时自动打开（只对刚产生的调用，重新加载页面不会弹出），完成后对话里留一张“在右侧查看”的卡片。
+
+浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到，所以 `cordis.patch.yml` 另有一行全局的 `clientOnly: true` 条目；它不注册任何工具。
+清单里的文件路径只允许 `<FreeCAD 数据目录>/models/` 下的 FCStd、STEP、STL、GLB、PNG。浏览器端经 Harness 自带的 `workspaceFiles.readBytes` 读文件，读 STL 和清单都走它，插件自己不开 HTTP 路由。
 
 ## 边界
 
