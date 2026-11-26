@@ -61,13 +61,34 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
 
    也可以在 `cordis.patch.yml` 里 `ai-cad` 插件的 `config` 下写 `kimiBaseUrl`、`kimiModel`，它们优先于环境变量。`config/model.yaml` 只记录变量映射，代码不读取它。
 
-4. 在 Harness 里执行：“用 plugin_manager 的 install_bundle 装 `<克隆路径>`”（路径形式为 `link:<克隆路径>`）。
+4. 运行启动检查，确认 FreeCAD 和 MCP 能起来：
 
-5. 重启 Harness，新建会话，选 preset **AI CAD 设计师**。修改 `~/.dsh/.env` 后同样需要重启。
+   ```sh
+   python3 scripts/check_env.py
+   ```
+
+   检查四项：`freecadcmd` 能否运行；用 venv 的 Python 真起一个 MCP 并走 stdio 握手，工具列表与 `contracts/cad-tools.json` 对账；`cordis.patch.yml` 里的三个路径是否存在；MCP 当前是否在运行。前两项失败会给出修复命令。第四项在会话打开前只是提示。
+
+5. 在 Harness 里执行：“用 plugin_manager 的 install_bundle 装 `<克隆路径>`”（路径形式为 `link:<克隆路径>`）。
+
+6. 重启 Harness，新建会话，选 preset **AI CAD 设计师**。修改 `~/.dsh/.env` 后同样需要重启。会话打开后再检查一次，要求 MCP 正在运行：
+
+   ```sh
+   python3 scripts/check_env.py --running
+   ```
+
+   FreeCAD 没有常驻进程，每个建模任务才起一个 `freecadcmd`，所以“FreeCAD 已启动”指它能被拉起，由第一项检查覆盖。MCP 由 Harness 在会话里拉起，`--running` 通过它在数据目录里的登记判断进程是否存活。数据目录改过时，运行前设置同样的 `AICAD_DATA_DIR`。
 
 ## 验证安装
 
-按从底层到上层的顺序排查：
+先跑启动检查（不到 1 秒），它能定位大多数环境问题：
+
+```sh
+python3 scripts/check_env.py            # 会话打开前
+python3 scripts/check_env.py --running  # 会话打开后，要求 MCP 正在运行
+```
+
+再按从底层到上层的顺序排查：
 
 ```sh
 # 1. FreeCAD 能运行。首次启动约 17 秒；被 macOS 拦截时先手动打开一次 FreeCAD.app
