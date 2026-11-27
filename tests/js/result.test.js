@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createJob, updateJob, loadJob } from '../../lib/jobs.js'
 import { syncJob } from '../../lib/progress.js'
 import { modelFilePath } from '../../lib/freecad-store.js'
@@ -320,21 +320,29 @@ test('文档名里的路径字符被替换，清单不会写到 results/ 之外'
   const evil = { ...PLAN, steps: PLAN.steps.map((s, i) => (i === 0 ? { ...s, arguments: { document: '../../evil' } } : s)) }
   const t = await setup(evil)
   try {
-    const job = await loadJob(t.dataDir, t.jobId)
+    // 旧任务没有 result_stem，文件名取 FreeCAD 文档名，必须被净化
+    const job = { ...(await loadJob(t.dataDir, t.jobId)), result_stem: undefined }
     const file = resultFile(t.dataDir, job)
     assert.ok(file.startsWith(join(t.dataDir, 'results', t.jobId) + '/'), file)
     assert.match(file, /\.\._\.\._evil\.cad\.json$|_+evil\.cad\.json$/)
     assert.equal(file.includes('/../'), false)
+    // 新任务的文件名来自 result_stem，被篡改成路径时同样不能越界
+    for (const stem of ['../../evil', '/etc/passwd', '.hidden', 'a/b', '']) {
+      const bad = resultFile(t.dataDir, { ...job, result_stem: stem })
+      assert.ok(bad === null || dirname(bad) === join(t.dataDir, 'results', t.jobId), `${stem} -> ${bad}`)
+      assert.ok(bad === null || !basename(bad).includes('/'), `${stem} -> ${bad}`)
+    }
   } finally {
     await t.cleanup()
   }
 })
 
-test('没有计划的任务没有清单路径，同步不会写任何文件', async () => {
+test('新任务一创建就有清单路径（文件名是任务 ID）；旧任务没有计划时没有路径，同步不会写任何文件', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aicad-data-'))
   try {
     const job = await createJob(dataDir, { request: 'x' })
-    assert.equal(resultFile(dataDir, job), null)
+    assert.equal(resultFile(dataDir, job), join(dataDir, 'results', job.job_id, `${job.job_id}.cad.json`))
+    assert.equal(resultFile(dataDir, { ...job, result_stem: undefined }), null, '旧任务：没有计划就不知道文档名')
   } finally {
     await rm(dataDir, { recursive: true, force: true })
   }
@@ -364,7 +372,7 @@ test('cad_job_status 返回清单路径，状态文本里带出它', async () =>
   try {
     await t.fc.doneStep(PLAN.steps[0])
     const status = await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })
-    assert.equal(status.result_file, join(t.dataDir, 'results', t.jobId, `${DOC}.cad.json`))
+    assert.equal(status.result_file, join(t.dataDir, 'results', t.jobId, `${t.jobId}.cad.json`))
     assert.match(statusText(status), new RegExp(`结果页清单：${status.result_file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
     // 清单文件确实写出来了
     assert.equal(JSON.parse(await readFile(status.result_file, 'utf8')).job_id, t.jobId)
@@ -373,7 +381,7 @@ test('cad_job_status 返回清单路径，状态文本里带出它', async () =>
   }
 })
 
-test('没有计划的任务：cad_job_status 的 result_file 是 null', async () => {
+test('清单还没写出来时 cad_job_status 的 result_file 是 null，不让页面去打开不存在的文件', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'aicad-data-'))
   const fc = await FakeFreecad.create()
   try {

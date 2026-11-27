@@ -8,6 +8,7 @@ import { createViewer } from './viewer.js'
 import {
   badgeOf, colorsByIndex, componentName, documentNameOf, exportOf, formatBbox, formatBytes, formatInt, formatVolume, groupColor, groupParts,
   isResultFile, manifestText, parseManifest, parseSessionFileAddress, parseStatusText, phaseOf, pollInterval, partTitle, selectionTitle, sessionFileAddress, sortViews, stepKind, stepTone,
+  adoptCandidates, confirmationText, dimensionRows, dimensionSummary, earlyPhaseOf, formatElapsed, graphLayout, groupDimensions, planningElapsed,
 } from './model.js'
 import { makeT } from './locale.js'
 import { STYLE } from './style.js'
@@ -394,8 +395,12 @@ window.__ModuleLoader__.load({
       return h('img', { src: url, alt: file.view, draggable: false })
     }
 
+    // 规划之前的阶段徽标；有计划之后走 badgeOf
+    const EARLY_BADGE = { analyzing: ['analyzing', 'active'], planning: ['planning', 'active'], confirming: ['confirming', 'warn'], ready_to_plan: ['readyToPlan', 'ok'], failed: ['failed', 'bad'] }
+
     function Header({ data, t }) {
-      const badge = badgeOf(data)
+      const early = earlyPhaseOf(data)
+      const badge = early !== 'modeling' ? { key: EARLY_BADGE[early]?.[0] ?? 'running', tone: EARLY_BADGE[early]?.[1] ?? 'active' } : badgeOf(data)
       return h('header', { className: 'acad-head' },
         h('div', { className: 'acad-head-row' },
           h('span', { className: 'acad-doc', title: data.document }, data.document || t('title')),
@@ -404,7 +409,7 @@ window.__ModuleLoader__.load({
         (data.validation?.stale || data.exports.stale) && h('div', { className: 'acad-banner', 'data-tone': 'warn' }, t('staleNote')),
         data.state === 'REVIEWING' && h(GateBanner, { data, t }),
         data.gate.status === 'accepted' || data.gate.status === 'skipped' ? h(GateBanner, { data, t }) : null,
-        data.state === 'FAILED' && data.error && h('div', { className: 'acad-banner', 'data-tone': 'bad' }, t('failedNote', { error: data.error })))
+        (data.state === 'FAILED' || data.stage === 'failed') && data.error && h('div', { className: 'acad-banner', 'data-tone': 'bad' }, t('failedNote', { error: data.error })))
     }
 
     function CheckCard({ data, t }) {
@@ -528,6 +533,203 @@ window.__ModuleLoader__.load({
         h('div', { className: 'acad-sub', style: { textAlign: 'center' } }, data.stepsTotal === 0 ? '' : t(data.state === 'FAILED' ? 'failedSub' : 'buildingSub', { done: data.stepsCompleted, total: data.stepsTotal })))
     }
 
+    // ───────────────────────── 规划之前：分析、规划、确认尺寸 ─────────────────────────
+
+    /** 每秒走一次的当前时间，只在需要显示已用时的时候开着 */
+    function useNow(active) {
+      const [now, setNow] = useState(() => Date.now())
+      useEffect(() => {
+        if (!active) return undefined
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [active])
+      return now
+    }
+
+    function WaitPanel({ data, t, kind }) {
+      const now = useNow(kind === 'planning')
+      return h('section', { className: 'acad-card acad-wait', role: 'status' },
+        h('span', { className: 'acad-spinner' }),
+        h('div', { className: 'acad-wait-title' }, t(kind === 'planning' ? 'planningTitle' : 'analyzingTitle')),
+        kind === 'planning' && data.planningSince && h('div', { className: 'acad-wait-timer' }, t('planningElapsed', { time: formatElapsed(planningElapsed(data.planningSince, now)) })),
+        h('div', { className: 'acad-sub', style: { textAlign: 'center' } }, t(kind === 'planning' ? 'planningSub' : 'analyzingSub')))
+    }
+
+    const GLOSS_KEYS = { fan_diameter: '风扇直径', diameter: '直径', outer_diameter: '外径', base_diameter: '底径', height: '高度', length: '长度', overall_length: '总长', thickness: '厚度', wall_thickness: '壁厚', count: '数量', twist_angle: '扭转角', root_chord: '根部弦长', tip_chord: '梢部弦长', max_casing_diameter: '机匣最大外径' }
+    const UNIT_TEXT = { mm: 'mm', deg: '°', count: '' }
+    const fmtNum = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000))
+    const WORST = { confirmed: 0, adopted: 1, needs: 2, missing: 3, invalid: 4 }
+
+    function RelationGraph({ scene, groups, selected, onSelect, t }) {
+      const graph = useMemo(() => graphLayout(scene), [scene])
+      if (!graph || !graph.nodes.length) return null
+      const byId = new Map(groups.map((g) => [g.id, g]))
+      const comp = new Map(scene.components.map((c) => [c.id, c]))
+      const worst = (id) => {
+        const rows = byId.get(id)?.rows ?? []
+        return rows.length ? rows.reduce((w, r) => (WORST[r.status] > WORST[w] ? r.status : w), 'confirmed') : 'none'
+      }
+      const done = (id) => (byId.get(id)?.rows ?? []).filter((r) => r.status === 'confirmed' || r.status === 'adopted').length
+      const total = (id) => (byId.get(id)?.rows ?? []).length
+      const hit = (id, label, kids) => h('g', { key: id, className: `hit s-${worst(id)}${selected === id ? ' sel' : ''}`, tabIndex: 0, role: 'button', 'aria-label': label, onClick: () => onSelect(id), onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(id) } } }, kids)
+      const nodeAt = new Map(graph.nodes.map((n) => [n.id, n]))
+      const wrap = (name) => (name.length <= 7 ? [name] : [name.slice(0, Math.ceil(name.length / 2)), name.length > 14 ? `${name.slice(Math.ceil(name.length / 2), 13)}…` : name.slice(Math.ceil(name.length / 2))])
+      const children = []
+      children.push(h('defs', { key: 'defs' }, h('marker', { id: 'acad-arr', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: 'var(--dsw-alias-label-secondary)' }))))
+      if (graph.frame) children.push(h('rect', { key: 'frame', className: 'frame', x: graph.frame.x, y: graph.frame.y, width: graph.frame.w, height: graph.frame.h, rx: 12 }))
+      graph.edges.forEach((e, i) => children.push(h('path', { key: `e${i}`, className: `edge ${e.type}`, d: e.d, markerEnd: e.type === 'pattern_of' ? undefined : 'url(#acad-arr)' })))
+      if (graph.pill) {
+        const c = comp.get(graph.pill.id)
+        graph.dots.forEach((d) => { const n = nodeAt.get(d.id); children.push(h('line', { key: `s${d.id}`, className: 'stem', x1: d.x, y1: n.y + n.h, x2: d.x, y2: d.y }), h('circle', { key: `d${d.id}`, className: 'dot', cx: d.x, cy: d.y, r: 4 })) })
+        children.push(hit(graph.pill.id, `${c.name}`, [h('rect', { key: 'r', className: 'pill', x: graph.pill.x, y: graph.pill.y, width: graph.pill.w, height: graph.pill.h, rx: 13 }), h('text', { key: 't', x: graph.pill.x + graph.pill.w / 2, y: graph.pill.y + 17, textAnchor: 'middle', fontSize: 12 }, `${c.name} · ${done(c.id)}/${total(c.id)}`)]))
+      }
+      if (graph.label) {
+        const c = comp.get(graph.label.id)
+        children.push(hit(graph.label.id, `${c.name}`, [h('rect', { key: 'r', className: 'tagbox', x: graph.label.x, y: graph.label.y, width: graph.label.w, height: graph.label.h, rx: 6, stroke: 'var(--c)' }), h('text', { key: 't', x: graph.label.x + 8, y: graph.label.y + 16, fontSize: 12 }, `${c.name} · ${done(c.id)}/${total(c.id)}`)]))
+      }
+      if (graph.chip) children.push(hit('assembly', t('wholeMachine'), [h('rect', { key: 'r', className: 'tagbox', x: graph.chip.x, y: graph.chip.y, width: graph.chip.w, height: graph.chip.h, rx: 6, stroke: 'var(--c)' }), h('text', { key: 't', x: graph.chip.x + 8, y: graph.chip.y + 17, fontSize: 12 }, `${t('wholeMachine')} · ${done('assembly')}/${total('assembly')}`)]))
+      for (const n of graph.nodes) {
+        const c = comp.get(n.id)
+        const lines = wrap(c.name)
+        const frac = total(n.id) ? done(n.id) / total(n.id) : 0
+        children.push(h('g', { key: `n${n.id}`, transform: `translate(${n.x} ${n.y})` }, hit(n.id, `${c.name}，${done(n.id)}/${total(n.id)}`, [
+          h('title', { key: 'ti' }, `${c.name}（${c.id}）`),
+          h('rect', { key: 'b', className: 'nodebox', width: n.w, height: n.h, rx: 8, stroke: 'var(--c)' }),
+          ...lines.map((line, i) => h('text', { key: `l${i}`, x: n.w / 2, y: 18 + i * 14, textAnchor: 'middle', fontSize: 12.5, fontWeight: 600 }, line)),
+          h('text', { key: 'id', className: 'muted', x: n.w / 2, y: 18 + lines.length * 14 + 2, textAnchor: 'middle', fontSize: 10 }, c.id),
+          h('rect', { key: 'tr', className: 'bartrack', x: 10, y: n.h - 12, width: n.w - 20, height: 4, rx: 2 }),
+          h('rect', { key: 'fg', x: 10, y: n.h - 12, width: (n.w - 20) * frac, height: 4, rx: 2, fill: 'var(--acad-ok)' }),
+          c.count ? h('text', { key: 'cn', className: 'muted', x: n.w - 8, y: 13, textAnchor: 'end', fontSize: 10.5 }, `×${c.count}`) : null,
+        ])))
+      }
+      return h(Card, { title: t('sectionRelations'), aside: h('span', { className: 'acad-card-aside', title: t('graphHint') }, '?') },
+        h('div', { className: 'acad-graph' }, h('svg', { viewBox: `0 0 ${graph.width} ${graph.height}`, width: graph.width, height: graph.height, role: 'group', 'aria-label': t('sectionRelations') }, children)))
+    }
+
+    function DimRow({ row, onDraft, t }) {
+      const adopt = () => onDraft(row.key, String(row.candidate))
+      const action = row.status === 'needs' && row.candidate !== null
+        ? h('button', { type: 'button', className: 'acad-ghost', title: String(row.candidate), onClick: adopt }, t('dimAdopt'))
+        : row.draft !== null && row.draft !== ''
+          ? h('button', { type: 'button', className: 'acad-ghost', onClick: () => onDraft(row.key, null) }, t('dimUndo'))
+          : null
+      return h('div', { className: 'acad-dim', 'data-s': row.status },
+        h('div', { className: 'acad-dim-l1' },
+          h('span', { className: 'acad-dim-name' }, row.name),
+          GLOSS_KEYS[row.name] && h('span', { className: 'acad-dim-gloss' }, GLOSS_KEYS[row.name]),
+          h(Pill, { tone: 'muted' }, t(`dimKind_${row.source}`)),
+          h(Pill, { tone: row.status === 'confirmed' ? 'ok' : row.status === 'needs' || row.status === 'adopted' ? 'warn' : 'bad' }, t(`dimStatus_${row.status}`))),
+        h('div', { className: 'acad-dim-l2' },
+          h('input', {
+            type: 'text', inputMode: 'decimal', autoComplete: 'off', spellCheck: false, 'aria-label': `${row.componentId} ${row.name}`,
+            placeholder: row.candidate === null ? t('dimRequired') : fmtNum(row.candidate),
+            value: row.draft ?? (row.settled ? fmtNum(row.candidate) : ''),
+            onChange: (e) => onDraft(row.key, e.target.value),
+            onKeyDown: (e) => { if (e.key === 'Enter' && row.draft === null && row.candidate !== null && !row.settled) { e.preventDefault(); adopt() } },
+          }),
+          h('span', { className: 'acad-dim-unit' }, UNIT_TEXT[row.unit] ?? row.unit),
+          action,
+          row.confidence > 0 && !row.settled && h('span', { className: 'acad-conf' }, fmtNum(row.confidence))),
+        row.error && h('p', { className: 'acad-dim-err' }, row.error))
+    }
+
+    function ConfirmPanel({ data, t }) {
+      const scene = data.scene
+      const [drafts, setDrafts] = useState({})
+      const [selected, setSelected] = useState(null)
+      const [message, setMessage] = useState('')
+      const [copyState, setCopyState] = useState('')
+      // 换了任务（清单换文件）时草稿作废；同一任务里 Scene 更新（用户在对话里确认了一部分）时保留草稿
+      useEffect(() => { setDrafts({}); setMessage('') }, [data.jobId])
+
+      const rows = useMemo(() => dimensionRows(scene, drafts), [scene, drafts])
+      const summary = dimensionSummary(rows)
+      const groups = useMemo(() => groupDimensions(scene, rows), [scene, rows])
+      const setDraft = useCallback((key, value) => {
+        setMessage('')
+        setCopyState('')
+        setDrafts((previous) => {
+          const next = { ...previous }
+          if (value === null) delete next[key]
+          else next[key] = value
+          return next
+        })
+      }, [])
+      const asIs = rows.filter((r) => r.status === 'adopted' && r.parsed === r.candidate).length
+      const candidates = rows.filter((r) => r.status === 'needs' && r.candidate !== null).length
+      const high = rows.filter((r) => r.status === 'needs' && r.confidence >= 0.8).length
+      const undoable = rows.filter((r) => r.status === 'adopted' || r.status === 'invalid').length
+      const adoptedCount = rows.filter((r) => r.status === 'adopted').length
+      const errorCount = new Set(rows.filter((r) => r.error).map((r) => r.error)).size
+
+      const adoptAll = () => {
+        const r = adoptCandidates(rows, drafts)
+        setDrafts(r.drafts)
+        setMessage(r.skipped ? t('adoptedSkipped', { n: r.adopted, skipped: r.skipped }) : t('adoptedMsg', { n: r.adopted }))
+      }
+      const adoptHigh = () => {
+        const r = adoptCandidates(rows, drafts, (row) => row.confidence >= 0.8)
+        setDrafts(r.drafts)
+        setMessage(t('adoptedMsg', { n: r.adopted }))
+      }
+      const undo = () => {
+        const keys = rows.filter((r) => r.status === 'adopted' || r.status === 'invalid').map((r) => r.key)
+        setDrafts((previous) => Object.fromEntries(Object.entries(previous).filter(([k]) => !keys.includes(k))))
+        setMessage(t('undoneMsg', { n: keys.length }))
+      }
+      const copy = async () => {
+        const text = confirmationText(data.jobId, rows)
+        try {
+          await navigator.clipboard.writeText(text)
+          setCopyState(t('copiedConfirm'))
+        } catch {
+          // 剪贴板不可用（权限或非安全上下文）：把内容放进页面，用户手动选中复制
+          setCopyState(text)
+        }
+      }
+
+      let note
+      let tone = ''
+      if (message) note = message
+      else if (errorCount) { note = t('confirmErrors', { n: errorCount }); tone = 'warn' }
+      else if (summary.left === 0) { note = t('confirmAllReady'); tone = 'ok' }
+      else if (summary.missing) note = t('confirmMissing', { n: summary.missing })
+      else note = t('confirmLeft', { n: summary.left })
+      if (asIs) note += `。${t('adoptedAsIs', { n: asIs })}`
+      const pct = (n) => `${(n / Math.max(summary.total, 1)) * 100}%`
+      const asText = copyState && copyState !== t('copiedConfirm')
+
+      return h(React.Fragment, null,
+        h('div', { className: 'acad-confirm-bar' },
+          h('div', { className: 'acad-card-head', style: { margin: 0 } },
+            h('span', { className: 'acad-card-title' }, t('sectionConfirm')),
+            h('span', { className: 'acad-card-aside' }, t('confirmProgress', { ready: summary.confirmed + summary.adopted, total: summary.total }))),
+          h('div', { className: 'acad-meter', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': summary.total, 'aria-valuenow': summary.confirmed + summary.adopted },
+            h('i', { className: 'ok', style: { width: pct(summary.confirmed) } }), h('i', { className: 'active', style: { width: pct(summary.adopted) } })),
+          h('div', { className: 'acad-sub' }, t('confirmDetail', summary)),
+          h('div', { className: 'acad-actions' },
+            h('button', { type: 'button', className: 'acad-ghost', disabled: !candidates, onClick: adoptAll }, t('adoptAll', { n: candidates })),
+            h('button', { type: 'button', className: 'acad-ghost', disabled: !high, onClick: adoptHigh }, t('adoptHigh', { n: high })),
+            h('button', { type: 'button', className: 'acad-ghost', disabled: !undoable, onClick: undo }, t('undoDrafts', { n: undoable })),
+            h('button', { type: 'button', className: 'acad-ghost', 'data-primary': 'true', disabled: !adoptedCount || summary.invalid > 0, onClick: copy }, t('copyConfirm', { n: adoptedCount }))),
+          h('div', { className: 'acad-sub', role: 'status', 'aria-live': 'polite', style: tone === 'warn' ? { color: 'var(--acad-warn)' } : tone === 'ok' ? { color: 'var(--acad-ok)' } : undefined }, copyState && !asText ? copyState : note),
+          asText && h('textarea', { readOnly: true, rows: 6, value: copyState, onFocus: (e) => e.target.select(), style: { width: '100%', font: '12px ui-monospace,Menlo,monospace' } }),
+          h('div', { className: 'acad-note', style: { margin: 0 } }, t('confirmHowTo'))),
+        h(RelationGraph, { scene, groups, selected, onSelect: (id) => setSelected((previous) => (previous === id ? null : id)), t }),
+        groups.map((g) => {
+          const worst = g.rows.reduce((w, r) => (WORST[r.status] > WORST[w] ? r.status : w), 'confirmed')
+          const ready = g.rows.filter((r) => r.status === 'confirmed' || r.status === 'adopted').length
+          return h('section', { key: g.id, className: 'acad-comp', 'data-s': worst, 'data-sel': selected === g.id ? 'true' : undefined },
+            h('button', { type: 'button', className: 'acad-comp-head', onClick: () => setSelected((previous) => (previous === g.id ? null : g.id)) }, h('b', null, g.id === 'assembly' ? t('wholeMachine') : g.name), h('code', null, g.id), h('span', { className: 'acad-card-aside' }, `${ready}/${g.rows.length}`)),
+            g.rows.map((row) => h(DimRow, { key: row.key, row, onDraft: setDraft, t })))
+        }),
+        (scene.assumptions.length > 0 || scene.unknowns.length > 0) && h(Card, { title: t('sectionAssumptions') },
+          h('div', { className: 'acad-notes' },
+            scene.assumptions.length > 0 && h('div', null, h('ul', null, scene.assumptions.map((a, i) => h('li', { key: i }, a)))),
+            scene.unknowns.length > 0 && h('div', null, h('h4', null, t('sectionUnknowns')), h('ul', null, scene.unknowns.map((a, i) => h('li', { key: i }, a)))),
+            h('div', { className: 'acad-note' }, t('notesHint')))))
+    }
+
     // ───────────────────────── 结果页本体 ─────────────────────────
 
     function ResultBody({ content, resourceAddress }) {
@@ -545,6 +747,16 @@ window.__ModuleLoader__.load({
       if (!parsed.ok) {
         return h('div', { className: 'acad-root' }, h('style', null, STYLE),
           h('div', { className: 'acad-center' }, parsed.reason === 'version' ? t('manifestVersion') : t('manifestParse')))
+      }
+      const early = earlyPhaseOf(data)
+      if (early !== 'modeling') {
+        // 规划之前：分析中、规划中、等用户确认、可以规划、失败。有计划之后才是下面的建模和结果页
+        return h('div', { className: 'acad-root' }, h('style', null, STYLE),
+          h(Header, { data, t }),
+          early === 'analyzing' || early === 'planning' ? h(WaitPanel, { key: 'w', data, t, kind: early }) : null,
+          early === 'ready_to_plan' ? h('div', { key: 'r', className: 'acad-banner', 'data-tone': 'ok' }, t('readyToPlanNote')) : null,
+          data.scene && (early === 'confirming' || early === 'ready_to_plan' || early === 'planning') ? h(ConfirmPanel, { key: data.jobId, data, t }) : null,
+          h(LimitsCard, { data, t }))
       }
       const phase = phaseOf(data)
       return h('div', { className: 'acad-root' }, h('style', null, STYLE),

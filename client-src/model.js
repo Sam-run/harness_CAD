@@ -12,6 +12,19 @@ const arr = (v) => (Array.isArray(v) ? v : [])
 const str = (v, fallback = '') => (typeof v === 'string' ? v : fallback)
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
+/** 清单里的 Scene 摘要（尺寸确认页用）。缺字段、不是对象时返回 null，页面按“没有 Scene”处理 */
+function parseScene(raw) {
+  if (!isObject(raw)) return null
+  return {
+    machineType: str(raw.machine_type),
+    components: arr(raw.components).filter(isObject).map((c) => ({ id: str(c.id), name: str(c.name), geometryType: str(c.geometry_type), count: num(c.count), note: str(c.note) })),
+    dimensions: arr(raw.dimensions).filter(isObject).map((d) => ({ component_id: str(d.component_id), name: str(d.name), value: num(d.value) ?? 0, unit: str(d.unit), source: str(d.source), confidence: num(d.confidence) ?? 0 })),
+    relations: arr(raw.relations).filter(isObject).map((r) => ({ type: str(r.type), from: str(r.from), to: str(r.to) })),
+    assumptions: arr(raw.assumptions).filter((t) => typeof t === 'string'),
+    unknowns: arr(raw.unknowns).filter((t) => typeof t === 'string'),
+  }
+}
+
 /**
  * 解析并规整清单文本。写文件是原子替换，但仍可能读到旧版本或不认识的版本，所以逐项兜底。
  * 返回 { ok: true, data } 或 { ok: false, reason: 'parse' | 'version' }
@@ -33,6 +46,11 @@ export function parseManifest(text) {
       jobId: str(raw.job_id),
       document: str(raw.document),
       state: str(raw.state),
+      // 规划之前的阶段：analyzing / confirming / ready_to_plan / planning / failed。有计划之后是 modeling
+      stage: str(raw.stage, 'modeling'),
+      planningSince: typeof raw.planning_since === 'string' ? raw.planning_since : null,
+      pending: num(raw.pending) ?? 0,
+      scene: parseScene(raw.scene),
       request: str(raw.request),
       summary: str(raw.summary),
       error: typeof raw.error === 'string' ? raw.error : null,
@@ -384,4 +402,168 @@ export function parseGlb(bytes) {
   } catch {
     return { ok: false }
   }
+}
+
+// ---------------------------------------------------------------- 规划之前的阶段和尺寸确认
+
+/** 规划之前页面显示什么：分析、规划中、等确认、可以规划。有计划之后 stage 是 modeling，走原来的结果页 */
+export const earlyPhaseOf = (data) => (data.stepsTotal === 0 && data.stage !== 'modeling' ? data.stage : 'modeling')
+
+/** 规划已用时（秒）。planningSince 是 ISO 时间；解析不了或在未来返回 0 */
+export function planningElapsed(planningSince, now = Date.now()) {
+  const since = Date.parse(planningSince ?? '')
+  return Number.isFinite(since) && since <= now ? Math.floor((now - since) / 1000) : 0
+}
+
+/** 已用时的显示：不到一分钟写秒，之后写分秒 */
+export function formatElapsed(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return ''
+  if (seconds < 60) return `${seconds}s`
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
+}
+
+const ASSEMBLY = 'assembly'
+const DIM_NUMBER = /^-?\d+(\.\d+)?$/
+
+/**
+ * 尺寸范围检查，与 lib/contracts.js 的 rangeError 保持一致（tests/js/client-model.test.js 逐条对照）。
+ * 用户在页面里输入时实时提示，结论必须和提交时 cad_confirm_dimensions 一致，否则页面说可以、提交却被拒绝。
+ */
+export function dimensionRangeError(dim) {
+  const label = `${dim.component_id}.${dim.name}`
+  if (dim.source === 'unknown') return undefined
+  if (dim.unit === 'mm' && !(dim.value > 0 && dim.value <= 100_000)) return `${label} = ${dim.value} mm 不合理，应大于 0 且不超过 100000`
+  if (dim.unit === 'deg' && !(Math.abs(dim.value) <= 360)) return `${label} = ${dim.value}° 超出 ±360°`
+  if (dim.unit === 'count' && !(Number.isInteger(dim.value) && dim.value >= 1 && dim.value <= 1000)) return `${label} = ${dim.value} 不是 1 到 1000 的整数`
+  return undefined
+}
+
+/**
+ * 跨尺寸的规则，与 lib/contracts.js 的 sanityErrors 保持一致。目前只有轴流风扇转子：轮毂直径小于风扇直径，扭转角不超过 ±90°。
+ * dims 是“采用草稿之后”的尺寸清单。返回 [{ message, keys }]，keys 是涉及的尺寸，用来把提示挂到对应的行上。
+ */
+export function crossErrors(machineType, dims) {
+  if (machineType !== 'axial_fan_rotor') return []
+  const find = (componentId, name) => dims.find((d) => d.component_id === componentId && d.name === name)
+  const errors = []
+  const fan = find(ASSEMBLY, 'fan_diameter')
+  const hub = find('Hub', 'diameter')
+  if (fan && hub && fan.source !== 'unknown' && hub.source !== 'unknown' && !(hub.value < fan.value)) {
+    errors.push({ message: `轮毂直径 ${hub.value} mm 必须小于风扇直径 ${fan.value} mm`, keys: [`${fan.component_id}.${fan.name}`, `${hub.component_id}.${hub.name}`] })
+  }
+  const twist = find('Blade', 'twist_angle')
+  if (twist && twist.source !== 'unknown' && Math.abs(twist.value) > 90) {
+    errors.push({ message: `叶片扭转角 ${twist.value}° 超出 ±90°`, keys: [`${twist.component_id}.${twist.name}`] })
+  }
+  return errors
+}
+
+/**
+ * Scene 的尺寸变成确认页的行。状态：
+ *   confirmed  用户确认过或图上标注了，不需要再确认
+ *   needs      有候选值（模型估算），等用户采用或修改
+ *   missing    没有候选值，必须由用户填写
+ *   adopted    草稿里填了有效值，等用户把它发给对话
+ *   invalid    草稿没通过校验
+ * drafts：{ '组件.名称': '文本' }。草稿只在页面里，不写任何文件，关掉页面就没了。
+ */
+export function dimensionRows(scene, drafts = {}) {
+  const rows = scene.dimensions.map((d) => {
+    const key = `${d.component_id}.${d.name}`
+    const settled = d.source === 'user_input' || d.source === 'image_label'
+    const candidate = d.source === 'unknown' ? null : d.value
+    const text = Object.hasOwn(drafts, key) ? String(drafts[key]).trim() : null
+    let status
+    let error = null
+    let parsed = null
+    if (text === null || text === '') {
+      status = settled ? 'confirmed' : candidate !== null ? 'needs' : 'missing'
+    } else if (!DIM_NUMBER.test(text)) {
+      status = 'invalid'
+      error = '请输入数字'
+    } else {
+      parsed = Number(text)
+      error = dimensionRangeError({ component_id: d.component_id, name: d.name, unit: d.unit, value: parsed, source: 'user_input' }) ?? null
+      status = error ? 'invalid' : settled && parsed === d.value ? 'confirmed' : 'adopted'
+    }
+    return { key, componentId: d.component_id, name: d.name, unit: d.unit, source: d.source, confidence: d.confidence, candidate, settled, status, parsed, error, draft: text }
+  })
+  // 跨尺寸的规则：按提交时的校验方式，把已采用的值写进尺寸清单副本再查，涉及的行标为有误
+  const applied = scene.dimensions.map((d, i) => (rows[i].status === 'adopted' ? { ...d, value: rows[i].parsed, source: 'user_input' } : d))
+  const byKey = new Map(rows.map((r) => [r.key, r]))
+  for (const e of crossErrors(scene.machineType ?? scene.machine_type, applied)) {
+    for (const key of e.keys) {
+      const row = byKey.get(key)
+      if (!row) continue
+      row.error = row.error ? `${row.error}；${e.message}` : e.message
+      if (row.status === 'adopted') row.status = 'invalid'
+    }
+  }
+  return rows
+}
+
+/** 汇总：每种状态多少项，以及还没确认的数量（needs + missing + invalid，规划要求它为 0） */
+export function dimensionSummary(rows) {
+  const summary = { total: rows.length, confirmed: 0, adopted: 0, needs: 0, missing: 0, invalid: 0 }
+  for (const r of rows) summary[r.status] += 1
+  return { ...summary, left: summary.needs + summary.missing + summary.invalid }
+}
+
+/** 按组件分组，保持 Scene 里的顺序；整机尺寸（assembly）放最前 */
+export function groupDimensions(scene, rows) {
+  const names = new Map(scene.components.map((c) => [c.id, c.name]))
+  const order = [...(rows.some((r) => r.componentId === ASSEMBLY) ? [ASSEMBLY] : []), ...scene.components.map((c) => c.id)]
+  return order
+    .map((id) => ({ id, name: id === ASSEMBLY ? '整机' : (names.get(id) ?? id), rows: rows.filter((r) => r.componentId === id) }))
+    .filter((g) => g.rows.length)
+}
+
+/** 采用全部候选值：把还在等确认、有候选值且候选值本身合法的行写进草稿。返回新草稿和采用、跳过的数量 */
+export function adoptCandidates(rows, drafts, only = () => true) {
+  const next = { ...drafts }
+  let adopted = 0
+  let skipped = 0
+  for (const r of rows) {
+    if (r.status !== 'needs' || r.candidate === null || !only(r)) continue
+    const bad = dimensionRangeError({ component_id: r.componentId, name: r.name, unit: r.unit, value: r.candidate, source: 'user_input' })
+    if (bad) skipped += 1
+    else {
+      next[r.key] = String(r.candidate)
+      adopted += 1
+    }
+  }
+  return { drafts: next, adopted, skipped }
+}
+
+/**
+ * 把草稿整理成一段给对话的文字：用户复制后发给助手，助手照着调用 cad_confirm_dimensions。
+ * 每一项都写明组件、名称、数值，并区分“你改过的”和“照用估算值的”，让用户在发送前就看清楚自己确认了什么。
+ * 没有可发送的草稿返回空字符串。
+ */
+export function confirmationText(jobId, rows) {
+  const adopted = rows.filter((r) => r.status === 'adopted')
+  if (!adopted.length) return ''
+  const changed = adopted.filter((r) => r.parsed !== r.candidate)
+  const asIs = adopted.filter((r) => r.parsed === r.candidate)
+  const line = (r) => `- ${r.componentId}.${r.name} = ${r.parsed} ${r.unit === 'deg' ? '°' : r.unit === 'count' ? '个' : r.unit}`
+  return [
+    `我确认任务 ${jobId} 的下列尺寸，请用 cad_confirm_dimensions 写回：`,
+    ...(changed.length ? ['我修改或填写的：', ...changed.map(line)] : []),
+    ...(asIs.length ? ['照用模型估算值的：', ...asIs.map(line)] : []),
+  ].join('\n')
+}
+
+// ---------------------------------------------------------------- 组件关系图
+
+import '../ui/layout.js'
+
+/**
+ * 关系图布局。ui/layout.js 是纯函数（输入 Scene，输出节点位置和连线），原型页和这里共用同一份，不重写。
+ * scene 是清单里的 Scene 摘要（dimensionRows 吃的同一个对象）。
+ */
+export function graphLayout(scene) {
+  const layout = globalThis.CadLayout?.layoutGraph
+  if (!layout) return null
+  const hasAssembly = scene.dimensions.some((d) => d.component_id === ASSEMBLY)
+  return layout({ components: scene.components.map((c) => ({ id: c.id, name: c.name, geometry_type: c.geometryType, count: c.count })), relations: scene.relations }, { hasAssembly })
 }
