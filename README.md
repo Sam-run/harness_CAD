@@ -121,7 +121,8 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
 
 - 模型做完之后又改了模型（追加修改），旧的校验和导出标记为 `STALE`，任务回到 `VALIDATING`，不会误报完成。
 - 模型把校验期望改松再提交，入参不覆盖计划，不算完成计划里的校验步骤。
-- 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。
+- 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。Kimi 判断没有可行的自动修复时，任务保持 `FAILED`，不消耗修复次数，也不进入 `REPAIRING`（那个状态是在等一个要执行的方案），工具返回的文字要求停止并向用户报告。
+- `cad_create_plan` 在 `MODELING`、`VALIDATING`、`REVIEWING`、`EXPORTING`、`COMPLETED` 下沿用已有计划，不请求 Kimi；`FAILED`、`REPAIRING` 下会重新规划并清空进度，失败要走 `cad_propose_repair`。
 - 会话中断后 `cad_list_jobs` 找回任务，`cad_job_status` 给出真实进度和下一步。
 - Node 与 MCP 必须指向同一个数据目录，现在由代码核对，不再靠人记得：MCP 启动时在 `<数据目录>/instances/<pid>.json` 登记自己实际使用的目录（设备号和 inode），
   Node 读进度前先比对。两边默认都是 `<bundle>/data/freecad`；改了 MCP 的 `AICAD_DATA_DIR` 时，在 `ai-cad` 的 config 里设 `freecadDataDir`。
@@ -145,7 +146,10 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
 
 - `expect_length_mm`：Scene 的 `assembly.overall_length`，核对轴向总长。
 - `expect_within`：Scene 里 `contains` 关系的容器（机匣）和被包含的部件，核对部件的包围盒都在容器内。部件放到机匣外面时，外径和实体数都看不出来，只有它能发现，失败信息会写出每个越界部件的实际范围和容器范围。
+- `expect_solids`：`compound` 装配时按计划的步骤重新推算（`expectedSolids`）：图元和叶片各 1 个，阵列是 `count` × 源组件的实体数，装配取各组件之和。Kimi 常把它写成组件个数，而一个阵列组件展开后有很多实体，照写会让正确的模型校验失败。`fuse` 融合后的实体数取决于几何是否相交，推算不了，保留 Kimi 写的值。
 - 预览调整到校验之前，导出总是追加 GLB。
+
+外径（`expect_bbox_diameter_mm`）的对账：X、Y 两个方向都不能超过期望外径（偏心或错位的部件会撑大包围盒），且较大的那个方向要等于它。管体开了窗口时，窗口一侧被切掉，那个方向小于外径是正常的，不算失败。
 
 发现布局问题后可以局部修复：`cad_move_component` 把一个或一组已建好的组件整体平移（相对位移）。修复方案里挪动不超过 2000 mm、且不离开轴线时可以自动执行，否则需要用户确认。同时移动一个组件和它依赖的组件（阵列和它的源）会被拒绝，避免位移两次。
 

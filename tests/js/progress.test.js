@@ -647,6 +647,57 @@ test('修复成功：REPAIRING 下重做通过，状态继续推进并清掉 err
   }
 })
 
+// Kimi 判断没有可行的自动修复（例如校验期望本身有误）：没有动作可做，任务不能进入 REPAIRING，也不能白白消耗修复次数
+const NO_REPAIR = { diagnosis: '期望的实体数与计划的阵列不符，改期望需要用户确认', strategy: 'none', can_auto_repair: false, needs_user: false, actions: [] }
+
+test('cad_propose_repair：没有可行的自动修复时任务保持 FAILED，不消耗修复次数，方案记入日志，提示停止并报告', async () => {
+  const t = await failedJob()
+  try {
+    const repair = makeProposeRepair({ dataDir: t.dataDir, fcDir: t.fc.root })
+    const r = await withGateway([JSON.stringify(NO_REPAIR)], () => repair.execute({ job_id: t.jobId }, {}))
+    assert.equal(r.ok, true, r.error)
+    assert.equal(r.state, 'FAILED')
+    assert.equal(r.repairs, 0)
+    assert.equal(r.repairs_left, MAX_REPAIRS)
+    const job = await t.load()
+    assert.equal(job.state, 'FAILED')
+    assert.equal(job.repairs, 0)
+    assert.equal(job.repair_log.length, 1)
+    assert.equal(job.repair_log[0].can_auto_repair, false)
+    assert.equal(job.repair_log[0].step_id, 's2')
+    const text = repair.output.render({}, r)[0].text
+    assert.match(text, /保持 FAILED/)
+    assert.match(text, /没有消耗修复次数/)
+    assert.doesNotMatch(text, /第 \d+\/\d+ 次修复/, '没有发生修复，不能说成第几次修复')
+    // 任务还是 FAILED，所以下次提修复仍然被允许，并且 Kimi 能看到上一次这条路走不通
+    const next = await withGateway([JSON.stringify(REPAIR)], async (calls) => {
+      const out = await repair.execute({ job_id: t.jobId }, {})
+      assert.match(calls[0].body.messages.at(-1).content, /期望的实体数与计划的阵列不符/)
+      return out
+    })
+    assert.equal(next.ok, true, next.error)
+    assert.equal(next.repairs, 1)
+    assert.equal((await t.load()).state, 'REPAIRING')
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('任务已经停在 REPAIRING 而修复方案是“没有可行的方案”（旧版本留下的）：提示停止并报告，不再让模型执行不存在的动作', async () => {
+  const t = await failedJob()
+  try {
+    await withGateway([JSON.stringify(REPAIR)], () => makeProposeRepair({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId }, {}))
+    await mutateJob(t.dataDir, t.jobId, (job) => ({ patch: { repair_log: [{ ...job.repair_log.at(-1), can_auto_repair: false, actions: [], retry_step: null }] } }))
+    const status = await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })
+    assert.equal(status.state, 'REPAIRING')
+    assert.match(status.hint, /没有可行的方案/)
+    assert.match(status.hint, /向用户报告/)
+    assert.doesNotMatch(status.hint, /按最近一次修复方案/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
 test('cad_propose_repair：任务没有失败、读不到存储时拒绝，不调用 Kimi、不消耗次数', async () => {
   const t = await setup()
   try {

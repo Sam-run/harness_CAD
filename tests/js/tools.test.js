@@ -294,7 +294,8 @@ test('cad_create_plan：规划之后用户又确认了尺寸，旧计划作废�
 
 test('reusablePlan：只有带计划且正在执行的任务可以沿用；FAILED、没有计划、保存时间不明的都不行', () => {
   const base = { plan: GOOD_PLAN, plan_at: '2026-01-01T00:00:10.000Z', confirmations: [], history: [] }
-  for (const state of ['MODELING', 'VALIDATING', 'EXPORTING', 'COMPLETED']) assert.equal(reusablePlan({ ...base, state }), GOOD_PLAN, state)
+  // REVIEWING 是预览自评闸门的等待状态，要等用户决定，停留最久；在这里重新规划会清空进度和用户的决定
+  for (const state of ['MODELING', 'VALIDATING', 'REVIEWING', 'EXPORTING', 'COMPLETED']) assert.equal(reusablePlan({ ...base, state }), GOOD_PLAN, state)
   for (const state of ['CREATED', 'ANALYZING', 'PLANNING', 'FAILED', 'REPAIRING']) assert.equal(reusablePlan({ ...base, state }), null, state)
   assert.equal(reusablePlan({ ...base, state: 'MODELING', plan: null }), null)
   // 计划保存之前的确认不影响计划，之后的才会让它作废
@@ -306,6 +307,36 @@ test('reusablePlan：只有带计划且正在执行的任务可以沿用；FAILE
   const old = { ...base, plan_at: null, state: 'MODELING' }
   assert.equal(reusablePlan({ ...old, history: [{ at: '2026-01-01T00:00:10.000Z', state: 'MODELING' }] }), GOOD_PLAN)
   assert.equal(reusablePlan(old), null)
+})
+
+test('cad_create_plan：任务停在 REVIEWING 等用户决定时再调用，沿用计划，不请求 Kimi，不清掉进度、自评和用户的决定', async () => {
+  const ws = await workspace()
+  try {
+    const { job_id, plan } = await plannedJob(ws)
+    const kept = {
+      progress: { s1: { status: 'COMPLETED', attempts: 1 } },
+      reviews: [{ at: '2026-01-01T00:00:00.000Z', fc_job_id: 'fc-aaaaaaaaaaaa', matches: false, confidence: 0.8, issues: [{ view: 'iso', severity: 'major', description: '缺叶片' }] }],
+      review_gate: true,
+      review_decision: { fc_job_id: 'fc-aaaaaaaaaaaa', decision: 'accepted', note: '先这样', at: '2026-01-01T00:00:01.000Z' },
+    }
+    await updateJob(ws.dataDir, job_id, kept, { state: 'VALIDATING' })
+    await updateJob(ws.dataDir, job_id, {}, { state: 'REVIEWING' })
+    const before = await loadJob(ws.dataDir, job_id)
+    const again = await withFakeGateway([], async (calls) => {
+      const r = await plan.execute({ job_id }, {})
+      assert.equal(calls.length, 0, 'REVIEWING 下不能重新规划')
+      return r
+    })
+    assert.equal(again.ok, true, again.error)
+    assert.equal(again.reused, true)
+    assert.equal(again.state, 'REVIEWING')
+    const after = await loadJob(ws.dataDir, job_id)
+    assert.equal(after.state, 'REVIEWING')
+    assert.equal(after.plan_at, before.plan_at)
+    for (const key of Object.keys(kept)) assert.deepEqual(after[key], kept[key], key)
+  } finally {
+    await ws.cleanup()
+  }
 })
 
 test('cad_create_plan：用户中止时任务保持原状态，已有的计划不丢；其他失败仍然记成 FAILED', async () => {

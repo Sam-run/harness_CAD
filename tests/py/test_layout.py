@@ -122,6 +122,31 @@ def test_管体开窗_窗口朝负Y_露出里面的东西(fc):
     assert r["bbox_mm"]["x"] == pytest.approx(700, abs=0.5)
 
 
+def test_校验_外径对账_开窗后窗口一侧小于外径是正常的_超出或整体偏小仍然失败(fc):
+    d = _doc(fc)
+    _tube(fc, d, "Cut", outer=350, inner=345, height=100, open_angle_deg=120)  # X 向 700，Y 向约 525（-Y 一侧被切掉）
+    ok = fc.ok("cad_validate", document=d, expect_bbox_diameter_mm=700, bbox_tolerance_ratio=0.02)
+    assert ok["passed"] is True and ok["bbox_mm"]["y"] < 700 * 0.98
+
+    # 期望外径比实际最大尺寸小：任何方向超出都失败
+    over = fc.run("cad_validate", document=d, expect_bbox_diameter_mm=600, bbox_tolerance_ratio=0.02)
+    assert over["state"] == "FAILED" and "超过期望外径" in over["error"]
+    # 期望外径比实际最大尺寸大：最大的方向也够不到，失败，并写出两个方向的实际值
+    under = fc.run("cad_validate", document=d, expect_bbox_diameter_mm=800, bbox_tolerance_ratio=0.02)
+    assert under["state"] == "FAILED" and "最大外径 700" in under["error"] and "X 700" in under["error"]
+
+
+def test_校验_外径对账_没有开窗的整圆仍然两个方向都要对上(fc):
+    d = _doc(fc)
+    _tube(fc, d, "Full", outer=350, inner=345, height=100)
+    assert fc.ok("cad_validate", document=d, expect_bbox_diameter_mm=700, bbox_tolerance_ratio=0.01)["passed"] is True
+    # 偏心的部件把 X 方向撑大：超出外径被发现
+    fc.ok("cad_create_primitive", document=d, component_name="Off", primitive_type="cylinder", parameters={"radius": 20, "height": 10}, position={"x": 400})
+    fc.ok("cad_assemble", document=d, assembly_name="Asm", components=["Full", "Off"], mode="compound")
+    got = fc.run("cad_validate", document=d, component_name="Asm", expect_bbox_diameter_mm=700, bbox_tolerance_ratio=0.01)
+    assert got["state"] == "FAILED" and "X 方向" in got["error"] and "超过期望外径" in got["error"]
+
+
 def test_管体开窗_角度不合理被入参模型拒绝():
     # 拒绝发生在 MCP 入口，不会入队；这里直接测入参模型，不需要 FreeCAD
     from pydantic import ValidationError

@@ -11,7 +11,7 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 2. 调用 `cad_create_plan`，参数是 `job_id`。规划要调用 Kimi，通常需要两三分钟，等它返回，不要中途重复调用。这段时间右侧页显示“规划中”和已用时，告诉用户可以看那里。返回里的“代码已补充”是代码按 Scene 自动加的校验（总长、部件必须在机匣内）、预览步骤和 GLB，照常执行。
 3. 工具返回的文本里逐行列出了每一步的 `step_id`、`tool` 和 `arguments`，这就是要执行的步骤。向用户简要说明：几个步骤、建哪些组件、导出哪些格式。
 4. 用户原话没有指定导出格式时，计划默认导出 FCStd、STEP、STL、GLB 四种；用户点名了格式，也会额外带上 GLB。GLB 是按部件拆开的网格，只给右侧结果页按部件显示模型用，不是交付物。用户要改格式就带 `replan: true` 重新调用 `cad_create_plan`。
-5. 任务已有有效计划时，`cad_create_plan` 直接返回它，不再调用 Kimi，所以再调一次是安全的、很快的。如果返回里没有步骤列表（只有步数），不要凭印象建模，也不要带 `replan: true`：直接再调用一次 `cad_create_plan`（不带 `replan`），它会返回已保存的完整计划；仍然没有步骤列表就如实告诉用户。`replan: true` 只在用户要求换一种做法时使用。
+5. 任务状态是 `MODELING`、`VALIDATING`、`REVIEWING`、`EXPORTING`、`COMPLETED`（已有有效计划）时，`cad_create_plan` 直接返回它，不再调用 Kimi，所以再调一次是安全的、很快的。状态是 `FAILED` 或 `REPAIRING` 时不是：再调会重新规划并清掉进度，失败要走 `cad_propose_repair`，不要用它。如果返回里没有步骤列表（只有步数），不要凭印象建模，也不要带 `replan: true`：直接再调用一次 `cad_create_plan`（不带 `replan`），它会返回已保存的完整计划；仍然没有步骤列表就如实告诉用户。`replan: true` 只在用户要求换一种做法时使用。
 
 ## 执行
 

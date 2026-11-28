@@ -8,7 +8,7 @@ import { FakeFreecad } from './helpers/fake-freecad.js'
 import { FAKE_ENV, makeFetch, GOOD_SCENE, GOOD_PLAN, FAN_REQUEST, PNG_BYTES } from './helpers/fake-kimi.js'
 import { createJob, updateJob, loadJob, statePath } from '../../lib/jobs.js'
 import { syncJob, reviewGate, deriveProgress } from '../../lib/progress.js'
-import { checkPlan, checkRepair, normalizePlan, componentNamesById } from '../../lib/contracts.js'
+import { checkPlan, checkRepair, normalizePlan, componentNamesById, expectedSolids } from '../../lib/contracts.js'
 import { validate } from '../../lib/schema.js'
 import { makeReviewPreview, makeReviewDecision, makeJobStatus, statusText, planText } from '../../lib/tools.js'
 import { buildResult } from '../../lib/result.js'
@@ -336,6 +336,77 @@ test('规范化：按 Scene 补总长和包含检查，校验步骤的参数同�
   assert.deepEqual(val.arguments.expect_within, plan.validation.expect_within)
   assert.equal(notes.length >= 3, true)
   assert.deepEqual(checkPlan(plan).errors, [])
+})
+
+// 复现真实任务：compound 装配 3 个组件，其中一个是 24 片叶片的阵列。Kimi 把 expect_solids 写成组件个数 3，真实实体数是 1 + 24 + 1
+const PATTERN_PLAN = {
+  plan_id: 'p', machine_type: 'simplified_turbofan_engine', units: 'mm',
+  steps: [
+    { step_id: 'doc', tool: 'cad_create_document', arguments: { document: 'E' } },
+    { step_id: 'hub', tool: 'cad_create_primitive', component_id: 'FanHub', arguments: { document: 'E', component_name: 'FanHub', primitive_type: 'cylinder', parameters: { radius: 10, height: 10 } } },
+    { step_id: 'blade', tool: 'cad_create_blade', arguments: { document: 'E', component_name: 'Blade', hub_radius: 10, tip_radius: 50, root_chord: 5, tip_chord: 3, thickness_ratio: 0.12, twist_deg: 20 } },
+    { step_id: 'blades', tool: 'cad_create_pattern', arguments: { document: 'E', source_component: 'Blade', count: 24, component_name: 'Blades' } },
+    { step_id: 'shaft', tool: 'cad_create_primitive', component_id: 'Shaft', arguments: { document: 'E', component_name: 'Shaft', primitive_type: 'cylinder', parameters: { radius: 3, height: 40 } } },
+    { step_id: 'asm', tool: 'cad_assemble', arguments: { document: 'E', assembly_name: 'Asm', components: ['FanHub', 'Blades', 'Shaft'], mode: 'compound' } },
+    { step_id: 'val', tool: 'cad_validate', arguments: { document: 'E', component_name: 'Asm', expect_solids: 3, expect_bbox_diameter_mm: 100, bbox_tolerance_ratio: 0.02 }, depends_on: ['asm'] },
+    { step_id: 'exp', tool: 'cad_export', arguments: { document: 'E', component_name: 'Asm', formats: ['FCStd'] }, depends_on: ['val'] },
+  ],
+  validation: { expect_solids: 3, expect_bbox_diameter_mm: 100, bbox_tolerance_ratio: 0.02 },
+  exports: ['FCStd'],
+}
+
+test('expectedSolids：阵列按 count 乘源组件展开，compound 装配取各组件之和', () => {
+  const upto = (id) => PATTERN_PLAN.steps.slice(0, PATTERN_PLAN.steps.findIndex((s) => s.step_id === id))
+  assert.equal(expectedSolids(upto('val'), 'Asm'), 26)
+  assert.equal(expectedSolids(upto('val')), 26, '不写 component_name 时取最后创建的组件')
+  assert.equal(expectedSolids(upto('val'), 'Blades'), 24)
+  assert.equal(expectedSolids(upto('val'), 'FanHub'), 1)
+  // 线性阵列的默认名是 <源>_LinearPattern，阵列的阵列逐层相乘
+  const stages = [
+    { tool: 'cad_create_primitive', arguments: { component_name: 'Seg' } },
+    { tool: 'cad_create_linear_pattern', arguments: { source_component: 'Seg', count: 4, spacing_mm: 1 } },
+    { tool: 'cad_create_pattern', arguments: { source_component: 'Seg_LinearPattern', count: 3, component_name: 'Ring' } },
+  ]
+  assert.equal(expectedSolids(stages, 'Ring'), 12)
+})
+
+test('expectedSolids：没把握时返回 undefined，不乱猜（fuse 融合、中途改过参数、引用不存在的组件）', () => {
+  const fused = structuredClone(PATTERN_PLAN.steps.slice(0, 6))
+  fused[5].arguments.mode = 'fuse'
+  assert.equal(expectedSolids(fused, 'Asm'), undefined, 'fuse 的实体数取决于几何是否相交')
+  delete fused[5].arguments.mode
+  assert.equal(expectedSolids(fused, 'Asm'), undefined, 'mode 缺省按 fuse 算')
+  const modified = [...PATTERN_PLAN.steps.slice(0, 6), { tool: 'cad_modify_component', arguments: { component_name: 'Blade', parameters: { Sections: 6 } } }]
+  assert.equal(expectedSolids(modified, 'Asm'), undefined)
+  const missing = structuredClone(PATTERN_PLAN.steps.slice(0, 6))
+  missing[5].arguments.components = ['FanHub', 'Ghost']
+  assert.equal(expectedSolids(missing, 'Asm'), undefined)
+  assert.equal(expectedSolids([], 'Asm'), undefined)
+})
+
+test('规范化：compound 装配里有阵列时，把 Kimi 写成组件个数的 expect_solids 校正成展开后的实体数', () => {
+  const { plan, notes } = normalizePlan(PATTERN_PLAN, TURBO_SCENE)
+  const val = plan.steps.find((s) => s.tool === 'cad_validate')
+  assert.equal(val.arguments.expect_solids, 26)
+  assert.equal(plan.validation.expect_solids, 26, '计划级 validation 和步骤参数一致，Node 才能把任务记录对应到这一步')
+  assert.ok(notes.some((n) => n.includes('3 -> 26')), notes.join('；'))
+  assert.deepEqual(checkPlan(plan).errors, [])
+  assert.equal(PATTERN_PLAN.steps.find((s) => s.tool === 'cad_validate').arguments.expect_solids, 3, '不修改入参')
+  // 已经对了就不改、不加说明；再跑一遍结果不变
+  const again = normalizePlan(plan, TURBO_SCENE)
+  assert.deepEqual(again.plan, plan)
+  assert.equal(again.notes.some((n) => n.includes('实体数')), false)
+})
+
+test('规范化：fuse 装配推算不了实体数，保留 Kimi 写的值', () => {
+  const p = structuredClone(PATTERN_PLAN)
+  p.steps.find((s) => s.tool === 'cad_assemble').arguments.mode = 'fuse'
+  p.validation.expect_solids = 1
+  p.steps.find((s) => s.tool === 'cad_validate').arguments.expect_solids = 1
+  const { plan, notes } = normalizePlan(p, TURBO_SCENE)
+  assert.equal(plan.steps.find((s) => s.tool === 'cad_validate').arguments.expect_solids, 1)
+  assert.equal(plan.validation.expect_solids, 1)
+  assert.equal(notes.some((n) => n.includes('实体数')), false)
 })
 
 test('规范化：预览步骤放到校验之前并让校验依赖它；没有预览时补一个；GLB 总是追加；输入不被修改；幂等', () => {

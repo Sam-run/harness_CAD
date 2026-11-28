@@ -463,10 +463,15 @@ def validate(workdir: Path, a: dict) -> dict:
     if a.get("expect_bbox_diameter_mm") is not None:
         tol = a.get("bbox_tolerance_ratio") if a.get("bbox_tolerance_ratio") is not None else 0.02
         expected = a["expect_bbox_diameter_mm"]
-        for axis in ("x", "y"):
-            actual = summary["bbox_mm"][axis]
-            if abs(actual - expected) > expected * tol:
-                failures.append(f"包围盒 {axis.upper()} 方向 {actual:g} mm，期望 {expected:g} mm（容差 {tol:.1%}）")
+        # 外径是垂直于旋转轴的平面里最大的那个尺寸：任何方向都不能超过它（偏心、错位的部件会撑大包围盒），
+        # 最大的方向要等于它。不要求 X、Y 两个方向都等于它：管体开窗后窗口一侧被切掉，那个方向天然比外径小
+        extents = {axis: summary["bbox_mm"][axis] for axis in ("x", "y")}
+        for axis, actual in extents.items():
+            if actual > expected * (1 + tol):
+                failures.append(f"包围盒 {axis.upper()} 方向 {actual:g} mm，超过期望外径 {expected:g} mm（容差 {tol:.1%}）")
+        widest = max(extents.values())
+        if widest < expected * (1 - tol):
+            failures.append(f"包围盒最大外径 {widest:g} mm（X {extents['x']:g}，Y {extents['y']:g}），小于期望 {expected:g} mm（容差 {tol:.1%}）")
     tol = a.get("bbox_tolerance_ratio") if a.get("bbox_tolerance_ratio") is not None else 0.02
     if a.get("expect_length_mm") is not None:
         expected, actual = a["expect_length_mm"], summary["bbox_mm"]["z"]
