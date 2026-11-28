@@ -26,6 +26,7 @@ from FreeCAD import Placement, Rotation, Vector
 sys.path.insert(0, str(Path(__file__).parent))
 from blade import make_blade_shape  # noqa: E402
 import glb  # noqa: E402
+from views import axial_basis, is_axial  # noqa: E402
 
 PARAMS_SHEET = "Params"
 FINAL_PROPERTY = "AiCadFinal"  # 记录"最终组件"的文档属性，导出和校验默认用它
@@ -769,7 +770,8 @@ def export(workdir: Path, a: dict) -> dict:
     return {"files": results, "component": component_name}
 
 
-# 视角 -> (俯仰角 elev, 方位角 azim)。Z 轴向上；top 是沿 -Z 看向转轴，风扇类零件最有信息量
+# 视角 -> (俯仰角 elev, 方位角 azim)。Z 轴向上；top 是沿 -Z 看向转轴，风扇类零件最有信息量。
+# 沿 Z 细长的同轴模型（发动机）不用这张表：转轴水平、进气端在左，见 views.py
 PREVIEW_VIEWS = {"iso": (25, -60), "front": (0, -90), "side": (0, 0), "top": (90, -90)}
 PREVIEW_SIZE_PX = 640
 PREVIEW_DPI = 100
@@ -794,10 +796,15 @@ def _preview_mesh(shape):
     return np.array([(p.x, p.y, p.z) for p in points], dtype=float), np.array(facets, dtype=int)
 
 
-def _camera(view: str):
-    """正交相机：返回 (右向量, 上向量, 指向相机的单位向量)。Z 轴向上；俯视时 X 向右、Y 向上。"""
+def _camera(view: str, axial: bool = False):
+    """正交相机：返回 (右向量, 上向量, 指向相机的单位向量)。Z 轴向上；俯视时 X 向右、Y 向上。
+
+    axial 为真（沿 Z 细长的同轴模型）时转轴水平、进气端在左，约定在 views.py。
+    """
     import numpy as np
 
+    if axial:
+        return tuple(np.array(v) for v in axial_basis(view))
     elev, azim = (math.radians(v) for v in PREVIEW_VIEWS[view])
     toward = np.array([math.cos(elev) * math.cos(azim), math.cos(elev) * math.sin(azim), math.sin(elev)])
     right = np.array([-math.sin(azim), math.cos(azim), 0.0])
@@ -810,7 +817,7 @@ PREVIEW_BASE_COLOR = (0.66, 0.78, 0.93)
 PREVIEW_AMBIENT = 0.5  # 亮度系数下限，范围 0.5~1.0
 
 
-def _shade(triangles, view: str):
+def _shade(triangles, view: str, axial: bool = False):
     """按法向给每个三角形一个浅蓝色明暗。
 
     光源是跟随相机的头灯（朝向相机，再略偏向左上），所以每个视角的整体亮度一致，
@@ -822,14 +829,14 @@ def _shade(triangles, view: str):
     length = np.linalg.norm(normals, axis=1)
     length[length == 0] = 1.0
     normals = normals / length[:, None]
-    right, up, toward = _camera(view)
+    right, up, toward = _camera(view, axial)
     light = toward + 0.35 * up - 0.25 * right
     light = light / np.linalg.norm(light)
     intensity = PREVIEW_AMBIENT + (1 - PREVIEW_AMBIENT) * np.abs(normals @ light)
     return np.clip(np.array(PREVIEW_BASE_COLOR) * intensity[:, None], 0, 1)
 
 
-def _render_view(triangles, colors, view: str, target: Path) -> dict:
+def _render_view(triangles, colors, view: str, target: Path, axial: bool = False) -> dict:
     """自己做正交投影，再用 2D 多边形按深度从远到近绘制。
 
     不用 matplotlib 的 3D 坐标轴：它给立方体留很大边距，物体只占画面一小部分，投影也不好核对。
@@ -839,7 +846,7 @@ def _render_view(triangles, colors, view: str, target: Path) -> dict:
     import numpy as np
     from matplotlib.collections import PolyCollection
 
-    right, up, toward = _camera(view)
+    right, up, toward = _camera(view, axial)
     projected = triangles @ np.stack([right, up, toward], axis=1)  # m×3×3：屏幕 x、屏幕 y、深度
     polys = projected[:, :, :2]
     order = np.argsort(projected[:, :, 2].mean(axis=1))  # 深度小的（远的）先画
@@ -893,6 +900,8 @@ def render_preview(workdir: Path, a: dict) -> dict:
         FreeCAD.closeDocument(doc.Name)
         raise CadError(f"最终组件几何无效，无法渲染预览：{summary}")
     component_name = obj.Label  # 关闭文档后对象会被销毁，先取出名字和网格
+    bbox = obj.Shape.BoundBox
+    axial = is_axial((bbox.XLength, bbox.YLength, bbox.ZLength))
     vertices, facets = _preview_mesh(obj.Shape)
     FreeCAD.closeDocument(doc.Name)
 
@@ -901,8 +910,8 @@ def render_preview(workdir: Path, a: dict) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     views = list(dict.fromkeys(a.get("views") or PREVIEW_VIEWS))
     # 头灯跟随相机，每个视角的明暗要单独算
-    files = [_render_view(triangles, _shade(triangles, v), v, out_dir / f"{a['document']}_{v}.png") for v in views]
-    return {"component": component_name, "facets": int(len(facets)), "files": files, **summary}
+    files = [_render_view(triangles, _shade(triangles, v, axial), v, out_dir / f"{a['document']}_{v}.png", axial) for v in views]
+    return {"component": component_name, "facets": int(len(facets)), "axial": axial, "files": files, **summary}
 
 
 HANDLERS = {

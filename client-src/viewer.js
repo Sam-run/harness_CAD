@@ -35,6 +35,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { parseGlb, stlFacets } from './model.js'
+import { cameraUp, fitDistance, isAxial, viewBasis, viewDirection } from './views.js'
 
 const INTRO_SECONDS = 1.6
 // 折角平滑：夹角小于它的相邻面共用法线（圆面变圆），大于它的保持锐边（盖子边缘、台阶）
@@ -111,13 +112,34 @@ export function createViewer(host, hooks) {
   scene.add(key, key.target)
 
   const camera = new PerspectiveCamera(36, 1, 0.1, 100000)
-  // 视角方向：FreeCAD 的 Z 是轴向（发动机、风扇都沿 Z），所以相机 up 取 Z，默认从斜上前方看
-  camera.up.set(0, 0, 1)
-  const controls = new OrbitControls(camera, dom)
-  controls.enableDamping = true
-  controls.dampingFactor = 0.09
-  controls.autoRotateSpeed = 1.6
-  controls.zoomToCursor = true
+  // 相机 up 就是 OrbitControls 的旋转轴。FreeCAD 的 Z 是轴向：扁平的模型（风扇）取 Z，从斜上方看；
+  // 沿 Z 细长的同轴模型（发动机）转轴要水平、进气端在左，取 -X，见 views.js
+  camera.up.set(...cameraUp(false))
+  let axial = false
+  const makeControls = () => {
+    const created = new OrbitControls(camera, dom)
+    created.enableDamping = true
+    created.dampingFactor = 0.09
+    created.autoRotateSpeed = 1.6
+    created.zoomToCursor = true
+    // 用户一动手就结束入场动画
+    created.addEventListener('start', () => {
+      if (introActive) introTime = INTRO_SECONDS
+      hooks.onInteract()
+    })
+    return created
+  }
+  let controls = makeControls()
+  /** 切换相机的朝上方向。OrbitControls 在构造时记下旋转轴，之后不跟着 camera.up 变，所以要重新创建 */
+  const useAxial = (next) => {
+    if (next === axial) return
+    axial = next
+    camera.up.set(...cameraUp(next))
+    const autoRotate = controls.autoRotate
+    controls.dispose()
+    controls = makeControls()
+    controls.autoRotate = autoRotate
+  }
 
   const raycaster = new Raycaster()
   const pointer = new Vector2()
@@ -160,7 +182,7 @@ export function createViewer(host, hooks) {
     const ease = easeOut(progress)
     const offset = home.position.clone().sub(home.target)
     offset.multiplyScalar(1 + 0.5 * (1 - ease))
-    offset.applyAxisAngle(new Vector3(0, 0, 1), (1 - ease) * -1.1)
+    offset.applyAxisAngle(camera.up, (1 - ease) * -1.1)
     camera.position.copy(home.target).add(offset)
     camera.lookAt(home.target)
   }
@@ -234,15 +256,26 @@ export function createViewer(host, hooks) {
     const size = box.getSize(new Vector3())
     const center = box.getCenter(new Vector3())
     const radius = Math.max(size.length() / 2, 1e-3)
+    useAxial(isAxial([size.x, size.y, size.z]))
     const distance = radius / Math.sin((camera.fov * Math.PI) / 360)
-    const direction = new Vector3(1.0, -1.15, 0.62).normalize()
+    const direction = new Vector3(...viewDirection('iso', axial))
+    // 细长模型的包围球比它的投影大得多（转轴水平时画面上下一大半是空的），按投影轮廓取景才铺得满
+    const homeDistance = axial ? fitDistance([size.x, size.y, size.z], viewBasis('iso', true), camera.fov, camera.aspect) : distance * 1.05
     camera.near = distance / 200
     camera.far = distance * 200
     camera.updateProjectionMatrix()
     controls.minDistance = radius * 0.05
     controls.maxDistance = distance * 5
-    home = { target: center.clone(), position: center.clone().addScaledVector(direction, distance * 1.05), radius, size, center }
-    key.position.copy(center).add(new Vector3(radius * 1.4, -radius * 1.8, radius * 2.4))
+    home = { target: center.clone(), position: center.clone().addScaledVector(direction, homeDistance), radius, size, center }
+    if (axial) {
+      // 主光从相机的左上前方打过来。固定在世界坐标的话，转轴水平后光会从画面下方来
+      const { right, up, toward } = viewBasis('iso', true)
+      const offset = new Vector3()
+      for (const [vector, weight] of [[toward, 1.8], [up, 1.8], [right, -1.0]]) offset.addScaledVector(new Vector3(...vector), weight * radius)
+      key.position.copy(center).add(offset)
+    } else {
+      key.position.copy(center).add(new Vector3(radius * 1.4, -radius * 1.8, radius * 2.4))
+    }
     key.target.position.copy(center)
   }
 
@@ -480,19 +513,16 @@ export function createViewer(host, hooks) {
     /** 切换到标准视角：'iso' | 'front' | 'side' | 'top' */
     setView(view) {
       if (!home) return
-      const dirs = {
-        iso: new Vector3(1.0, -1.15, 0.62),
-        front: new Vector3(0, -1, 0),
-        side: new Vector3(1, 0, 0),
-        top: new Vector3(0, 0, 1),
-      }
-      const direction = (dirs[view] ?? dirs.iso).clone().normalize()
-      // 正俯视时 up 与视线平行会让 lookAt 退化，轻微偏一点
-      if (view === 'top') direction.add(new Vector3(0, -0.001, 0)).normalize()
+      const direction = new Vector3(...viewDirection(view, axial))
       // 按这个视角看到的投影轮廓取景：俯视只需要装下圆，不必按整根轴的长度留空
       const { x, y, z } = home.size
-      const span = { iso: Math.hypot(x, y, z), front: Math.hypot(x, z), side: Math.hypot(y, z), top: Math.hypot(x, y) }[view] ?? Math.hypot(x, y, z)
-      const distance = Math.max(span / 2 / Math.sin((camera.fov * Math.PI) / 360), home.radius * 0.3) * 1.08
+      let distance
+      if (axial) {
+        distance = fitDistance([x, y, z], viewBasis(view, true), camera.fov, camera.aspect)
+      } else {
+        const span = { iso: Math.hypot(x, y, z), front: Math.hypot(x, z), side: Math.hypot(y, z), top: Math.hypot(x, y) }[view] ?? Math.hypot(x, y, z)
+        distance = Math.max(span / 2 / Math.sin((camera.fov * Math.PI) / 360), home.radius * 0.3) * 1.08
+      }
       tween = {
         start: performance.now(),
         duration: reducedMotion ? 1 : 520,
@@ -585,12 +615,6 @@ export function createViewer(host, hooks) {
   dom.addEventListener('pointermove', onPointerMove)
   dom.addEventListener('pointerleave', onPointerLeave)
   dom.addEventListener('dblclick', onDoubleClick)
-
-  // 用户一动手就结束入场动画
-  controls.addEventListener('start', () => {
-    if (introActive) introTime = INTRO_SECONDS
-    hooks.onInteract()
-  })
 
   return handle
 }
