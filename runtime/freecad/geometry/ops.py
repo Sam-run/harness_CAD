@@ -373,13 +373,113 @@ def assemble(workdir: Path, a: dict) -> dict:
     return {"component": a["assembly_name"], "mode": a.get("mode", "fuse"), **summary}
 
 
+# cad_modify_component 能直接写的组件属性类型：数值（含带单位的长度、角度）
+NUMERIC_PROPERTY_TYPES = frozenset({
+    "App::PropertyFloat", "App::PropertyInteger", "App::PropertyLength", "App::PropertyDistance",
+    "App::PropertyAngle", "App::PropertyPrecision", "App::PropertyFloatConstraint", "App::PropertyIntegerConstraint",
+})
+# 一次最多列出几个组件的可写属性，避免装配体很大时返回值过长
+MAX_LISTED_COMPONENTS = 12
+
+
+def _editable_properties(obj) -> dict[str, str | None]:
+    """组件上 cad_modify_component 能写的数值属性 -> 驱动它的表达式（没有表达式为 None）。
+
+    只读（Count 这类输出）和隐藏（当前阵列类型用不到的）属性不算。
+    """
+    driven = {path: expr for path, expr in (getattr(obj, "ExpressionEngine", None) or [])}
+    out: dict[str, str | None] = {}
+    for prop in sorted(obj.PropertiesList):
+        if obj.getTypeIdOfProperty(prop) not in NUMERIC_PROPERTY_TYPES:
+            continue
+        if {"ReadOnly", "Hidden"} & set(obj.getEditorMode(prop)):
+            continue
+        out[prop] = driven.get(prop)
+    return out
+
+
+def _property_list(editable: dict[str, str | None]) -> str:
+    return "、".join(f"{p}（由 {e} 驱动）" if e else p for p, e in editable.items()) or "无"
+
+
+def _unknown_property_message(doc, name: str, key: str, editable: dict[str, str | None]) -> str:
+    """属性名不对时的错误：列出这个组件真正可写的属性，并在能猜到时指出正确的名字。
+
+    常见的两种写错：用了创建工具的参数名（tip_radius 对应属性 TipRadius），
+    或把 Params 里的全局参数名当成了组件属性。
+    """
+    message = f"组件 {name} 没有可修改的属性 {key}。可修改的属性：{_property_list(editable)}"
+    squash = lambda text: text.replace("_", "").lower()  # noqa: E731
+    near = [p for p in editable if squash(p) == squash(key)]
+    if near:
+        message += f"。{key} 对应的属性是 {near[0]}"
+    if key in _sheet_rows(doc):
+        refs = _expression_refs(doc, key)
+        message += (
+            f"。{key} 是 Params 里的全局参数，不是组件属性。"
+            + (f"它驱动 {'、'.join(refs)}，要改它请把 component_name 设为 Params" if refs else "没有组件属性引用它，改它不会改变几何，要改几何请直接改上面的组件属性")
+        )
+    return message
+
+
+def _expression_refs(doc, key: str) -> list[str]:
+    """表达式里引用了全局参数 key 的组件属性，形如 FanBlade.TipRadius。"""
+    pattern = re.compile(rf"\b{PARAMS_SHEET}\.{re.escape(key)}\b")
+    refs = []
+    for obj in doc.Objects:
+        for path, expr in getattr(obj, "ExpressionEngine", None) or []:
+            if pattern.search(expr):
+                refs.append(f"{obj.Label}.{path}")
+    return sorted(refs)
+
+
+def _writable_listing(doc) -> dict[str, list[str]]:
+    """有可写属性的组件 -> 属性名。全局参数没有组件引用时，用它告诉调用方该改哪里。"""
+    listing: dict[str, list[str]] = {}
+    for obj in doc.Objects:
+        if obj.TypeId == "Spreadsheet::Sheet":
+            continue
+        free = [p for p, expr in _editable_properties(obj).items() if expr is None]
+        if free:
+            listing[obj.Label] = free
+    return dict(list(listing.items())[:MAX_LISTED_COMPONENTS])
+
+
+def _plain(value):
+    """属性值转成可 JSON 序列化的数：带单位的取数值。"""
+    value = getattr(value, "Value", value)
+    return round(value, 6) if isinstance(value, float) else value
+
+
+def _final_summary(doc) -> dict | None:
+    try:
+        return shape_summary(final_component(doc).Shape)
+    except CadError:
+        return None
+
+
+def _geometry_changed(before: dict, after: dict) -> bool:
+    """最终组件的几何在修改前后是否有变化：体积、实体数或包围盒任一不同。"""
+    if before["solids"] != after["solids"] or abs(before["volume_mm3"] - after["volume_mm3"]) > 1e-3:
+        return True
+    return any(abs(before["bbox_mm"][ax] - after["bbox_mm"][ax]) > 1e-3 for ax in ("x", "y", "z"))
+
+
 def modify_component(workdir: Path, a: dict) -> dict:
+    """改全局参数（component_name 为 Params）或组件属性。
+
+    返回值区分"值已写入"和"几何已更新"：改全局参数时给出每个参数被哪些组件属性引用（bindings），
+    没有任何引用的参数只是表格里的一个数（unbound），几何不会变；geometry_changed 是修改前后最终组件的实际对比。
+    改组件属性时回读属性的实际值（readback）。
+    """
     doc = open_doc(workdir, a["document"])
     for obj in doc.Objects:
         if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
             attach_blade_proxy(obj)
     name = a["component_name"]
+    before = _final_summary(doc)
     changed: dict[str, float] = {}
+    target = None
     if name == PARAMS_SHEET:
         sheet = get_obj(doc, PARAMS_SHEET)
         params = _params(doc)
@@ -390,33 +490,106 @@ def modify_component(workdir: Path, a: dict) -> dict:
             sheet.set(f"B{row_of[key]}", repr(float(value)))
             changed[key] = value
     else:
-        obj = get_obj(doc, name)
+        target = get_obj(doc, name)
+        editable = _editable_properties(target)
         for key, value in a["parameters"].items():
-            if key not in obj.PropertiesList:
-                raise CadError(f"组件 {name} 没有参数 {key}")
-            if obj.getTypeIdOfProperty(key) == "App::PropertyInteger":
+            if key not in editable:
+                raise CadError(_unknown_property_message(doc, name, key, editable))
+            if target.getTypeIdOfProperty(key) in ("App::PropertyInteger", "App::PropertyIntegerConstraint"):
                 if int(value) != value:
                     raise CadError(f"参数 {key} 必须是整数")
                 value = int(value)
-            if any(e[0] == key for e in obj.ExpressionEngine):
-                raise CadError(f"{name}.{key} 由全局参数驱动，请改 Params 里对应的参数")
-            setattr(obj, key, value)
+            if editable[key] is not None:
+                source = re.search(rf"\b{PARAMS_SHEET}\.(\w+)", editable[key])
+                hint = f"{PARAMS_SHEET} 里的 {source.group(1)}" if source else f"{PARAMS_SHEET} 里对应的参数"
+                raise CadError(f"{name}.{key} 由表达式 {editable[key]} 驱动，请改 {hint}")
+            setattr(target, key, value)
             changed[key] = value
     recompute_checked(doc)
     final = final_component(doc)
     summary = shape_summary(final.Shape)
     if not summary["valid"]:
         raise CadError(f"修改后几何无效：{summary}，原文件未被覆盖")
+    result: dict[str, Any] = {"changed": changed}
+    warnings: list[str] = []
+    if target is None:
+        bindings = {key: _expression_refs(doc, key) for key in changed}
+        unbound = [key for key, refs in bindings.items() if not refs]
+        result["bindings"] = bindings
+        result["unbound"] = unbound
+        if unbound:
+            result["writable_properties"] = _writable_listing(doc)
+            warnings.append(
+                f"全局参数 {'、'.join(unbound)} 的值已写入 Params 表格，但没有任何组件属性引用它，几何没有更新。"
+                "要改几何，对组件调用 cad_modify_component（component_name 填组件名），可写的属性见 writable_properties"
+            )
+    else:
+        result["readback"] = {key: _plain(getattr(target, key)) for key in changed}
+    if before is not None:
+        result["geometry_changed"] = _geometry_changed(before, summary)
+    if warnings:
+        result["warnings"] = warnings
     final_name = final.Label
     save_doc(doc, workdir, a["document"])
-    return {"changed": changed, "final_component": final_name, **summary}
+    return {**result, "final_component": final_name, **summary}
 
 
 MAX_WITHIN_FAILURES = 8
 
 
+# 径向检查的数值容差（mm）。部件顶到内壁（半径等于内半径）不算越界，穿进壁里才算
+RADIAL_SLACK_MM = 0.01
+# 判断"某个 Z 位置属于哪段内孔"时的轴向容差（mm），避免恰好落在两段交界处的顶点被漏掉
+BORE_Z_EPS_MM = 1e-3
+
+
+def _bore_profile(doc, names: list[str]) -> list[tuple[float, float, float, float, float]]:
+    """容器的内孔：[(z0, z1, 内半径, 轴心 x, 轴心 y)]。
+
+    内孔就是管体的内壁：轴线平行于 Z、法线朝向轴线的圆柱面。开窗只切掉一部分壁，不改变内壁的半径，
+    所以开窗管体和整圆管体得到同样的内孔。容器里没有这样的面（实心体、方盒）时返回空列表。
+    """
+    bore: list[tuple[float, float, float, float, float]] = []
+    for name in names:
+        for face in get_obj(doc, name).Shape.Faces:
+            surface = face.Surface
+            if not isinstance(surface, Part.Cylinder) or abs(surface.Axis.z) < 1 - 1e-9:
+                continue
+            u0, u1, v0, v1 = face.ParameterRange
+            point, normal = face.valueAt((u0 + u1) / 2, (v0 + v1) / 2), face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+            cx, cy = surface.Center.x, surface.Center.y
+            if normal.x * (point.x - cx) + normal.y * (point.y - cy) >= 0:
+                continue  # 法线朝外，是外壁
+            bore.append((face.BoundBox.ZMin, face.BoundBox.ZMax, surface.Radius, cx, cy))
+    return bore
+
+
+def _radial_overrun(shape, bore) -> tuple[float, float, float] | None:
+    """部件穿进内壁最深的位置：(部件半径, 内孔半径, Z)。都在内孔里返回 None。
+
+    取部件网格的顶点算到轴心的距离，每个顶点只和它所在 Z 位置的内孔比（阶梯形机匣各段半径不同）。
+    顶点都在曲面上，只会低估最大半径（不超过网格精度），不会把合格的部件报成越界。
+    """
+    deflection = max(0.01, shape.BoundBox.DiagonalLength * 1e-4)
+    vertices, _ = shape.tessellate(deflection)
+    worst: tuple[float, float, float, float] | None = None
+    for p in vertices:
+        radii = [(r, cx, cy) for z0, z1, r, cx, cy in bore if z0 - BORE_Z_EPS_MM <= p.z <= z1 + BORE_Z_EPS_MM]
+        if not radii:
+            continue  # 在机匣的轴向范围之外，由轴向检查报告
+        r, cx, cy = min(radii)  # 同一位置有多层内孔时取最窄的
+        distance = math.hypot(p.x - cx, p.y - cy)
+        if distance - r > RADIAL_SLACK_MM and (worst is None or distance - r > worst[0]):
+            worst = (distance - r, distance, r, p.z)
+    return None if worst is None else worst[1:]
+
+
 def _within_failures(doc, spec: dict, tol: float) -> list[str]:
-    """包含关系：components 的包围盒必须落在 container（合并包围盒）里，每个方向的容差是容器尺寸乘 tol。
+    """包含关系：components 必须在 container 里面。
+
+    容器是管体（有同轴的内壁）时，按装配适配核对：径向不超过内壁半径，轴向落在容器的轴向范围内，
+    轴向容差是容器轴向长度乘 tol，径向不放宽。开窗会切小容器的包围盒，但不改变内壁，所以不能用包围盒判断。
+    容器没有内壁（实心体、方盒）时，核对 components 的包围盒在容器合并包围盒内，每个方向的容差是容器尺寸乘 tol。
 
     错误信息写出实际范围和容器范围，修复方案可以直接据此算出要移动多少。
     """
@@ -431,18 +604,26 @@ def _within_failures(doc, spec: dict, tol: float) -> list[str]:
     lows = {"X": box.XMin, "Y": box.YMin, "Z": box.ZMin}
     highs = {"X": box.XMax, "Y": box.YMax, "Z": box.ZMax}
     container = "、".join(spec["container"])
+    bore = _bore_profile(doc, spec["container"])
     failures: list[str] = []
     outside = 0
     for name in spec["components"]:
-        bb = get_obj(doc, name).Shape.BoundBox
+        shape = get_obj(doc, name).Shape
+        bb = shape.BoundBox
         mins, maxs = {"X": bb.XMin, "Y": bb.YMin, "Z": bb.ZMin}, {"X": bb.XMax, "Y": bb.YMax, "Z": bb.ZMax}
-        bad = [ax for ax in "XYZ" if mins[ax] < lows[ax] - slack[ax] or maxs[ax] > highs[ax] + slack[ax]]
-        if not bad:
+        # 有内孔时只核对轴向，径向由内壁半径核对；没有内孔时三个方向都按包围盒核对
+        axes = "Z" if bore else "XYZ"
+        bad = [ax for ax in axes if mins[ax] < lows[ax] - slack[ax] or maxs[ax] > highs[ax] + slack[ax]]
+        details = [f"{ax} 方向 [{mins[ax]:g}, {maxs[ax]:g}] 超出 [{lows[ax]:g}, {highs[ax]:g}]" for ax in bad]
+        overrun = _radial_overrun(shape, bore) if bore else None
+        if overrun:
+            distance, radius, z = overrun
+            details.append(f"径向最大半径 {distance:g} 超过内孔半径 {radius:g}（Z={z:g} 处），平移解决不了，要缩小部件或加大内孔")
+        if not details:
             continue
         outside += 1
         if len(failures) < MAX_WITHIN_FAILURES:
-            detail = "；".join(f"{ax} 方向 [{mins[ax]:g}, {maxs[ax]:g}] 超出 [{lows[ax]:g}, {highs[ax]:g}]" for ax in bad)
-            failures.append(f"{name} 在 {container} 之外：{detail}（单位 mm）")
+            failures.append(f"{name} 在 {container} 之外：{'；'.join(details)}（单位 mm）")
     if outside > len(failures):
         failures.append(f"另有 {outside - len(failures)} 个部件也在 {container} 之外")
     return failures

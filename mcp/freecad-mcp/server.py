@@ -135,7 +135,10 @@ def cad_assemble(document: str, assembly_name: str, components: list[str], mode:
 
 @mcp.tool()
 def cad_modify_component(document: str, component_name: str, parameters: dict[str, float]) -> str:
-    """修改组件参数并重新计算。component_name 为 Params 时修改全局参数（如 blade_count）。修改失败不会覆盖原文件。"""
+    """修改组件参数并重新计算。component_name 为 Params 时修改全局参数（如 blade_count），否则 parameters 的键是组件上的属性名
+    （叶片的叶尖半径是 TipRadius，不是创建时的 tip_radius；属性名不对时错误里会列出可写的属性）。
+    全局参数只有被组件属性引用时几何才会变：返回的 bindings 是每个参数驱动了哪些属性，unbound 非空说明值已写入表格但几何没有更新，
+    geometry_changed 是修改前后最终组件的实际对比。修改失败不会覆盖原文件。"""
     return _submit("cad_modify_component", {"document": document, "component_name": component_name, "parameters": parameters})
 
 
@@ -156,7 +159,8 @@ def cad_validate(
     expect_within: dict[str, list[str]] | None = None,
 ) -> str:
     """几何质量检查：Shape 有效性、实体数量、体积、包围盒（外径、轴向总长 expect_length_mm），并与期望值对账；
-    expect_within 核对 components 是否都落在 container 的范围内。不符合期望时任务为 FAILED。"""
+    expect_within 核对 components 是否都落在 container 里面：容器是管体（含开窗的）时，轴向落在容器的轴向范围内、径向不超过内壁半径；
+    容器没有内壁时核对包围盒。不符合期望时任务为 FAILED。"""
     args = {
         "document": document, "component_name": component_name, "expect_solids": expect_solids,
         "expect_bbox_diameter_mm": expect_bbox_diameter_mm, "bbox_tolerance_ratio": bbox_tolerance_ratio,

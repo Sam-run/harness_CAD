@@ -106,7 +106,7 @@
     },
     "cad_modify_component": {
       "priority": "P0",
-      "description": "修改组件或全局参数并重新计算。component_name 为 Params 时修改全局参数",
+      "description": "修改组件或全局参数并重新计算。component_name 为 Params 时修改全局参数；全局参数只有被组件属性引用（表达式绑定）时几何才会变，返回的 bindings 和 unbound 说明引用情况。改组件时 parameters 的键是组件上的属性名（例如叶片是 TipRadius，不是创建时的 tip_radius），属性名不对时错误里会列出可写的属性",
       "arguments": {
         "type": "object",
         "additionalProperties": false,
@@ -157,10 +157,10 @@
             "additionalProperties": false,
             "required": ["container", "components"],
             "properties": {
-              "container": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "string" }, "description": "容器组件名（多个时取合并包围盒），例如机匣" },
+              "container": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "string" }, "description": "容器组件名，例如机匣。多个时合并计算：轴向范围取合并包围盒，管体的内孔按各段分别核对" },
               "components": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string" }, "description": "必须落在容器包围盒内的组件名" }
             },
-            "description": "包含关系核对：components 的包围盒要在 container 的包围盒内（X、Y、Z 三个方向），容差是 bbox_tolerance_ratio 乘容器尺寸。部件放到机匣外面会让校验失败"
+            "description": "包含关系核对。容器是管体（有同轴内壁，开窗的也算）时按装配适配核对：components 的轴向（Z）范围要在容器的轴向范围内，容差是 bbox_tolerance_ratio 乘容器轴向长度；径向不能超过内壁半径，不放宽，开窗切小的包围盒不参与判断。容器没有内壁（实心体、方盒）时，components 的包围盒要在容器合并包围盒内（X、Y、Z 三个方向），容差是 bbox_tolerance_ratio 乘容器尺寸。部件放到机匣外面或比内孔大会让校验失败"
           }
         }
       }

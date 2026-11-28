@@ -274,6 +274,23 @@ test('documentNameOf / isResultFile：只认 .cad.json，不区分大小写', ()
   assert.equal(isResultFile(undefined), false)
 })
 
+// ---------------------------------------------------------------- 重新规划记录
+
+test('parseManifest：重新规划的历史字段，旧清单没有时给默认值，脏数据被丢弃或兜底', () => {
+  const old = parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED' })).data
+  assert.deepEqual([old.repairs, old.repairsTotal, old.replans, old.earlierPlans], [0, 0, 0, []])
+
+  const m = parseManifest(JSON.stringify({
+    schema: 1, state: 'COMPLETED', repairs: 0, repairs_total: 2, replans: 1,
+    earlier_plans: [{ plan_id: 'p1', repairs: 2, failed_step: 'val', error: '超出机匣', parts: 9 }, 'junk', { plan_id: 5, repairs: 'x', failed_step: null, error: null }],
+  })).data
+  assert.deepEqual([m.repairs, m.repairsTotal, m.replans], [0, 2, 1])
+  assert.deepEqual(m.earlierPlans, [
+    { planId: 'p1', repairs: 2, failedStep: 'val', error: '超出机匣', parts: 9 },
+    { planId: '', repairs: 0, failedStep: '', error: '', parts: 0 },
+  ])
+})
+
 // ---------------------------------------------------------------- 文案
 
 test('文案：中英文键一致，占位符一致；界面用到的步骤工具名都有译文', () => {

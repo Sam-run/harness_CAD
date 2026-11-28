@@ -18,8 +18,8 @@ description: FreeCAD 参数化建模约定：全局参数表、组件独立建�
 用户要改参数（例如"叶片改成 20 片"）：
 
 1. 确认要改的是哪个参数、新值多少。新值必须是用户明确给出的数，不要自己选。
-2. 调用 `mcp__freecad__cad_modify_component`：`component_name` 为 `Params` 时改全局参数，否则改对应组件。
-3. 轮询 `cad_get_job` 到完成。
+2. 调用 `mcp__freecad__cad_modify_component`：`component_name` 为 `Params` 时改全局参数，否则改对应组件，`parameters` 的键是组件上的属性名（叶片的叶尖半径是 `TipRadius`，不是创建时的 `tip_radius`）。
+3. 轮询 `cad_get_job` 到完成，读返回值区分“值已写入”和“几何已更新”：改 `Params` 时，`bindings` 列出每个参数驱动了哪些组件属性，`unbound` 非空说明该参数的值只写进了表格，没有组件引用它，几何没变（`geometry_changed` 为 false），`writable_properties` 列出该改哪个组件的哪个属性；改组件时 `readback` 是回读的实际值。属性名写错时错误里会列出可写的属性。不要把“修改成功”当成“模型已更新”。
 4. 重新调用 `mcp__freecad__cad_validate`，用新的期望值核对（叶片数变了，期望的实体数和体积也可能变）。
 5. 需要新文件时再调用 `mcp__freecad__cad_export`。覆盖已有文件前要问用户。
 

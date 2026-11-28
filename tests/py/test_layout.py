@@ -202,6 +202,94 @@ def test_校验_包含关系引用不存在的组件有明确错误(fc):
     assert "不存在" in fc.run("cad_validate", document=d, expect_within={"container": ["Box"], "components": ["Ghost"]})["error"]
 
 
+# 复现问题记录里的机匣：三段各长 100、外径 140、壁厚 2、开 120° 窗口，窗口一侧把包围盒切小
+def _windowed_casing(fc, d, segments=3):
+    _tube(fc, d, "Seg", outer=70, inner=68, height=100, open_angle_deg=120)
+    fc.ok("cad_create_linear_pattern", document=d, source_component="Seg", count=segments, spacing_mm=100, component_name="Casing")
+
+
+def _fan(fc, d, tip_radius, z=60):
+    fc.ok("cad_create_blade", document=d, component_name="Blade", hub_radius=20, tip_radius=tip_radius, root_chord=20, tip_chord=14, thickness_ratio=0.1, twist_deg=25)
+    fc.ok("cad_create_pattern", document=d, component_name="Fan", source_component="Blade", count=12)
+    fc.ok("cad_move_component", document=d, component_names=["Fan"], offset={"z": z})
+
+
+WITHIN_FAN = {"container": ["Casing"], "components": ["Fan"]}
+
+
+def test_包含检查_开窗机匣容得下的同轴风扇通过_包围盒被窗口切小不算越界(fc):
+    d = _doc(fc)
+    _windowed_casing(fc, d)
+    _fan(fc, d, tip_radius=65)  # 叶尖 65 < 内半径 68，叶片在机匣里面，只是 Y 向 [-65, 65] 超出了被窗口切小的包围盒 [-60.6, 70]
+    casing = fc.ok("cad_validate", document=d, component_name="Casing")
+    assert casing["bbox_mm"]["y"] < 135, "前提：开窗确实把机匣的包围盒切小了"
+    assert fc.ok("cad_validate", document=d, expect_within=WITHIN_FAN, bbox_tolerance_ratio=0.02)["passed"] is True
+
+
+def test_包含检查_叶尖超出内孔失败_说明径向越界且平移解决不了(fc):
+    d = _doc(fc)
+    _windowed_casing(fc, d)
+    _fan(fc, d, tip_radius=69)  # 叶尖 69 > 内半径 68：穿进了管壁
+    got = fc.run("cad_validate", document=d, expect_within=WITHIN_FAN, bbox_tolerance_ratio=0.02)
+    assert got["state"] == "FAILED"
+    assert "Fan 在 Casing 之外" in got["error"] and "径向最大半径" in got["error"] and "内孔半径 68" in got["error"]
+    assert "平移解决不了" in got["error"]
+    assert "Y 方向" not in got["error"], "径向问题不能再用被窗口切小的包围盒来报"
+
+
+def test_包含检查_部件半径等于内孔半径不算越界_略大一点就算(fc):
+    d = _doc(fc)
+    _windowed_casing(fc, d)
+    # 用圆柱：它的半径是精确的。叶片放样后的实际最大半径比 tip_radius 大零点几毫米，不适合测“恰好顶到”
+    fc.ok("cad_create_primitive", document=d, component_name="Touch", primitive_type="cylinder", parameters={"radius": 68, "height": 10}, position={"z": 20})
+    fc.ok("cad_create_primitive", document=d, component_name="Over", primitive_type="cylinder", parameters={"radius": 68.5, "height": 10}, position={"z": 40})
+    assert fc.ok("cad_validate", document=d, expect_within={"container": ["Casing"], "components": ["Touch"]}, bbox_tolerance_ratio=0.0)["passed"] is True
+    got = fc.run("cad_validate", document=d, expect_within={"container": ["Casing"], "components": ["Over"]}, bbox_tolerance_ratio=0.0)
+    assert got["state"] == "FAILED" and "径向最大半径 68.5" in got["error"]
+
+
+def test_包含检查_轴向越界仍然失败_写出轴向范围(fc):
+    d = _doc(fc)
+    _windowed_casing(fc, d)
+    _fan(fc, d, tip_radius=65, z=-30)  # 叶片整体挪到机匣前面，径向没问题
+    got = fc.run("cad_validate", document=d, expect_within=WITHIN_FAN, bbox_tolerance_ratio=0.02)
+    assert got["state"] == "FAILED" and "Z 方向 [-40, -20] 超出 [0, 300]" in got["error"]
+    assert "径向" not in got["error"]
+    fc.ok("cad_move_component", document=d, component_names=["Fan"], offset={"z": 90})
+    assert fc.ok("cad_validate", document=d, expect_within=WITHIN_FAN, bbox_tolerance_ratio=0.02)["passed"] is True
+
+
+def test_包含检查_轴向容差来自容器长度_径向不放宽(fc):
+    d = _doc(fc)
+    _windowed_casing(fc, d)
+    _fan(fc, d, tip_radius=69, z=60)
+    # 容差 0.5 也放不过径向越界：容差只作用在轴向
+    assert fc.run("cad_validate", document=d, expect_within=WITHIN_FAN, bbox_tolerance_ratio=0.5)["state"] == "FAILED"
+
+
+def test_包含检查_阶梯形机匣各段内孔分别核对(fc):
+    d = _doc(fc)
+    _tube(fc, d, "Wide", z=0, outer=90, inner=80, height=100)
+    _tube(fc, d, "Narrow", z=100, outer=60, inner=50, height=100)
+    fc.ok("cad_assemble", document=d, assembly_name="Casing", components=["Wide", "Narrow"], mode="compound")
+    # 半径 70 的盘放在宽段里没问题，放进窄段（内半径 50）就穿壁了
+    fc.ok("cad_create_primitive", document=d, component_name="InWide", primitive_type="cylinder", parameters={"radius": 70, "height": 10}, position={"z": 20})
+    fc.ok("cad_create_primitive", document=d, component_name="InNarrow", primitive_type="cylinder", parameters={"radius": 70, "height": 10}, position={"z": 150})
+    assert fc.ok("cad_validate", document=d, expect_within={"container": ["Casing"], "components": ["InWide"]})["passed"] is True
+    got = fc.run("cad_validate", document=d, expect_within={"container": ["Casing"], "components": ["InNarrow"]})
+    assert got["state"] == "FAILED" and "内孔半径 50" in got["error"]
+
+
+def test_包含检查_实心容器没有内孔_仍按包围盒核对(fc):
+    d = _doc(fc)
+    fc.ok("cad_create_primitive", document=d, component_name="Block", primitive_type="box", parameters={"length": 100, "width": 100, "height": 100})
+    fc.ok("cad_create_primitive", document=d, component_name="Inside", primitive_type="cylinder", parameters={"radius": 10, "height": 10}, position={"x": 50, "y": 50, "z": 10})
+    fc.ok("cad_create_primitive", document=d, component_name="Outside", primitive_type="cylinder", parameters={"radius": 10, "height": 10}, position={"x": 150, "y": 50, "z": 10})
+    assert fc.ok("cad_validate", document=d, expect_within={"container": ["Block"], "components": ["Inside"]}, bbox_tolerance_ratio=0.0)["passed"] is True
+    got = fc.run("cad_validate", document=d, expect_within={"container": ["Block"], "components": ["Outside"]}, bbox_tolerance_ratio=0.0)
+    assert got["state"] == "FAILED" and "X 方向" in got["error"]
+
+
 # ---------------------------------------------------------------- STL 接缝
 
 def _stl(fc, name):

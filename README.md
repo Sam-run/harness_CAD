@@ -123,6 +123,8 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
 - 模型把校验期望改松再提交，入参不覆盖计划，不算完成计划里的校验步骤。
 - Kimi 请求（分析、规划、修复、预览自评）遇到连接失败、429、502、503、504 时自动重试一次，等 `Retry-After`，没有就等 2 秒，最长 15 秒，等待中用户取消会立即结束。超时、500 和其他 4xx 不重试：超时已经等满了时限，4xx 多半是密钥或参数有误。
 - 分析或规划阶段失败时任务是 `FAILED` 且还没有计划，`cad_job_status` 的提示按失败位置指向该重做的一步（重新分析、先确认尺寸、或直接重新规划），不会让模型去调只能修建模步骤的 `cad_propose_repair`。
+- 重新规划（`cad_create_plan` 带 `replan: true`，或失败后重新规划）会清零当前计划的 `repairs`、`repair_log` 和 `progress`。清零之前，被替换的计划存进任务记录的 `plan_history`（最近 10 份：计划 ID、当时的失败步骤和错误、修复次数和方案、装配部件、校验期望），并和新计划比较，把装配部件的增减、实体数、外径、总长、容差和包含检查的变化写进返回文本（`changes`）。`cad_job_status` 和结果页清单里，`repairs` 只算当前计划，`replans` 是重新规划次数，`repairs_total` 是整个任务累计的修复次数，`earlier_plans` 是被替换计划的失败。
+- 修改参数（`cad_modify_component`）区分“值已写入”和“几何已更新”：改 `Params` 时返回 `bindings`（每个全局参数驱动了哪些组件属性）、`unbound`（只写进表格、没有组件引用的参数）和 `geometry_changed`（修改前后最终组件的实际对比）；改组件属性时返回 `readback`。属性名写错时错误里列出该组件可写的数值属性（只读、隐藏的不列），并指出常见的对应关系，例如创建工具的 `tip_radius` 对应属性 `TipRadius`。
 - 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。Kimi 判断没有可行的自动修复时，任务保持 `FAILED`，不消耗修复次数，也不进入 `REPAIRING`（那个状态是在等一个要执行的方案），工具返回的文字要求停止并向用户报告。
 - `cad_create_plan` 在 `MODELING`、`VALIDATING`、`REVIEWING`、`EXPORTING`、`COMPLETED` 下沿用已有计划，不请求 Kimi；`FAILED`、`REPAIRING` 下会重新规划并清空进度，失败要走 `cad_propose_repair`。
 - 会话中断后 `cad_list_jobs` 找回任务，`cad_job_status` 给出真实进度和下一步。
@@ -158,7 +160,7 @@ R3 的历史状态（原计划把部件数当实体数，并要求开窗机匣 X
 计划里的校验由代码按 Scene 补齐，不靠 Kimi 记得写（`lib/contracts.js` 的 `normalizePlan`）：
 
 - `expect_length_mm`：Scene 的 `assembly.overall_length`，核对轴向总长。
-- `expect_within`：Scene 里 `contains` 关系的容器（机匣）和被包含的部件，核对部件的包围盒都在容器内。部件放到机匣外面时，外径和实体数都看不出来，只有它能发现，失败信息会写出每个越界部件的实际范围和容器范围。
+- `expect_within`：Scene 里 `contains` 关系的容器（机匣）和被包含的部件，核对部件在容器里面。部件放到机匣外面时，外径和实体数都看不出来，只有它能发现，失败信息会写出每个越界部件的实际范围和容器范围。容器是管体（有同轴内壁，开窗的也算）时按装配适配核对：轴向落在容器的轴向范围内（容差是 `bbox_tolerance_ratio` 乘容器轴向长度），径向不超过内壁半径（不放宽），阶梯形机匣按各段内孔分别核对。开窗会切小容器的包围盒，但不改变内壁，所以不用包围盒判断径向，窗口一侧的同轴部件不会被误报。容器没有内壁（实心体、方盒）时仍按包围盒核对。
 - `expect_solids`：`compound` 装配时按计划的步骤重新推算（`expectedSolids`）：图元和叶片各 1 个，阵列是 `count` × 源组件的实体数，装配取各组件之和。Kimi 常把它写成组件个数，而一个阵列组件展开后有很多实体，照写会让正确的模型校验失败。`fuse` 融合后的实体数取决于几何是否相交，推算不了，保留 Kimi 写的值。
 - 预览调整到校验之前，导出总是追加 GLB。
 

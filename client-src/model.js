@@ -56,6 +56,17 @@ export function parseManifest(text) {
       error: typeof raw.error === 'string' ? raw.error : null,
       stepsTotal: num(raw.steps_total) ?? 0,
       stepsCompleted: num(raw.steps_completed) ?? 0,
+      // 重新规划：repairs 只算当前计划，repairsTotal 是整个任务累计的，earlierPlans 是被替换的计划和它们的失败
+      repairs: num(raw.repairs) ?? 0,
+      repairsTotal: num(raw.repairs_total) ?? 0,
+      replans: num(raw.replans) ?? 0,
+      earlierPlans: arr(raw.earlier_plans).filter(isObject).map((p) => ({
+        planId: str(p.plan_id),
+        repairs: num(p.repairs) ?? 0,
+        failedStep: typeof p.failed_step === 'string' ? p.failed_step : '',
+        error: typeof p.error === 'string' ? p.error : '',
+        parts: num(p.parts) ?? 0,
+      })),
       steps: arr(raw.steps).filter(isObject).map((s) => ({
         id: str(s.step_id),
         tool: str(s.tool),

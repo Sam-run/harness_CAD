@@ -570,6 +570,16 @@ window.__ModuleLoader__.load({
         })))
     }
 
+    // 重新规划过的任务：说明当前计划之前还有被替换的计划，它们失败在哪、修了几次。当前计划的修复次数不含这些
+    function ReplanCard({ data, t }) {
+      if (!data.replans) return null
+      return h(Card, { title: t('sectionReplan'), aside: h('span', { className: 'acad-card-aside' }, t('replanCount', { n: data.replans, repairs: data.repairsTotal })) },
+        h('ul', { className: 'acad-list' }, data.earlierPlans.map((p, i) => h('li', { key: i, className: 'acad-issue' },
+          h(Pill, { tone: p.failedStep ? 'bad' : 'muted' }, p.failedStep || '–'),
+          h('span', null, `${p.planId || t('replanUnnamed')}：${p.error || t('replanNoError')}`, h('small', null, ` · ${t('replanDetail', { repairs: p.repairs, parts: p.parts })}`))))),
+        h('div', { className: 'acad-note' }, t('replanNote', { n: data.repairs })))
+    }
+
     function BuildingPanel({ data, t }) {
       const total = Math.max(data.stepsTotal, 1)
       const pct = Math.min(data.stepsCompleted / total, 1)
@@ -818,6 +828,7 @@ window.__ModuleLoader__.load({
         h(ReviewCard, { data, t }),
         h(LimitsCard, { data, t }),
         h(FilesCard, { data, sessionId, t }),
+        h(ReplanCard, { data, t }),
         h(StepsCard, { data, t, defaultOpen: phase !== 'ready' }))
     }
 

@@ -430,3 +430,30 @@ test('buildResult 对缺字段的记录不抛错：没有 result 的任务当作
   assert.deepEqual(m.exports.files, [])
   assert.deepEqual(m.previews.files, [])
 })
+
+test('清单：最终计划的修复次数和整个任务的重新规划、累计修复分开写，并带上被替换计划的失败', async () => {
+  const t = await setup()
+  try {
+    await updateJob(t.dataDir, t.jobId, {
+      repairs: 0,
+      plan_history: [{ plan_id: 'old-plan', repairs: 2, failures: [{ step_id: 's3', error: '几何检查未通过：Fan 在 Casing 之外' }], parts: ['A', 'B', 'C'] }],
+    })
+    const m = JSON.parse(JSON.stringify(buildResult(await loadJob(t.dataDir, t.jobId), { rows: [], extra: [], warnings: [] }, [], t.fc.root)))
+    assert.equal(m.repairs, 0)
+    assert.equal(m.replans, 1)
+    assert.equal(m.repairs_total, 2)
+    assert.deepEqual(m.earlier_plans, [{ plan_id: 'old-plan', repairs: 2, failed_step: 's3', error: '几何检查未通过：Fan 在 Casing 之外', parts: 3 }])
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('清单：没有重新规划过时，replans 和 repairs_total 为 0，earlier_plans 为空', async () => {
+  const t = await setup()
+  try {
+    const m = JSON.parse(JSON.stringify(buildResult(await loadJob(t.dataDir, t.jobId), { rows: [], extra: [], warnings: [] }, [], t.fc.root)))
+    assert.deepEqual([m.repairs, m.replans, m.repairs_total, m.earlier_plans], [0, 0, 0, []])
+  } finally {
+    await t.cleanup()
+  }
+})
