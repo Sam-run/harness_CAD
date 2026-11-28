@@ -121,6 +121,8 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
 
 - 模型做完之后又改了模型（追加修改），旧的校验和导出标记为 `STALE`，任务回到 `VALIDATING`，不会误报完成。
 - 模型把校验期望改松再提交，入参不覆盖计划，不算完成计划里的校验步骤。
+- Kimi 请求（分析、规划、修复、预览自评）遇到连接失败、429、502、503、504 时自动重试一次，等 `Retry-After`，没有就等 2 秒，最长 15 秒，等待中用户取消会立即结束。超时、500 和其他 4xx 不重试：超时已经等满了时限，4xx 多半是密钥或参数有误。
+- 分析或规划阶段失败时任务是 `FAILED` 且还没有计划，`cad_job_status` 的提示按失败位置指向该重做的一步（重新分析、先确认尺寸、或直接重新规划），不会让模型去调只能修建模步骤的 `cad_propose_repair`。
 - 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。Kimi 判断没有可行的自动修复时，任务保持 `FAILED`，不消耗修复次数，也不进入 `REPAIRING`（那个状态是在等一个要执行的方案），工具返回的文字要求停止并向用户报告。
 - `cad_create_plan` 在 `MODELING`、`VALIDATING`、`REVIEWING`、`EXPORTING`、`COMPLETED` 下沿用已有计划，不请求 Kimi；`FAILED`、`REPAIRING` 下会重新规划并清空进度，失败要走 `cad_propose_repair`。
 - 会话中断后 `cad_list_jobs` 找回任务，`cad_job_status` 给出真实进度和下一步。

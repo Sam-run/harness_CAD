@@ -698,6 +698,69 @@ test('任务已经停在 REPAIRING 而修复方案是“没有可行的方案”
   }
 })
 
+// 分析或规划阶段失败（Kimi 超时、网关错误）：任务还没有计划，没有 FreeCAD 步骤可修，cad_propose_repair 只会报“还没有计划”
+const failedBeforePlan = async (scene) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'aicad-data-'))
+  const job = await createJob(dataDir, { request: FAN_REQUEST })
+  await updateJob(dataDir, job.job_id, {}, { state: 'ANALYZING' })
+  if (scene) await updateJob(dataDir, job.job_id, { scene }, { state: 'PLANNING' })
+  await updateJob(dataDir, job.job_id, { error: 'Kimi 响应超时（300 秒）' }, { state: 'FAILED' })
+  return { dataDir, jobId: job.job_id, cleanup: () => rm(dataDir, { recursive: true, force: true }) }
+}
+const hintOf = (t) => makeJobStatus({ dataDir: t.dataDir, fcDir: '/nonexistent' }).execute({ job_id: t.jobId }).then((r) => r.hint)
+
+test('没有计划的 FAILED：分析阶段失败，提示重新分析，不指向 cad_propose_repair', async () => {
+  const t = await failedBeforePlan(null)
+  try {
+    const hint = await hintOf(t)
+    assert.match(hint, /分析阶段失败/)
+    assert.match(hint, /cad_analyze_image/)
+    assert.match(hint, /不要调用 cad_propose_repair/)
+    assert.match(hint, /Kimi 响应超时/, '带上失败原因')
+    assert.doesNotMatch(hint, /剩余 \d 次/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('没有计划的 FAILED：规划阶段失败（尺寸都已确认），提示直接重新规划，不必重新分析', async () => {
+  const confirmed = structuredClone(GOOD_SCENE)
+  confirmed.dimensions.find((d) => d.component_id === 'Shaft').source = 'user_input'
+  const t = await failedBeforePlan(confirmed)
+  try {
+    const hint = await hintOf(t)
+    assert.match(hint, /规划阶段失败/)
+    assert.match(hint, /cad_create_plan/)
+    assert.match(hint, /不必重新分析/)
+    assert.match(hint, /不要调用 cad_propose_repair/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('没有计划的 FAILED：还有待确认的尺寸时，先确认再规划', async () => {
+  const t = await failedBeforePlan(structuredClone(GOOD_SCENE)) // Shaft.diameter 还是 estimated
+  try {
+    const hint = await hintOf(t)
+    assert.match(hint, /待确认/)
+    assert.match(hint, /cad_confirm_dimensions/)
+    assert.match(hint, /不要调用 cad_propose_repair/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('有计划的 FAILED 提示不受影响：仍然指向 cad_propose_repair', async () => {
+  const t = await failedJob()
+  try {
+    const hint = (await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })).hint
+    assert.match(hint, /cad_propose_repair/)
+    assert.match(hint, /剩余 3 次/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
 test('cad_propose_repair：任务没有失败、读不到存储时拒绝，不调用 Kimi、不消耗次数', async () => {
   const t = await setup()
   try {

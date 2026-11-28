@@ -7,6 +7,8 @@ import { apply, inject, name, parseSkill, resolveDataDir } from '../../index.js'
 import { PROVIDER_NAME } from '../../lib/skill-provider.js'
 
 const root = new URL('../../', import.meta.url)
+// skills/ 下的子目录名。只取目录：macOS 会在里面放 .DS_Store 这类文件，它们不是 skill
+const skillDirs = () => readdirSync(new URL('skills/', root), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort()
 const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
 const body = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
 const pluginNames = [...body.matchAll(/^\s*name:\s*'?([^'\s]+)'?\s*$/gm)].map((m) => m[1])
@@ -51,7 +53,7 @@ test('persona 要求：不写脚本、尺寸必须确认、已提交不等于成
 })
 
 test('五个 Skill 都存在，frontmatter 合法，目录名与 name 一致，并在 preset 里启用 skill 工具', () => {
-  const dirs = readdirSync(new URL('skills/', root)).sort()
+  const dirs = skillDirs()
   assert.deepEqual(dirs, ['cad-planning', 'cad-validation', 'mechanical-analysis', 'mechanical-vision', 'parametric-modeling'])
   for (const dir of dirs) {
     const skill = parseSkill(readFileSync(new URL(`skills/${dir}/SKILL.md`, root), 'utf8'))
@@ -73,7 +75,7 @@ test('Kimi 的提示词放在 prompts/，不在 skills/ 下，主模型加载不
 
 test('Skill 里引用的 FreeCAD 工具名带 mcp__freecad__ 前缀，且都是已定义的工具', () => {
   const tools = Object.keys(JSON.parse(readFileSync(new URL('contracts/cad-tools.json', root), 'utf8')).tools)
-  const text = readdirSync(new URL('skills/', root)).map((d) => readFileSync(new URL(`skills/${d}/SKILL.md`, root), 'utf8')).join('\n')
+  const text = skillDirs().map((d) => readFileSync(new URL(`skills/${d}/SKILL.md`, root), 'utf8')).join('\n')
   const used = new Set([...text.matchAll(/mcp__freecad__(\w+)/g)].map((m) => m[1]))
   assert.ok(used.size > 0)
   for (const t of used) assert.ok(tools.includes(t), `${t} 不在 contracts/cad-tools.json`)

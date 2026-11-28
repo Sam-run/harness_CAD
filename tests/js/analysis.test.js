@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { analyzeScene, createPlan, extractJson, ModelOutputError } from '../../lib/analysis.js'
 import { loadImages, sniffMediaType, ImageError } from '../../lib/images.js'
-import { kimiConfig, KimiConfigError, chat } from '../../lib/kimi.js'
+import { kimiConfig, KimiConfigError, chat, retryDelayMs } from '../../lib/kimi.js'
 import { FAKE_ENV, PNG_BYTES, sha256Id, makeFetch, completion, GOOD_SCENE, GOOD_PLAN, FAN_REQUEST } from './helpers/fake-kimi.js'
 
 // 假附件服务：把对象写到临时目录，imageHostPath 只依赖 attachmentId，和真实后端一致
@@ -42,6 +42,82 @@ test('密钥只出现在 Authorization 头，不进请求体和错误信息', as
   })
   assert.equal(calls[0].headers.authorization, `Bearer ${FAKE_ENV.llm_key}`)
   assert.ok(!JSON.stringify(calls[0].body).includes(FAKE_ENV.llm_key))
+})
+
+// ---------------------------------------------------------------- 网络层重试
+
+const OPTS = { env: FAKE_ENV, retryBaseMs: 5 } // 退避基数设小，测试不用真等
+const ask = [{ role: 'user', content: 'x' }]
+const status = (code, headers) => new Response('upstream', { status: code, headers })
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+
+test('重试：502、503、504、429 和连接失败重试一次，成功就返回，请求体与第一次相同', async () => {
+  for (const first of [status(502), status(503), status(504), status(429), refused()]) {
+    const { fetchImpl, calls } = makeFetch([first instanceof Response ? first : () => { throw first }, '{"a":1}'])
+    const r = await chat(ask, { ...OPTS, fetchImpl })
+    assert.equal(r.text, '{"a":1}')
+    assert.equal(calls.length, 2, first instanceof Response ? String(first.status) : '连接失败')
+    assert.deepEqual(calls[1].body, calls[0].body, '重试发的是同一个请求')
+  }
+})
+
+test('重试：只重试一次，用尽后报最后一次的错误；错误信息里没有地址和密钥', async () => {
+  const { fetchImpl, calls } = makeFetch([status(502), status(502)])
+  await assert.rejects(chat(ask, { ...OPTS, fetchImpl }), (e) => /HTTP 502/.test(e.message) && !e.message.includes(FAKE_ENV.llm_key) && !e.message.includes('kimi.test'))
+  assert.equal(calls.length, 2)
+  const down = makeFetch([() => { throw refused() }, () => { throw refused() }])
+  await assert.rejects(chat(ask, { ...OPTS, fetchImpl: down.fetchImpl }), /连接失败/)
+  assert.equal(down.calls.length, 2)
+})
+
+test('重试：不该重试的失败只请求一次（500、401、400、超时），retries 为 0 时全部不重试', async () => {
+  for (const code of [500, 401, 400, 404]) {
+    const { fetchImpl, calls } = makeFetch([status(code), '{}'])
+    await assert.rejects(chat(ask, { ...OPTS, fetchImpl }), new RegExp(`HTTP ${code}`))
+    assert.equal(calls.length, 1, String(code))
+  }
+  const timeout = makeFetch([() => { throw Object.assign(new Error('t'), { name: 'TimeoutError' }) }, '{}'])
+  await assert.rejects(chat(ask, { ...OPTS, fetchImpl: timeout.fetchImpl }), /响应超时/)
+  assert.equal(timeout.calls.length, 1, '超时已经等满了时限，再来一次只会更久')
+  const off = makeFetch([status(503), '{}'])
+  await assert.rejects(chat(ask, { ...OPTS, retries: 0, fetchImpl: off.fetchImpl }), /HTTP 503/)
+  assert.equal(off.calls.length, 1)
+})
+
+test('重试：退避时间。有 Retry-After 就用它（封顶），没有就指数退避；缺这个头不能被当成“等 0 秒”', () => {
+  assert.equal(retryDelayMs(status(503), 0, { baseMs: 2000 }), 2000, '没有 Retry-After：Number(null) 是 0，必须当作没有')
+  assert.equal(retryDelayMs(status(503), 1, { baseMs: 2000 }), 4000)
+  assert.equal(retryDelayMs(status(429, { 'retry-after': '3' }), 0), 3000)
+  assert.equal(retryDelayMs(status(429, { 'retry-after': '0' }), 0), 0)
+  assert.equal(retryDelayMs(status(429, { 'retry-after': '999' }), 0), 15_000, '封顶，避免一次等太久')
+  assert.equal(retryDelayMs(status(429, { 'retry-after': '' }), 0, { baseMs: 2000 }), 2000)
+  assert.equal(retryDelayMs(status(429, { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' }), 0, { baseMs: 2000 }), 2000, 'HTTP 日期格式不解析，退回退避')
+  assert.equal(retryDelayMs(undefined, 0, { baseMs: 2000 }), 2000, '连接失败没有响应')
+})
+
+test('重试：退避期间用户取消，立即结束且不再发请求；取消后返回“请求已取消”，不是上一次的 5xx', async () => {
+  for (const first of [status(503), () => { throw refused() }]) {
+    const { fetchImpl, calls } = makeFetch([first, '{}'])
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 30)
+    const started = Date.now()
+    await assert.rejects(chat(ask, { env: FAKE_ENV, retryBaseMs: 10_000, fetchImpl, signal: controller.signal }), /请求已取消/)
+    assert.ok(Date.now() - started < 2000, '取消要立即生效，不能等完整的退避')
+    assert.equal(calls.length, 1)
+  }
+  const gone = new AbortController()
+  gone.abort()
+  const { fetchImpl, calls } = makeFetch([status(502), '{}'])
+  await assert.rejects(chat(ask, { ...OPTS, fetchImpl, signal: gone.signal }), /请求已取消/)
+  assert.equal(calls.length, 1, '开始前已经取消，不重试')
+})
+
+test('重试：网关抖动一次不会废掉整个规划，规划照常成功', async () => {
+  const { fetchImpl, calls } = makeFetch([status(502), JSON.stringify(GOOD_PLAN)])
+  const { plan, attempts } = await createPlan({ scene: GOOD_SCENE, request: FAN_REQUEST, fetchImpl, env: FAKE_ENV, chatOptions: { retryBaseMs: 5 } })
+  assert.equal(plan.plan_id, 'fan-1')
+  assert.equal(attempts, 1, '网络重试不占用“输出没过校验”的重试次数')
+  assert.equal(calls.length, 2)
 })
 
 test('图片内容（data URI）真的进入 Kimi 请求，而不是路径字符串', async () => {
