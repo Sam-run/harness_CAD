@@ -660,20 +660,6 @@ def _preview_mesh(shape):
     return np.array([(p.x, p.y, p.z) for p in points], dtype=float), np.array(facets, dtype=int)
 
 
-def _shade(triangles):
-    """按法向给每个三角形一个灰蓝色明暗。用 |n·L| 让背面也不会变成纯黑。"""
-    import numpy as np
-
-    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-    length = np.linalg.norm(normals, axis=1)
-    length[length == 0] = 1.0
-    normals = normals / length[:, None]
-    light = np.array([0.4, -0.5, 0.77])
-    light = light / np.linalg.norm(light)
-    intensity = 0.35 + 0.65 * np.abs(normals @ light)
-    return np.clip(np.array([0.45, 0.58, 0.78]) * intensity[:, None], 0, 1)
-
-
 def _camera(view: str):
     """正交相机：返回 (右向量, 上向量, 指向相机的单位向量)。Z 轴向上；俯视时 X 向右、Y 向上。"""
     import numpy as np
@@ -683,6 +669,30 @@ def _camera(view: str):
     right = np.array([-math.sin(azim), math.cos(azim), 0.0])
     up = np.cross(right, -toward)
     return right, up, toward
+
+
+# 基础色取偏亮的浅蓝，配合环境光下限，让最暗的面也不至于发黑
+PREVIEW_BASE_COLOR = (0.66, 0.78, 0.93)
+PREVIEW_AMBIENT = 0.5  # 亮度系数下限，范围 0.5~1.0
+
+
+def _shade(triangles, view: str):
+    """按法向给每个三角形一个浅蓝色明暗。
+
+    光源是跟随相机的头灯（朝向相机，再略偏向左上），所以每个视角的整体亮度一致，
+    不会因为模型的轴恰好和固定光源垂直而变暗。用 |n·L| 让背面也不会变成纯黑。
+    """
+    import numpy as np
+
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    length = np.linalg.norm(normals, axis=1)
+    length[length == 0] = 1.0
+    normals = normals / length[:, None]
+    right, up, toward = _camera(view)
+    light = toward + 0.35 * up - 0.25 * right
+    light = light / np.linalg.norm(light)
+    intensity = PREVIEW_AMBIENT + (1 - PREVIEW_AMBIENT) * np.abs(normals @ light)
+    return np.clip(np.array(PREVIEW_BASE_COLOR) * intensity[:, None], 0, 1)
 
 
 def _render_view(triangles, colors, view: str, target: Path) -> dict:
@@ -753,11 +763,11 @@ def render_preview(workdir: Path, a: dict) -> dict:
     FreeCAD.closeDocument(doc.Name)
 
     triangles = vertices[facets]
-    colors = _shade(triangles)
     out_dir = workdir / "previews"
     out_dir.mkdir(parents=True, exist_ok=True)
     views = list(dict.fromkeys(a.get("views") or PREVIEW_VIEWS))
-    files = [_render_view(triangles, colors, v, out_dir / f"{a['document']}_{v}.png") for v in views]
+    # 头灯跟随相机，每个视角的明暗要单独算
+    files = [_render_view(triangles, _shade(triangles, v), v, out_dir / f"{a['document']}_{v}.png") for v in views]
     return {"component": component_name, "facets": int(len(facets)), "files": files, **summary}
 
 
