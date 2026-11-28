@@ -495,11 +495,55 @@ MESH_ANGULAR_DEFLECTION = 0.3
 GLB_VOLUME_RATIO = (0.5, 1.5)
 
 
-def _export_one(obj, fmt: str, target: Path) -> dict:
+def step_parts(obj) -> list:
+    """STEP 里要拆成独立产品的部件。只有 compound 装配（至少两个子组件）才拆，其余返回空列表。
+
+    fuse 装配的目的就是一个融合后的实体，拆开会让别的 CAD 软件里得到未融合的零件，所以仍导出融合结果。
+    """
+    if obj.TypeId == "Part::Compound" and len(obj.Links) >= 2:
+        return list(obj.Links)
+    return []
+
+
+def _write_step(obj, target: Path, parts: list) -> None:
+    """导出 STEP。有部件时每个部件是一个以标签命名的产品，根产品是文档名，部件之间有装配关系。
+
+    Part.export 和把装配体对象本身传给 Import.export 都会把整个装配体压成一个产品：
+    产品名是 "Open CASCADE STEP translator"（或装配体名），别的 CAD 软件里分不出机匣、风扇、涡轮。
+    传部件列表才会生成装配树。几何不变：同一模型的实体数、体积、包围盒和 Part.export 的结果相同。
+    """
+    import Import
+
+    Import.export(parts or [obj], str(target))
+
+
+STEP_PRODUCT = re.compile(r"=\s*PRODUCT\(\s*'([^']*)'")
+
+
+def _verify_step_structure(path: Path, parts: list[str]) -> int:
+    """读 STEP 文本核对装配结构，返回部件数。
+
+    不用重新导入后的对象标签核对：FreeCAD 导入时会给多实体的产品标签追加实体数（CasingSegments 变成 CasingSegments003），
+    和文件里的名字对不上。别的 CAD 软件读的是文件里的产品名，所以直接核对文件。
+    """
+    text = path.read_text(errors="ignore")
+    names = STEP_PRODUCT.findall(text)
+    usages = text.count("NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+    if not parts:
+        if len(names) != 1 or usages != 0:
+            raise CadError(f"STEP 应是单个产品，读回 {len(names)} 个产品、{usages} 条装配关系")
+        return 1
+    # 第一个是根产品（文档名），其余是部件；顺序不作要求
+    if sorted(names[1:]) != sorted(parts) or usages != len(parts):
+        raise CadError(f"STEP 装配结构与导出的部件不一致：读回产品 {names[1:]}、{usages} 条装配关系，期望部件 {parts}")
+    return len(parts)
+
+
+def _export_one(obj, fmt: str, target: Path, step_split: list | None = None) -> dict:
     import MeshPart
 
     if fmt == "STEP":
-        Part.export([obj], str(target))
+        _write_step(obj, target, step_split or [])
     elif fmt == "STL":
         mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
         mesh.write(str(target))
@@ -569,8 +613,8 @@ def _verify_glb(path: Path, expected: list[dict]) -> dict:
     }
 
 
-def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
-    """导出后检查：文件存在、非空、可读、可重新导入。"""
+def _verify_export(fmt: str, path: Path, expected_solids: int | None, step_labels: list[str] | None = None) -> dict:
+    """导出后检查：文件存在、非空、可读、可重新导入。step_labels 是 STEP 里应有的部件名，空列表表示单个产品。"""
     if not path.exists() or path.stat().st_size == 0:
         raise CadError(f"{fmt} 文件没有生成或为空：{path.name}")
     info: dict[str, Any] = {"format": fmt, "path": str(path), "bytes": path.stat().st_size}
@@ -581,6 +625,7 @@ def _verify_export(fmt: str, path: Path, expected_solids: int | None) -> dict:
             raise CadError("STEP 重新导入后几何无效")
         if expected_solids is not None and len(shape.Solids) != expected_solids:
             raise CadError(f"STEP 重新导入实体数 {len(shape.Solids)}，期望 {expected_solids}")
+        info["reimport_parts"] = _verify_step_structure(path, step_labels or [])
     elif fmt == "STL":
         import Mesh
 
@@ -617,6 +662,8 @@ def export(workdir: Path, a: dict) -> dict:
     obj = final_component(doc, a.get("component_name"))
     expected_solids = len(obj.Shape.Solids)
     expected_parts: list[dict] = []
+    split = step_parts(obj)
+    step_labels = [p.Label for p in split]  # 关闭文档后对象会被销毁，先取出名字
     results = []
     for fmt in a["formats"]:
         if fmt == "FCStd":
@@ -624,14 +671,14 @@ def export(workdir: Path, a: dict) -> dict:
         elif fmt == "GLB":
             expected_parts = _write_parts_glb(part_objects(obj), targets["GLB"], obj.Label)
         else:
-            _export_one(obj, fmt, targets[fmt])
+            _export_one(obj, fmt, targets[fmt], split)
     component_name = obj.Label
     FreeCAD.closeDocument(doc.Name)
     for fmt in a["formats"]:
         if fmt == "GLB":
             results.append(_verify_glb(targets["GLB"], expected_parts))
         else:
-            results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None))
+            results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None, step_labels if fmt == "STEP" else None))
     return {"files": results, "component": component_name}
 
 

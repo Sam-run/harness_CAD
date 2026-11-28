@@ -90,3 +90,41 @@ def test_三种旧格式的导出不受影响_不带GLB时不生成glb文件(fc)
     out = fc.ok("cad_export", document="Asm", formats=["FCStd", "STEP", "STL"])
     assert {f["format"] for f in out["files"]} == {"FCStd", "STEP", "STL"}
     assert not (Path(out["files"][0]["path"]).parent / "Asm.glb").exists()
+
+
+def _step_products(path):
+    """读 STEP 文本里的产品名和装配关系条数：别的 CAD 软件打开后装配树就是由它们构成的。"""
+    import re
+
+    text = Path(path).read_text(errors="ignore")
+    return re.findall(r"= PRODUCT\('([^']*)'", text), text.count("NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+
+
+def test_STEP带装配结构_每个部件一个产品_名字和GLB部件一致(fc):
+    build(fc)
+    out = fc.ok("cad_export", document="Asm", formats=["STEP", "GLB"])
+    files = {f["format"]: f for f in out["files"]}
+    step = files["STEP"]
+    names, usages = _step_products(step["path"])
+    # 根产品是文档名，其后是每个直接子组件，名字与 GLB 的部件一致
+    assert names[0] == "Asm"
+    assert sorted(names[1:]) == sorted(p["name"] for p in files["GLB"]["parts"])
+    assert usages == 3
+    assert step["reimport_parts"] == 3 and step["reimport_solids"] == 8 and step["reimport_valid"]
+
+
+def test_STEP_融合装配仍导出融合后的单个产品_不拆开(fc):
+    # fuse 的目的是得到融合后的实体，拆成零件会让别的 CAD 软件里得到未融合的结果
+    build(fc, name="Fused", mode="fuse")
+    step = fc.ok("cad_export", document="Fused", formats=["STEP"])["files"][0]
+    names, usages = _step_products(step["path"])
+    assert len(names) == 1 and usages == 0 and step["reimport_parts"] == 1
+
+
+def test_STEP_单个组件_只有一个产品_不带装配关系(fc):
+    fc.ok("cad_create_document", document="One")
+    fc.ok("cad_create_primitive", document="One", component_name="Box", primitive_type="box", parameters={"length": 10, "width": 20, "height": 30})
+    step = fc.ok("cad_export", document="One", formats=["STEP"])["files"][0]
+    names, usages = _step_products(step["path"])
+    assert names == ["Box"] and usages == 0
+    assert step["reimport_parts"] == 1 and step["reimport_solids"] == 1 and step["reimport_valid"]
