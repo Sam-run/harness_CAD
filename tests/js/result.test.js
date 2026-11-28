@@ -103,6 +103,32 @@ test('全部完成：带上校验数字、导出文件（含重新导入结果�
   }
 })
 
+test('STL 不闭合：清单带上异常边数、被去掉的内部面片数和部件名；闭合的 STL 不带这些字段', async () => {
+  const t = await setup()
+  try {
+    for (const step of PLAN.steps.slice(0, 2)) await t.fc.doneStep(step)
+    await t.fc.done('cad_validate', PLAN.steps[2].arguments, validateResult)
+    const stl = (extra) => ({ format: 'STL', path: join(t.models, 'exports', `${DOC}.stl`), bytes: 5000, reimport_facets: 100, ...extra })
+    await t.fc.done('cad_export', { ...PLAN.steps[3].arguments }, {
+      files: [stl({ reimport_closed: false, reimport_nonmanifold_edges: 450, reimport_open_edges: 0, reimport_bad_parts: ['CasingSegments', 7, ''], internal_facets_removed: 0 })],
+    })
+    await t.sync()
+    const bad = (await t.manifest()).exports.files[0]
+    assert.equal(bad.reimport_closed, false)
+    assert.equal(bad.reimport_nonmanifold_edges, 450)
+    assert.equal(bad.reimport_open_edges, 0)
+    assert.deepEqual(bad.reimport_bad_parts, ['CasingSegments'])  // 不是字符串或为空的名字丢掉
+
+    await t.fc.done('cad_export', { ...PLAN.steps[3].arguments, overwrite: true }, { files: [stl({ reimport_closed: true, internal_facets_removed: 448 })] })
+    await t.sync()
+    const ok = (await t.manifest()).exports.files[0]
+    assert.equal(ok.internal_facets_removed, 448)
+    for (const key of ['reimport_bad_parts', 'reimport_nonmanifold_edges', 'reimport_open_edges']) assert.ok(!(key in ok), key)
+  } finally {
+    await t.cleanup()
+  }
+})
+
 test('GLB 导出：带上部件清单（名字、实体数、面片数）和读回的部件数；不是 GLB 的记录不带 parts', async () => {
   const t = await setup()
   try {

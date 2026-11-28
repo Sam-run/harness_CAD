@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import {
   badgeOf, documentNameOf, exportOf, formatBbox, formatBytes, formatInt, formatMm, formatVolume, isResultFile, manifestText,
   parseManifest, parseSessionFileAddress, parseStatusText, phaseOf, pollInterval, sessionFileAddress, sortViews, stepTone, stlFacets,
-  colorsByIndex, groupColor, groupParts, parseGlb, partTitle, selectionTitle, PALETTE,
+  colorsByIndex, groupColor, groupParts, parseGlb, partTitle, selectionTitle, PALETTE, meshIssue,
 } from '../../client-src/model.js'
 import { makeT, DICTS } from '../../client-src/locale.js'
 import { spawnSync } from 'node:child_process'
@@ -284,6 +284,19 @@ test('文案：中英文键一致，占位符一致；界面用到的步骤工�
   const tools = Object.keys(JSON.parse(readFileSyncText('../../contracts/cad-tools.json')).tools).filter((n) => n !== 'cad_get_job' && n !== 'cad_run_steps')
   for (const tool of tools) assert.ok(`tool_${tool}` in DICTS.zh, `缺少 ${tool} 的译文`)
   for (const status of ['PENDING', 'QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'STALE']) assert.ok(`step_${status}` in DICTS.zh)
+})
+
+test('meshIssue：STL 不闭合才有提示，带异常边数和部件名；闭合、没有 STL、旧清单没有计数时的表现', () => {
+  const manifest = (files) => parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED', exports: { files } })).data
+  const stl = (extra) => ({ format: 'STL', path: '/x/models/exports/A.stl', reimport_facets: 10, ...extra })
+  assert.equal(meshIssue(manifest([])), null)
+  assert.equal(meshIssue(manifest([stl({ reimport_closed: true })])), null)
+  assert.equal(meshIssue(manifest([stl({})])), null)  // 没有读回结果：不下结论
+  assert.deepEqual(
+    meshIssue(manifest([stl({ reimport_closed: false, reimport_nonmanifold_edges: 450, reimport_open_edges: 2, reimport_bad_parts: ['CasingSegments'] })])),
+    { shared: 450, open: 2, parts: ['CasingSegments'] })
+  // 旧版本写的清单只有 reimport_closed:false，没有计数
+  assert.deepEqual(meshIssue(manifest([stl({ reimport_closed: false })])), { shared: 0, open: 0, parts: [] })
 })
 
 test('makeT：缺的键回退为键名，占位符缺值时留空，zh 开头走中文，其余走英文', () => {

@@ -6,7 +6,7 @@
 //   3. 自动展示：任务第一次出现可看的结果、或状态刚刚完成时，把清单在右侧栏打开（只对刚产生的结果，重新加载页面不会重放）。
 import { createViewer } from './viewer.js'
 import {
-  badgeOf, colorsByIndex, componentName, documentNameOf, exportOf, formatBbox, formatBytes, formatInt, formatVolume, groupColor, groupParts,
+  badgeOf, colorsByIndex, componentName, documentNameOf, exportOf, formatBbox, meshIssue, formatBytes, formatInt, formatVolume, groupColor, groupParts,
   isResultFile, manifestText, parseManifest, parseSessionFileAddress, parseStatusText, phaseOf, pollInterval, partTitle, selectionTitle, sessionFileAddress, sortViews, stepKind, stepTone,
   adoptCandidates, confirmationText, dimensionRows, dimensionSummary, earlyPhaseOf, formatElapsed, graphLayout, groupDimensions, planningElapsed,
 } from './model.js'
@@ -398,6 +398,21 @@ window.__ModuleLoader__.load({
     // 规划之前的阶段徽标；有计划之后走 badgeOf
     const EARLY_BADGE = { analyzing: ['analyzing', 'active'], planning: ['planning', 'active'], confirming: ['confirming', 'warn'], ready_to_plan: ['readyToPlan', 'ok'], failed: ['failed', 'bad'] }
 
+    /** 网格异常的一句话说明：异常边的数量，能确定部件时带上部件名 */
+    function meshDetail(issue, t) {
+      const bits = []
+      if (issue.shared) bits.push(t('edgesShared', { n: formatInt(issue.shared) }))
+      if (issue.open) bits.push(t('edgesOpen', { n: formatInt(issue.open) }))
+      if (issue.parts.length) bits.push(t('edgesInParts', { parts: issue.parts.join(t('listSep')) }))
+      return bits.join(t('listSep'))
+    }
+
+    /** 旧清单没有异常边计数，detail 为空时不带括号 */
+    function meshBanner(issue, t) {
+      const detail = meshDetail(issue, t)
+      return detail ? t('meshIssue', { detail }) : t('meshIssueBare')
+    }
+
     function Header({ data, t }) {
       const early = earlyPhaseOf(data)
       const badge = early !== 'modeling' ? { key: EARLY_BADGE[early]?.[0] ?? 'running', tone: EARLY_BADGE[early]?.[1] ?? 'active' } : badgeOf(data)
@@ -407,6 +422,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'acad-badge', 'data-tone': badge.tone }, t(`badge${badge.key[0].toUpperCase()}${badge.key.slice(1)}`))),
         (data.summary || data.request) && h('div', { className: 'acad-sub', title: data.summary || data.request }, data.summary || data.request),
         (data.validation?.stale || data.exports.stale) && h('div', { className: 'acad-banner', 'data-tone': 'warn' }, t('staleNote')),
+        !data.exports.stale && meshIssue(data) && h('div', { className: 'acad-banner', 'data-tone': 'warn' }, meshBanner(meshIssue(data), t)),
         data.state === 'REVIEWING' && h(GateBanner, { data, t }),
         data.gate.status === 'accepted' || data.gate.status === 'skipped' ? h(GateBanner, { data, t }) : null,
         (data.state === 'FAILED' || data.stage === 'failed') && data.error && h('div', { className: 'acad-banner', 'data-tone': 'bad' }, t('failedNote', { error: data.error })))
@@ -503,6 +519,8 @@ window.__ModuleLoader__.load({
       if (file.facets !== undefined) facts.push(h('span', { key: 'f' }, t('facetsOf', { n: formatInt(file.facets) })))
       if (file.valid !== undefined) facts.push(h('span', { key: 'v', className: file.valid ? 'ok' : 'bad' }, file.valid ? t('reimportOk') : t('reimportBad')))
       if (file.closed !== undefined) facts.push(h('span', { key: 'c', className: file.closed ? 'ok' : 'bad' }, file.closed ? t('closedMesh') : t('openMesh')))
+      const detail = file.closed === false ? meshDetail({ shared: file.nonManifoldEdges, open: file.openEdges, parts: file.badParts }, t) : ''
+      if (detail) facts.push(h('span', { key: 'e', className: 'bad' }, detail))
       return h('div', { className: 'acad-file' },
         h('span', { className: 'acad-ext', 'data-format': file.format }, file.format === 'FCStd' ? 'FCStd' : file.format),
         h('div', { className: 'acad-file-main' },

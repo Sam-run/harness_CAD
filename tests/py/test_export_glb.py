@@ -33,8 +33,8 @@ def test_装配体按部件导出_每个直接子组件一个节点_阵列算一
     assert Path(g["path"]).name == "Asm.glb" and g["bytes"] > 0
     assert g["reimport_parts"] == 3
     assert [(p["name"], p["solids"]) for p in g["parts"]] == [("Hub", 1), ("Shaft", 1), ("BladeArray", 6)]
-    # GLB 和 STL 用同一组网格参数：面片总数一致
-    assert g["reimport_facets"] == files["STL"]["reimport_facets"]
+    # GLB 和 STL 用同一组网格参数：STL 的面片数等于 GLB 之和减去接合面上成对去掉的内部面片
+    assert g["reimport_facets"] == files["STL"]["reimport_facets"] + files["STL"]["internal_facets_removed"]
     assert sum(p["facets"] for p in g["parts"]) == g["reimport_facets"]
 
 

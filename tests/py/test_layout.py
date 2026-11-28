@@ -1,4 +1,6 @@
 """布局类操作：线性阵列、移动组件、管体开窗、轴向总长与包含关系校验。都用真实 FreeCAD。"""
+from pathlib import Path
+
 import pytest
 
 from conftest import needs_freecad
@@ -198,3 +200,80 @@ def test_校验_包含关系引用不存在的组件有明确错误(fc):
     d = _doc(fc)
     _tube(fc, d, "Box")
     assert "不存在" in fc.run("cad_validate", document=d, expect_within={"container": ["Box"], "components": ["Ghost"]})["error"]
+
+
+# ---------------------------------------------------------------- STL 接缝
+
+def _stl(fc, name):
+    out = fc.ok("cad_export", document=name, formats=["STL"])
+    return next(f for f in out["files"] if f["format"] == "STL")
+
+
+def _stl_edge_counts(path):
+    """按二进制 STL 里的精确坐标统计每条边的邻面数，不依赖合并顶点的容差。"""
+    from collections import Counter
+    from struct import iter_unpack
+
+    counts = Counter()
+    for tri in iter_unpack("<12fH", Path(path).read_bytes()[84:]):
+        v = [tri[3:6], tri[6:9], tri[9:12]]
+        for a, b in ((v[0], v[1]), (v[1], v[2]), (v[2], v[0])):
+            counts[tuple(sorted((a, b)))] += 1
+    return Counter(counts.values())
+
+
+def test_STL_单段开窗机匣闭合_没有内部接触面(fc):
+    d = _doc(fc)
+    _tube(fc, d, "Seg", height=420, open_angle_deg=120)
+    stl = _stl(fc, d)
+    assert stl["reimport_closed"] is True and stl["internal_facets_removed"] == 0
+    assert set(_stl_edge_counts(stl["path"])) == {2}
+
+
+def test_STL_首尾相接的机匣段闭合_接合面的重合面片被去掉(fc):
+    # 回归：三段相接的机匣在每个接合面处各剖分出一组重合、方向相反的三角形，边被 4 个面共用，Mesh.isSolid() 为 False
+    d = _doc(fc)
+    _tube(fc, d, "Seg", height=420, open_angle_deg=120)
+    fc.ok("cad_create_linear_pattern", document=d, source_component="Seg", count=3, spacing_mm=420, component_name="Casing")
+    stl = _stl(fc, d)
+    assert stl["reimport_closed"] is True
+    assert stl["internal_facets_removed"] > 0 and stl["internal_facets_removed"] % 2 == 0
+    assert set(_stl_edge_counts(stl["path"])) == {2}  # 每条边恰有两个相邻三角形
+    assert "reimport_bad_parts" not in stl and "reimport_nonmanifold_edges" not in stl
+
+
+def test_STL_留空隙的机匣段本来就闭合_不删任何面片(fc):
+    # 和上一个用例的唯一区别是留了 1 mm 空隙：区分"接合面重合"和"普通多实体"两种输入
+    d = _doc(fc)
+    _tube(fc, d, "Seg", height=420, open_angle_deg=120)
+    fc.ok("cad_create_linear_pattern", document=d, source_component="Seg", count=3, spacing_mm=421, component_name="Casing")
+    stl = _stl(fc, d)
+    assert stl["reimport_closed"] is True and stl["internal_facets_removed"] == 0
+
+
+def test_STL_去掉接触面不改变外形_体积和包围盒与实体一致(fc):
+    from struct import iter_unpack
+
+    d = _doc(fc)
+    _tube(fc, d, "Seg", height=420, open_angle_deg=120)
+    fc.ok("cad_create_linear_pattern", document=d, source_component="Seg", count=3, spacing_mm=420, component_name="Casing")
+    stl = _stl(fc, d)
+    tris = [(t[3:6], t[6:9], t[9:12]) for t in iter_unpack("<12fH", Path(stl["path"]).read_bytes()[84:])]
+    volume = sum(a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) for a, b, c in tris) / 6.0
+    solid = fc.ok("cad_validate", document=d)
+    assert volume == pytest.approx(solid["volume_mm3"], rel=0.01)  # 粗网格略小，面片朝外所以为正
+    for axis, key in enumerate("xyz"):
+        coords = [p[axis] for tri in tris for p in tri]
+        assert max(coords) - min(coords) == pytest.approx(solid["bbox_mm"][key], abs=0.5)
+
+
+def test_STL_壁厚不同的相邻机匣段无法抵消_报出异常边数和部件名(fc):
+    # 内壁错开时接触面不是重合的三角形，不能当内部面删掉：STL 仍不闭合，要在结果里说明
+    d = _doc(fc)
+    _tube(fc, d, "SegA", height=420, open_angle_deg=120)
+    _tube(fc, d, "SegB", z=420, inner=340, height=420, open_angle_deg=120)
+    fc.ok("cad_assemble", document=d, assembly_name="Casing", components=["SegA", "SegB"], mode="compound")
+    stl = _stl(fc, d)
+    assert stl["reimport_closed"] is False and stl["internal_facets_removed"] == 0
+    assert stl["reimport_nonmanifold_edges"] > 0 and stl["reimport_open_edges"] == 0
+    assert stl["reimport_bad_parts"] == ["SegA", "SegB"]

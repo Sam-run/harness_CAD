@@ -12,8 +12,10 @@ from __future__ import annotations
 import math
 import os
 import re
+import struct
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -539,15 +541,89 @@ def _verify_step_structure(path: Path, parts: list[str]) -> int:
     return len(parts)
 
 
-def _export_one(obj, fmt: str, target: Path, step_split: list | None = None) -> dict:
+def _edge_counts(facets) -> Counter:
+    """每条无向边被几个面片共用，边用顶点序号表示。"""
+    counts: Counter = Counter()
+    for a, b, c in facets:
+        for u, v in ((a, b), (b, c), (c, a)):
+            counts[(u, v) if u < v else (v, u)] += 1
+    return counts
+
+
+def _internal_facets(facets) -> list[int]:
+    """内部接触面的面片序号：顶点完全相同、朝向相反的两个面片成对出现。
+
+    首尾相接的两个实体（三段机匣的接合面）在接触处各剖分出一组重合且方向相反的三角形，
+    接合处的每条边于是被 4 个面共用，网格不是流形。这两个面片都在实体内部，成对删掉后外表面不变。
+    顶点相同但朝向一致，或者同一组顶点出现的次数不是 2，不是接触面，不动。
+    """
+    def cyclic(f):
+        k = f.index(min(f))
+        return f[k:] + f[:k]
+
+    by_vertices: dict[tuple, list[int]] = {}
+    for i, f in enumerate(facets):
+        by_vertices.setdefault(tuple(sorted(f)), []).append(i)
+    return [i for ids in by_vertices.values() if len(ids) == 2 and cyclic(tuple(facets[ids[0]])) != cyclic(tuple(facets[ids[1]])) for i in ids]
+
+
+def _stl_mesh(shape):
+    """剖分成 STL 用的网格，去掉内部接触面。返回 (网格, 删掉的面片数)。"""
     import MeshPart
 
+    mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
+    internal = _internal_facets(mesh.Topology[1])
+    if internal:
+        mesh.removeFacets(internal)
+    return mesh, len(internal)
+
+
+def _export_one(obj, fmt: str, target: Path, step_split: list | None = None) -> dict[str, int]:
+    """写 STEP 或 STL。STL 返回 {"STL": 去掉的内部接触面片数}，其余返回空字典。"""
     if fmt == "STEP":
         _write_step(obj, target, step_split or [])
     elif fmt == "STL":
-        mesh = MeshPart.meshFromShape(Shape=obj.Shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
+        mesh, removed = _stl_mesh(obj.Shape)
         mesh.write(str(target))
-    return {"format": fmt, "path": str(target)}
+        return {"STL": removed}
+    return {}
+
+
+def _parts_with_edges(part_shapes: list, edges: set) -> list[str]:
+    """按部件单独剖分（网格参数相同，部件内的顶点和整体剖分一致），返回网格里含有这些边的部件名。
+
+    边用两端的坐标表示。STL 里的坐标是 32 位浮点数，部件网格的点要先转成同样的值才能逐点比较。
+    融合后的实体剖分出的边和部件单独剖分的不同，匹配不上，返回空列表，表示无法确定。
+    """
+    import MeshPart
+
+    def f32(p):
+        return struct.unpack("<3f", struct.pack("<3f", p.x, p.y, p.z))
+
+    names = []
+    for label, shape in part_shapes:
+        mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=MESH_LINEAR_DEFLECTION, AngularDeflection=MESH_ANGULAR_DEFLECTION)
+        points, facets = mesh.Topology
+        xyz = [f32(p) for p in points]
+        if any(tuple(sorted((xyz[u], xyz[v]))) in edges for a, b, c in facets for u, v in ((a, b), (b, c), (c, a))):
+            names.append(label)
+    return names
+
+
+def _stl_edge_report(mesh, part_shapes: list) -> dict:
+    """STL 读回后不闭合时的诊断：只有一个面片的边数、被三个以上面片共用的边数，以及这些边所在的部件。"""
+    points, facets = mesh.Topology
+    counts = _edge_counts(facets)
+    report: dict[str, Any] = {
+        "reimport_open_edges": sum(1 for n in counts.values() if n == 1),
+        "reimport_nonmanifold_edges": sum(1 for n in counts.values() if n > 2),
+    }
+    xyz = [(p.x, p.y, p.z) for p in points]
+    bad = {tuple(sorted((xyz[u], xyz[v]))) for (u, v), n in counts.items() if n != 2}
+    parts = _parts_with_edges(part_shapes, bad) if bad else []
+    if parts:
+        report["reimport_bad_parts"] = parts
+    return report
 
 
 def part_objects(final) -> list:
@@ -613,8 +689,12 @@ def _verify_glb(path: Path, expected: list[dict]) -> dict:
     }
 
 
-def _verify_export(fmt: str, path: Path, expected_solids: int | None, step_labels: list[str] | None = None) -> dict:
-    """导出后检查：文件存在、非空、可读、可重新导入。step_labels 是 STEP 里应有的部件名，空列表表示单个产品。"""
+def _verify_export(fmt: str, path: Path, expected_solids: int | None, step_labels: list[str] | None = None,
+                   part_shapes: list | None = None) -> dict:
+    """导出后检查：文件存在、非空、可读、可重新导入。step_labels 是 STEP 里应有的部件名，空列表表示单个产品。
+
+    part_shapes 是 [(部件名, 形状)]，STL 读回后网格不闭合时用它找出问题边所在的部件。
+    """
     if not path.exists() or path.stat().st_size == 0:
         raise CadError(f"{fmt} 文件没有生成或为空：{path.name}")
     info: dict[str, Any] = {"format": fmt, "path": str(path), "bytes": path.stat().st_size}
@@ -633,6 +713,8 @@ def _verify_export(fmt: str, path: Path, expected_solids: int | None, step_label
         info.update(reimport_facets=mesh.CountFacets, reimport_closed=bool(mesh.isSolid()))
         if mesh.CountFacets == 0:
             raise CadError("STL 重新导入后没有面片")
+        if not info["reimport_closed"]:
+            info.update(_stl_edge_report(mesh, part_shapes or []))
     elif fmt == "FCStd":
         reopened = FreeCAD.openDocument(str(path))
         try:
@@ -664,6 +746,8 @@ def export(workdir: Path, a: dict) -> dict:
     expected_parts: list[dict] = []
     split = step_parts(obj)
     step_labels = [p.Label for p in split]  # 关闭文档后对象会被销毁，先取出名字
+    part_shapes = [(p.Label, p.Shape.copy()) for p in part_objects(obj)] if "STL" in a["formats"] else []
+    removed_facets: dict[str, int] = {}
     results = []
     for fmt in a["formats"]:
         if fmt == "FCStd":
@@ -671,14 +755,17 @@ def export(workdir: Path, a: dict) -> dict:
         elif fmt == "GLB":
             expected_parts = _write_parts_glb(part_objects(obj), targets["GLB"], obj.Label)
         else:
-            _export_one(obj, fmt, targets[fmt], split)
+            removed_facets.update(_export_one(obj, fmt, targets[fmt], split))
     component_name = obj.Label
     FreeCAD.closeDocument(doc.Name)
     for fmt in a["formats"]:
         if fmt == "GLB":
             results.append(_verify_glb(targets["GLB"], expected_parts))
         else:
-            results.append(_verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None, step_labels if fmt == "STEP" else None))
+            info = _verify_export(fmt, targets[fmt], expected_solids if fmt == "STEP" else None, step_labels if fmt == "STEP" else None, part_shapes)
+            if fmt == "STL":
+                info["internal_facets_removed"] = removed_facets.get("STL", 0)
+            results.append(info)
     return {"files": results, "component": component_name}
 
 

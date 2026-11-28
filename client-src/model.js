@@ -89,6 +89,10 @@ export function parseManifest(text) {
           parts: arr(f.parts).filter((p) => isObject(p) && typeof p.name === 'string').map((p) => ({ name: p.name, solids: num(p.solids), facets: num(p.facets), component: str(p.component), label: str(p.label) })),
           valid: typeof f.reimport_valid === 'boolean' ? f.reimport_valid : undefined,
           closed: typeof f.reimport_closed === 'boolean' ? f.reimport_closed : undefined,
+          openEdges: num(f.reimport_open_edges),
+          nonManifoldEdges: num(f.reimport_nonmanifold_edges),
+          badParts: arr(f.reimport_bad_parts).filter((n) => typeof n === 'string' && n),
+          internalRemoved: num(f.internal_facets_removed),
         })),
       },
       previews: {
@@ -199,6 +203,16 @@ export function badgeOf(data) {
 
 /** 取某个格式的导出文件 */
 export const exportOf = (data, format) => data.exports.files.find((f) => f.format === format)
+
+/**
+ * 导出文件的质量提示：目前只有 STL 网格不闭合。返回 { shared 被 3 个以上面共用的边数, open 只有一个面的边数, parts 部件名 }，没有问题返回 null。
+ * 展示用的任务仍然可以交付；要 3D 打印的话，这一项不过就不能用。
+ */
+export function meshIssue(data) {
+  const stl = exportOf(data, 'STL')
+  if (!stl || stl.closed !== false) return null
+  return { shared: stl.nonManifoldEdges ?? 0, open: stl.openEdges ?? 0, parts: stl.badParts }
+}
 
 /** 视角在 UI 里的显示顺序 */
 const VIEW_ORDER = ['iso', 'front', 'side', 'top']
