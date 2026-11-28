@@ -109,8 +109,8 @@ npm test
 cd mcp/freecad-mcp && uv sync --python 3.12     # 建 MCP 环境
 npm install                                       # 只有构建浏览器端要用：esbuild、three（devDependencies）
 npm run build:client                              # 改了 client-src/ 之后重新生成 client.js，并提交它
-npm test                                          # Node 侧用例，不联网
-cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（172 个用例）
+npm test                                          # Node 侧用例，不联网。含固定计划回归（tests/js/regression.test.js），需要本机有 FreeCAD，约 70 秒，没有就跳过
+cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python 侧，需要已安装 FreeCAD，约 3 分钟（187 个用例）
 ```
 
 ## 执行进度与恢复
@@ -131,6 +131,17 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
   核对不通过时 `cad_job_status` 返回 `monitoring: false` 和 `monitor_problem`（写明 Node 读的路径和 MCP 实际写的路径），任务状态不会被错误数据改写，修复和预览自评也会拒绝执行。
   按 inode 比较，所以符号链接、大小写不同的写法都算同一个目录；MCP 进程已退出时，残留的登记按 pid 判断为无效。
 - `cad_render_preview` 用 matplotlib 在 FreeCAD 自带 Python 里出图（正交投影，PNG 640×640），`cad_review_preview` 把图交给 Kimi 判断结构是否符合需求。结论是导出前的闸门，见下文。
+
+## 固定计划回归
+
+`tests/js/regression.test.js` 用固定的小样例计划（`tests/fixtures/mini_engine_plan.json`，R4 涡扇的缩小版：3 段开窗机匣、风扇叶片阵列、compound 装配）在真实 FreeCAD 里从头执行，核对结果是否可重复：
+
+- 链路是真的：`tests/py/plan_runner.py` 按 MCP 的参数模型整批提交、逐步领取执行，写出真实的任务记录；Node 侧再用 `syncJob`、预览自评闸门和结果清单去读。
+- 正常路径：原计划的校验首次通过（14 个实体、包围盒 400 × 373.205 × 660 mm、开窗那一向比外径小），预览自评放行，STEP、STL、GLB、FCStd 读回，任务到 `COMPLETED`。两个独立目录各跑一遍，清单里的数字一致。
+- 负例：实体数写成组件个数、叶尖越出机匣、外径期望写错，校验必须拦住，导出被取消，任务是 `FAILED`。
+- 本机有 R4 的计划（`data/plans/` 不随 Git 分发）时，还会跑完整 R4：296 个实体、包围盒 700 × 660 × 1500 mm、9 个 GLB 部件，约 45 秒。
+
+R3 的历史状态（原计划把部件数当实体数，并要求开窗机匣 X、Y 两向都等于外径）不再整份保留：样例的期望值就是按正确规则写的，规范化会把写成组件个数的实体数校正成按阵列展开后的数量。
 
 ## 预览自评闸门
 

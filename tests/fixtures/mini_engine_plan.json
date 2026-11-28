@@ -1,0 +1,30 @@
+{
+  "plan_id": "mini-engine-regression",
+  "machine_type": "turbofan_display",
+  "units": "mm",
+  "parameters": { "casing_outer_diameter": 400, "casing_segment_count": 3 },
+  "steps": [
+    { "step_id": "S01", "tool": "cad_create_document", "arguments": { "document": "MiniEngine", "parameters": { "casing_outer_diameter": 400, "casing_segment_count": 3 } }, "note": "回归样例：R4 涡扇的缩小版（长径比 1.65，和 R4 的 2.14 同属同轴细长），覆盖开窗机匣、叶片阵列、compound 装配、预览、校验和四格式导出" },
+    { "step_id": "S02", "tool": "cad_create_primitive", "arguments": { "document": "MiniEngine", "component_name": "CasingSegment", "primitive_type": "tube", "parameters": { "outer_radius": 200, "inner_radius": 196, "height": 200, "open_angle_deg": 120 }, "position": { "x": 0, "y": 0, "z": 20 } }, "component_id": "Casing" },
+    { "step_id": "S03", "tool": "cad_create_linear_pattern", "arguments": { "document": "MiniEngine", "component_name": "CasingSegments", "source_component": "CasingSegment", "count": 3, "spacing_mm": 200 }, "depends_on": ["S02"], "component_id": "Casing", "note": "三段首尾相接，Z=20 到 620。接合面正是 STL 非流形边的来源" },
+    { "step_id": "S04", "tool": "cad_create_primitive", "arguments": { "document": "MiniEngine", "component_name": "IntakeCone", "primitive_type": "cone", "parameters": { "radius1": 0, "radius2": 40, "height": 20 }, "position": { "x": 0, "y": 0, "z": 0 } }, "component_id": "Intake", "note": "进气锥在 Z 小端" },
+    { "step_id": "S05", "tool": "cad_create_primitive", "arguments": { "document": "MiniEngine", "component_name": "Shaft", "primitive_type": "cylinder", "parameters": { "radius": 12, "height": 600 }, "position": { "x": 0, "y": 0, "z": 20 } }, "component_id": "Shaft" },
+    { "step_id": "S06", "tool": "cad_create_blade", "arguments": { "document": "MiniEngine", "component_name": "FanBlade", "hub_radius": 40, "tip_radius": 150, "root_chord": 30, "tip_chord": 18, "thickness_ratio": 0.12, "twist_deg": 25, "sections": 4 }, "component_id": "Fan" },
+    { "step_id": "S07", "tool": "cad_create_pattern", "arguments": { "document": "MiniEngine", "component_name": "FanRotor", "source_component": "FanBlade", "count": 8, "angle_deg": 360 }, "depends_on": ["S06"], "component_id": "Fan" },
+    { "step_id": "S08", "tool": "cad_move_component", "arguments": { "document": "MiniEngine", "component_names": ["FanRotor"], "offset": { "z": 60 } }, "depends_on": ["S07"], "component_id": "Fan" },
+    { "step_id": "S09", "tool": "cad_create_primitive", "arguments": { "document": "MiniEngine", "component_name": "TailCone", "primitive_type": "cone", "parameters": { "radius1": 50, "radius2": 0, "height": 40 }, "position": { "x": 0, "y": 0, "z": 620 } }, "component_id": "Tail", "note": "尾锥在 Z 大端" },
+    { "step_id": "S10", "tool": "cad_assemble", "arguments": { "document": "MiniEngine", "assembly_name": "MiniAssembly", "components": ["CasingSegments", "IntakeCone", "FanRotor", "Shaft", "TailCone"], "mode": "compound" }, "depends_on": ["S03", "S04", "S05", "S08", "S09"] },
+    { "step_id": "S11", "tool": "cad_render_preview", "arguments": { "document": "MiniEngine", "views": ["iso", "front", "side", "top"] }, "depends_on": ["S10"] },
+    { "step_id": "S12", "tool": "cad_validate", "arguments": { "document": "MiniEngine", "component_name": "MiniAssembly", "expect_solids": 14, "expect_bbox_diameter_mm": 400, "bbox_tolerance_ratio": 0.02, "expect_length_mm": 660, "expect_within": { "container": ["CasingSegments"], "components": ["FanRotor"] } }, "depends_on": ["S10", "S11"] },
+    { "step_id": "S13", "tool": "cad_export", "arguments": { "document": "MiniEngine", "component_name": "MiniAssembly", "formats": ["FCStd", "STEP", "STL", "GLB"] }, "depends_on": ["S12"] }
+  ],
+  "assembly_constraints": [{ "type": "coaxial", "components": ["IntakeCone", "Shaft", "TailCone"] }],
+  "validation": {
+    "expect_solids": 14,
+    "expect_bbox_diameter_mm": 400,
+    "bbox_tolerance_ratio": 0.02,
+    "expect_length_mm": 660,
+    "expect_within": { "container": ["CasingSegments"], "components": ["FanRotor"] }
+  },
+  "exports": ["FCStd", "STEP", "STL", "GLB"]
+}
