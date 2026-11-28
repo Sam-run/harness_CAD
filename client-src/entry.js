@@ -454,12 +454,42 @@ window.__ModuleLoader__.load({
         h('div', { className: 'acad-note' }, t('reviewNote')))
     }
 
-    function FileRow({ file, t }) {
+    /** 经文件通道读出字节，变成 blob 后触发浏览器下载。读失败返回 false */
+    async function downloadFile(sessionId, file) {
+      if (!sessionId || !services.readBytes) return false
+      try {
+        const result = await services.readBytes(sessionId, file.path, new AbortController().signal)
+        if (!result.ok) return false
+        const url = URL.createObjectURL(new Blob([result.value.data], { type: 'application/octet-stream' }))
+        const link = document.createElement('a')
+        link.href = url
+        link.download = file.name
+        link.style.display = 'none'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        // 给浏览器留出开始保存的时间，再释放 blob
+        setTimeout(() => URL.revokeObjectURL(url), 30000)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function FileRow({ file, sessionId, t }) {
       const [copy, setCopy] = useState('')
+      const [saving, setSaving] = useState('')
       const done = useCallback((ok) => {
         setCopy(ok ? t('copied') : t('copyFailed'))
         setTimeout(() => setCopy(''), 1600)
       }, [t])
+      const save = async () => {
+        if (saving === 'busy') return
+        setSaving('busy')
+        const ok = await downloadFile(sessionId, file)
+        setSaving(ok ? 'ok' : 'failed')
+        setTimeout(() => setSaving(''), 2200)
+      }
       const copyPath = () => {
         const write = globalThis.navigator?.clipboard?.writeText
         if (!write) return done(false)
@@ -478,14 +508,16 @@ window.__ModuleLoader__.load({
         h('div', { className: 'acad-file-main' },
           h('div', { className: 'acad-file-name', title: file.path }, file.name),
           h('div', { className: 'acad-file-meta' }, facts)),
+        h('button', { type: 'button', className: 'acad-file-btn', disabled: saving === 'busy' || !sessionId, onClick: save },
+          saving === 'busy' ? t('downloading') : saving === 'ok' ? t('downloaded') : saving === 'failed' ? t('downloadFailed') : t('download')),
         h('button', { type: 'button', className: 'acad-file-btn', onClick: copyPath }, copy || t('copyPath')))
     }
 
-    function FilesCard({ data, t }) {
+    function FilesCard({ data, sessionId, t }) {
       const files = data.exports.files
       if (files.length === 0) return null
       return h(Card, { title: t('sectionFiles'), stale: data.exports.stale, aside: data.exports.stale ? h(Pill, { tone: 'warn' }, t('filesStale')) : null },
-        h('div', { className: 'acad-files' }, files.map((f) => h(FileRow, { key: f.path, file: f, t }))))
+        h('div', { className: 'acad-files' }, files.map((f) => h(FileRow, { key: f.path, file: f, sessionId, t }))))
     }
 
     function PartsCard({ data, t }) {
@@ -767,7 +799,7 @@ window.__ModuleLoader__.load({
         h(CheckCard, { data, t }),
         h(ReviewCard, { data, t }),
         h(LimitsCard, { data, t }),
-        h(FilesCard, { data, t }),
+        h(FilesCard, { data, sessionId, t }),
         h(StepsCard, { data, t, defaultOpen: phase !== 'ready' }))
     }
 

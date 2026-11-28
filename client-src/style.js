@@ -112,7 +112,8 @@ export const STYLE = `
 .acad-file-meta{display:flex;flex-wrap:wrap;gap:0 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
 .acad-file-meta .ok{color:var(--acad-ok)}.acad-file-meta .bad{color:var(--acad-bad)}
 .acad-file-btn{flex:none;height:26px;padding:0 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}
-.acad-file-btn:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2))}
+.acad-file-btn:disabled{opacity:.55;cursor:default}
+.acad-file-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2))}
 
 /* 组成部分 */
 .acad-chips{display:flex;flex-wrap:wrap;gap:6px}
