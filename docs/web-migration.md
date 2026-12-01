@@ -1,0 +1,379 @@
+# AI CAD Web 应用迁移技术文档
+
+- 分支：`feat/web-pydantic-ai`（从 `main` 的 `c3ddfc3` 分出）
+- 状态：草案，待确认标注“待验证”的项
+- 日期：2026-12-01
+
+## 1. 目标与非目标
+
+**目标**
+
+- 把 DeepSeek Harness 插件（`dsh-ai-cad`）迁移成独立 Web 应用。
+- 底层 Agent 从 Node 编排改为 pydantic-ai。
+- 页面可以切换会话。每新增一个会话，就在腾讯云沙箱里新建一个沙箱。
+- 建模、校验、导出在沙箱内执行，不再依赖本机 FreeCAD.app。
+
+**非目标（首版不做）**
+
+- 用户登录和多用户隔离。首版单用户，只在内网或本机运行。
+- 沙箱调度、成本控制、配额告警。
+- 新增 CAD 能力。功能与现有版本对齐。
+
+## 2. 现状
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 宿主 | DeepSeek Harness | 插件入口 `index.js`，依赖 preset、`cordis.patch.yml`、`plugin_manager` |
+| 模型调用 | `lib/kimi.js`、`lib/analysis.js` | Kimi（moonshot）OpenAI 兼容接口，手写的 JSON 提取、校验、带错误重试 |
+| 编排与工具 | `lib/tools.js`（684 行）、`lib/progress.js`（419 行） | 注册 7 个 Kimi 侧工具，推导 FreeCAD 任务进度 |
+| 任务记录 | `lib/jobs.js`，`data/jobs/<job_id>/job.json` | 本地 JSON 文件，状态机见第 6.4 节 |
+| 建模执行 | `mcp/freecad-mcp/`、`runtime/freecad/` | FreeCAD MCP（stdio）+ 任务队列（文件），每个任务起一个 `freecadcmd` |
+| 契约 | `contracts/*.json` | 场景、计划、修复、自评的 JSON Schema，以及 FreeCAD 工具参数契约 |
+| 提示词与技能 | `prompts/*.md`、`skills/*/SKILL.md` | 提示词给 Kimi，技能由 Harness 按需加载给主模型 |
+| 前端 | `client-src/`（three.js），`client.js` 为构建产物 | 右侧结果页，通过 Harness 的 `workspaceFiles` 读清单 |
+
+## 3. 目标架构
+
+```mermaid
+flowchart LR
+  U["浏览器 Web 界面"] -->|HTTP 与 SSE| API["FastAPI 后端"]
+  API --> AG["pydantic-ai Agent"]
+  AG -->|OpenAI 兼容接口| LLM["模型（Kimi 或 DeepSeek）"]
+  API --> DB[("PostgreSQL：会话、任务")]
+  API --> COS[("COS：附件、导出文件、预览图")]
+  API --> SA["沙箱适配层"]
+  SA -->|E2B 兼容 SDK| SB["腾讯云沙箱，每会话一个"]
+  SB --> FC["FreeCAD 1.1 + FreeCAD 执行器"]
+```
+
+后端负责会话、任务状态、Agent 编排和文件搬运。沙箱只跑 FreeCAD，不接触模型和数据库。
+
+## 4. 决策记录
+
+| 编号 | 决策 | 理由 | 放弃的方案 |
+|---|---|---|---|
+| D1 | 后端整体改为 Python（FastAPI） | pydantic-ai 是 Python 库；复用 `mcp/freecad-mcp` 和 `runtime/freecad` 的 Python 代码 | Node 保留编排，pydantic-ai 作为 sidecar：两种语言的边界多，任务状态要跨进程同步 |
+| D2 | Web 应用自建界面，不依赖 Harness | 会话切换、会话与沙箱 1:1 绑定，都需要应用自己管理 | 保留 Harness 插件形态：无法自定义会话与沙箱的关系 |
+| D3 | 模型走 OpenAI 兼容接口，配置切换 Kimi 与 DeepSeek | 两家都提供此接口；pydantic-ai 的 OpenAI Provider 可指向任一网关 | 只支持一家：与项目名和现有 Kimi 配置都不一致 |
+| D4 | 每个会话 1:1 绑定一个沙箱 | 用户要求；FCStd 文件和 FreeCAD 进程状态归会话所有 | 按任务建沙箱：沙箱数量和创建耗时都会上升 |
+| D5 | 沙箱在会话创建时建立，删除会话时销毁 | 切换会话不影响沙箱；删除前可以导出文件 | 任务结束即销毁：下一次修改要重新加载模型 |
+| D6 | 腾讯云沙箱用 E2B 兼容 SDK（`e2b-code-interpreter`），外加适配层 | 官方文档给出的 Python 接入方式；适配层隔离 SDK 变动 | 直接调用云 API（AGS 控制面）：接口文档不完整，签名流程更复杂 |
+| D7 | 会话和任务存 PostgreSQL，文件存 COS | 支持并发与多次重启；文件体积大，不适合放数据库 | SQLite 与本地目录：无法横向扩展，沙箱文件仍要单独搬运 |
+| D8 | 沙箱网络用“沙箱内网”（默认） | 建模不需要外网；模型调用在后端进行。隔离更安全 | 公网：沙箱可直接访问外部，但增加攻击面和费用 |
+| D9 | 契约（JSON Schema）保留为唯一来源 | MCP 与测试共用；Node 与 Python 两份实现容易漂移 | 改成 Pydantic 模型并丢弃 Schema 文件：需要同步重写测试 |
+| D10 | 密钥只从环境变量读取 | 与现有约定一致；Web 应用不做密钥存储 | 数据库存密钥：首版不需要 |
+
+## 5. 模块映射
+
+| 现有文件 | 新位置 | 处理方式 |
+|---|---|---|
+| `index.js` | `app/main.py` | 改写为 FastAPI 应用入口 |
+| `lib/kimi.js` | `app/llm/client.py` | 用 pydantic-ai 的 OpenAI Provider 替代。保留重试策略（见 6.2） |
+| `lib/analysis.js` | `app/agents/analysis.py`、`app/agents/planner.py`、`app/agents/repair.py`、`app/agents/review.py` | 每类请求一个 Agent，`output_type` 指向 Pydantic 模型 |
+| `lib/contracts.js` | `app/contracts/` | `checkScene`、`checkPlan`、`normalizePlan`、`expectedSolids`、`diffPlans`、`checkRepair`、`checkReview` 逐个移植。JSON Schema 用 `jsonschema` 校验 |
+| `lib/tools.js` | `app/agents/tools.py` | 工具改为 pydantic-ai 的 `@agent.tool`。返回文本格式保持不变 |
+| `lib/jobs.js` | `app/services/jobs.py` | 改为 PostgreSQL 读写，状态机不变 |
+| `lib/progress.js` | `app/services/progress.py` | 进度数据来源从本地目录改为沙箱内的 FreeCAD 任务存储（见 6.3） |
+| `lib/freecad-store.js` | `app/sandbox/store.py` | 通过沙箱文件 API 读取，不再读本地目录 |
+| `lib/result.js` | `app/services/result.py` | 清单不再写成文件，改为 API 返回 JSON |
+| `lib/images.js` | `app/services/attachments.py` | 图片上传到 COS，按 sha256 去重 |
+| `lib/skill-provider.js`、`skills/` | `app/prompts/` | 技能内容拼入主 Agent 的系统提示，不再由 Harness 加载 |
+| `prompts/*.md` | `app/prompts/` | 内容不变 |
+| `contracts/*.json` | `contracts/` | 不变 |
+| `mcp/freecad-mcp/` | 沙箱镜像内 | 执行器与任务存储保留。是否保留 MCP 层见 6.3 |
+| `runtime/freecad/` | 沙箱镜像内 | 不变。`AICAD_FREECADCMD` 指向 Linux 上的 FreeCAD |
+| `client-src/viewer.js`、`model.js`、`views.js`、`style.js`、`locale.js` | `web/src/` | 保留，与宿主无关 |
+| `client-src/entry.js` | `web/src/` | 改写。去掉 Harness 的侧栏、文件读取和确认面板的“复制”流程，换成会话列表和 API 调用 |
+| `scripts/check_env.py` | `scripts/check_env.py` | 检查项改为：模型密钥、腾讯云凭证、沙箱工具是否存在、镜像内 FreeCAD 能否运行 |
+| `tests/py/` | `tests/` | 保留，多数用例可直接在沙箱镜像内运行 |
+| `tests/js/` | 逐个重写为 pytest，或删除对应 Harness 的用例 | 见第 11 节 |
+
+## 6. 后端设计
+
+### 6.1 API
+
+| 方法与路径 | 作用 |
+|---|---|
+| `POST /api/sessions` | 创建会话，同时创建沙箱。返回会话与沙箱状态 |
+| `GET /api/sessions` | 会话列表（用于切换） |
+| `GET /api/sessions/{id}` | 会话详情：沙箱状态、任务列表 |
+| `DELETE /api/sessions/{id}` | 导出文件到 COS，销毁沙箱，标记会话删除 |
+| `POST /api/sessions/{id}/messages` | 发送用户消息，SSE 返回回复和工具调用过程 |
+| `POST /api/attachments` | 上传图片，返回 `sha256:` 形式的附件 ID |
+| `GET /api/jobs/{job_id}` | 任务状态（同 `cad_job_status`） |
+| `POST /api/jobs/{job_id}/dimensions` | 写回用户确认的尺寸。网页可直接写回，不再需要复制粘贴 |
+| `POST /api/jobs/{job_id}/review-decision` | 用户对预览自评的决定（`accepted` 或 `skipped`） |
+| `GET /api/jobs/{job_id}/result` | 右侧结果页的清单 JSON |
+| `GET /api/jobs/{job_id}/files/{name}` | 返回 COS 预签名地址（FCStd、STEP、STL、GLB、PNG） |
+
+### 6.2 Agent 设计
+
+系统里有两层模型调用。
+
+**主对话 Agent**：和用户对话，决定调用哪个工具。对应现在 Harness 中的主模型。
+
+```python
+main_agent = Agent(
+    model,                       # OpenAI 兼容模型，由配置决定
+    instructions=load_skills(),  # 原 skills/*/SKILL.md 的内容
+    deps_type=SessionDeps,       # 会话、沙箱句柄、数据库会话
+)
+```
+
+**结构化子 Agent**：每个只做一件事，输出固定的 Pydantic 模型。
+
+| Agent | 输出类型 | 输入 | 对应现在 |
+|---|---|---|---|
+| `analysis` | `MechanicalScene` | 文字需求 + 图片 | `cad_analyze_image` |
+| `planner` | `CADPlan` | 已确认的 Scene | `cad_create_plan` |
+| `repair` | 参数补丁 | 失败步骤、错误、日志 | `cad_propose_repair` |
+| `review` | 自评结论 | 预览图 + 场景摘要 | `cad_review_preview` |
+
+校验失败时的重试，用 pydantic-ai 的输出校验器实现：
+
+- 语义校验（`checkScene`、`checkPlan`、`checkRepair`、`checkReview`）写在 `@agent.output_validator` 里，失败时抛 `ModelRetry`，把错误回传给模型。
+- 最多两次尝试（对应现在的 `MAX_ATTEMPTS = 2`）。
+
+网络层重试保持现在的规则，写在 HTTP 传输层：
+
+- 重试：连接失败、429、502、503、504。等待时间取 `Retry-After`，没有则指数退避，上限 15 秒，最多 1 次。
+- 不重试：超时、500、其他 4xx。
+- 用户取消时立即结束。
+
+模型相关的参数要按提供方区分：
+
+- 现在的 `thinking: {type: disabled}` 和 `max_completion_tokens` 是 Kimi 网关的写法。
+- DeepSeek 的思考开关和长度参数不同，需要在提供方配置中单独写。
+
+### 6.3 FreeCAD 调用方式
+
+FreeCAD 执行器在沙箱内运行。后端调用它有两种方式。
+
+| 方式 | 做法 | 优点 | 缺点 |
+|---|---|---|---|
+| A：文件队列（推荐先做） | 后端通过沙箱文件 API 把任务 JSON 写入沙箱的 `jobs/queue/`，再读 `results/` 和 `logs/`。执行器不改 | 沙箱不需要暴露端口；与现有的任务存储一致 | 需要自己包一层工具函数，代替 pydantic-ai 的 MCP 客户端 |
+| B：MCP over HTTP | 执行器改成 Streamable HTTP 传输，沙箱暴露端口，后端用 pydantic-ai 的 MCP 客户端连接 | 工具定义不变；工具调用可直接由 pydantic-ai 管理 | 需要端口访问地址和鉴权令牌（⚠︎ 待验证：文档里的端口访问方式未读到） |
+
+两种方式下，进度都从沙箱内的任务存储推导，不由模型上报。这一点与现有设计一致（见 `lib/progress.js` 的说明）。
+
+### 6.4 任务状态机
+
+沿用现有状态机，不做改动：
+
+```
+CREATED -> ANALYZING -> PLANNING -> MODELING -> VALIDATING -> REVIEWING -> EXPORTING -> COMPLETED
+FAILED -> REPAIRING -> MODELING          （失败修复）
+FAILED -> ANALYZING                      （重新分析）
+COMPLETED / EXPORTING / REVIEWING -> MODELING, VALIDATING   （模型被改后回退）
+```
+
+`REVIEWING` 是预览自评闸门。导出和完成都要等它放行。
+
+### 6.5 数据模型（PostgreSQL）
+
+| 表 | 主要字段 | 说明 |
+|---|---|---|
+| `sessions` | `id`、`title`、`sandbox_id`、`sandbox_tool`、`sandbox_state`、`created_at`、`deleted_at` | 一行一个会话，`sandbox_id` 与会话一一对应 |
+| `messages` | `id`、`session_id`、`role`、`content`、`tool_calls`（jsonb）、`created_at` | 对话记录，用于恢复上下文 |
+| `jobs` | `job_id`、`session_id`、`state`、`data`（jsonb）、`updated_at` | `data` 保存原 `job.json` 的完整内容（scene、plan、progress、repairs、reviews 等），迁移时字段结构不变 |
+| `job_history` | `job_id`、`from_state`、`to_state`、`at`、`note` | 状态转换记录 |
+| `attachments` | `id`（`sha256:...`）、`cos_key`、`media_type`、`size` | 图片去重 |
+| `artifacts` | `job_id`、`kind`、`cos_key`、`sha256`、`created_at` | 导出文件与预览图的位置 |
+
+### 6.6 对象存储（COS）
+
+路径规则：
+
+```
+sessions/{session_id}/attachments/{sha256}
+sessions/{session_id}/jobs/{job_id}/models/{name}.{ext}     # FCStd、STEP、STL、GLB
+sessions/{session_id}/jobs/{job_id}/previews/{view}.png
+```
+
+- FCStd 是几何的唯一来源。每次几何变化的任务完成后，都要把 FCStd 同步到 COS。这样沙箱过期后可以在新沙箱里恢复。
+- STEP、STL、GLB 在导出时写入 COS。
+
+## 7. 沙箱设计
+
+### 7.1 生命周期
+
+| 事件 | 动作 |
+|---|---|
+| 新建会话 | 创建沙箱（`Sandbox.create`，工具名为自定义沙箱工具），记录 `sandbox_id` |
+| 切换会话 | 不动沙箱。空闲后由平台自动暂停，请求时自动恢复 |
+| 发送消息或建模 | 通过沙箱适配层执行。沙箱已暂停时，平台自动恢复（⚠︎ 恢复耗时待验证） |
+| 删除会话 | 导出 FCStd 等文件到 COS，然后 `kill` 沙箱，最后标记会话删除 |
+| 沙箱超时或被回收 | 会话记录保留。下一次操作时新建沙箱，把 COS 中的 FCStd 上传回去，再继续 |
+
+沙箱生命周期由工具的“生命周期”设定控制。文档中该值的上限为 24 小时，默认 5 分钟。
+
+建议把工具生命周期设为 24 小时，减少超时回收。
+
+### 7.2 沙箱镜像
+
+镜像内容：
+
+- FreeCAD 1.1（Linux 版）。
+- `mcp/freecad-mcp` 与 `runtime/freecad`（执行器、几何代码、GLB 与 STEP 导出）。
+- Python 3.12 及 `uv`，用于安装执行器依赖。
+- 环境变量：`AICAD_DATA_DIR`（任务目录）、`AICAD_FREECADCMD`（Linux 上 `freecadcmd` 的路径）、`AICAD_JOB_TIMEOUT`。
+
+镜像要求（⚠︎ 待验证）：
+
+- 文档未说明自定义镜像是否必须设置启动命令或服务端口。
+- 需要先建一个测试工具，确认能否启动，并能跑通 `tests/py` 中的建模用例。
+
+### 7.3 网络
+
+采用“沙箱内网”（文档中的默认选项）。原因见 D8。
+
+- 沙箱内不需要访问外网、COS 或模型接口。文件通过 SDK 搬运。
+- 若以后需要沙箱内直接下载依赖，再改成公网或 VPC 方案。
+
+### 7.4 规格与配额
+
+自定义工具的 CPU 规格可选 0.5 至 32 核，CPU 与内存比例为 1:1、1:2、2:1。
+
+内存的具体规格文档未给出，需要在控制台确认。`1、5、10、20 GiB` 是自定义工具的系统盘选项（发布说明，2026-06-08），不是内存。
+
+单地域配额（默认值，可申请提升）：
+
+| 配额项 | 默认值 | 对本设计的影响 |
+|---|---|---|
+| 沙箱实例数（运行中加空闲中） | 50 | 同一地域最多 50 个会话持有运行或空闲中的沙箱 |
+| 运行中 CPU | 50 核 | 每个沙箱用 4 核时，同时运行最多约 12 个（50 ÷ 4） |
+| 运行中内存 | 100 GiB | 与 CPU 配额一起限制并发数 |
+| 暂停实例数 | 20 | 超过后暂停的会话无法继续保留 |
+| 沙箱工具数 | 10 | 只用一个自定义工具，不受影响 |
+
+启动时会同时检查这些配额，任一项不足都会导致启动失败。
+
+（⚠︎ 待验证：暂停中的实例是否计入 50 个的上限。）
+
+规格建议：先用 4 核。CPU 与内存的比例与规格待 P0 验证后确定。
+
+### 7.5 适配层
+
+业务代码只依赖下面这个接口，SDK 的细节留在适配层内：
+
+```python
+class SandboxClient(Protocol):
+    async def create(self, tool: str, timeout_s: int) -> SandboxRef: ...
+    async def run(self, ref: SandboxRef, cmd: str, *, timeout_s: int) -> CommandResult: ...
+    async def write(self, ref: SandboxRef, path: str, data: bytes) -> None: ...
+    async def read(self, ref: SandboxRef, path: str) -> bytes: ...
+    async def kill(self, ref: SandboxRef) -> None: ...
+    async def status(self, ref: SandboxRef) -> SandboxStatus: ...
+```
+
+对应 SDK 的方法（来自公开文档）：
+
+| 接口 | SDK 调用 |
+|---|---|
+| `create` | `Sandbox.create(template=工具名, timeout=秒)` |
+| `run` | `sandbox.commands.run(cmd, user=...)`；代码执行用 `sandbox.run_code(...)` |
+| `write` | `sandbox.files.write(path, data)` |
+| `read` | `sandbox.files.read(path, "bytes")` |
+| `kill` | `sandbox.kill()` |
+| `status` | `sandbox.get_info()` |
+
+适配层负责：
+
+- 超时与重试。
+- 把 SDK 的异常转为业务错误。
+- 记录沙箱 ID，写入数据库。
+
+### 7.6 文件大小
+
+FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK 的单文件大小上限文档未给出，需要在 P0 验证。
+
+## 8. 前端设计
+
+- 页面结构：左侧会话列表（可切换、新建、删除）；中间对话；右侧结果页。
+- 右侧结果页沿用 `client-src/` 的 three.js 查看器，文件地址来自 `GET /api/jobs/{id}/files/{name}`。
+- 结果页的清单改为 API 返回。现在的“复制确认内容”流程删除：网页直接调用 `POST /api/jobs/{id}/dimensions` 写回。
+- 构建保留 esbuild，产物由 FastAPI 静态托管。
+
+## 9. 配置
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `LLM_BASE_URL` | 是 | 模型网关，OpenAI 兼容 |
+| `LLM_MODEL` | 是 | 模型名 |
+| `LLM_API_KEY` | 是 | 模型密钥 |
+| `LLM_PROVIDER` | 否 | `kimi` 或 `deepseek`，决定请求参数的写法 |
+| `E2B_DOMAIN` | 是 | `ap-guangzhou.tencentags.com` |
+| `E2B_API_KEY` | 是 | 沙箱 API Key（控制台创建） |
+| `SANDBOX_TOOL` | 是 | 自定义沙箱工具名 |
+| `DATABASE_URL` | 是 | PostgreSQL 连接串 |
+| `COS_BUCKET`、`COS_REGION`、`COS_SECRET_ID`、`COS_SECRET_KEY` | 是 | 对象存储 |
+| `AICAD_JOB_TIMEOUT` | 否 | 单个 FreeCAD 任务超时，默认 600 秒 |
+
+`ai_cad_thinking` 一项保留，映射到 `LLM_PROVIDER` 对应的思考参数。
+
+密钥只从环境变量读取，不进入配置文件或日志。
+
+## 10. 与 Harness 版本的行为差异
+
+| 项目 | 现在（Harness） | 迁移后 |
+|---|---|---|
+| 会话 | 由 Harness 管理 | 应用自己管理，支持切换 |
+| 沙箱 | 本机 FreeCAD.app | 每个会话一个云沙箱 |
+| 尺寸确认 | 页面生成文字，用户复制到对话 | 页面直接写回 |
+| 文件 | 本地 `data/freecad/` | COS |
+| 技能 | Harness 按需加载 | 拼入主 Agent 系统提示 |
+| 进度恢复 | 会话中断后从本地任务记录恢复 | 从数据库和沙箱恢复；沙箱丢失时从 COS 的 FCStd 重建 |
+
+## 11. 测试
+
+| 层级 | 内容 | 运行环境 |
+|---|---|---|
+| 契约 | Schema 校验，工具参数与 `contracts/cad-tools.json` 的一致性 | 本地 |
+| 纯逻辑 | `checkScene`、`normalizePlan`、`expectedSolids`、`diffPlans`、状态机、进度推导 | 本地，移植 `tests/js` 的断言 |
+| Agent | 结构化输出、重试、网络层重试；用固定响应模拟模型 | 本地 |
+| 建模 | `tests/py` 的 FreeCAD 用例 | 沙箱镜像内 |
+| 固定计划回归 | `tests/fixtures/mini_engine_plan.json` 在真实 FreeCAD 中执行 | 沙箱镜像内 |
+| 端到端 | 新建会话、建模、切换会话、删除会话、沙箱回收后恢复 | 测试沙箱 |
+
+## 12. 实施阶段
+
+| 阶段 | 内容 | 完成标准 |
+|---|---|---|
+| P0 验证 | 建一个自定义沙箱工具，装入 FreeCAD 1.1，确认启动、文件大小上限、暂停与恢复、端口访问方式 | 能在沙箱内运行 `tests/py` 的一个建模用例 |
+| P1 执行链路 | 适配层；通过文件队列（方式 A）提交一个建模任务并读回结果 | mini 计划在云沙箱中跑通 |
+| P2 纯逻辑迁移 | contracts、jobs、progress、result 移植到 Python | 对应的 pytest 通过 |
+| P3 Agent | 四个结构化子 Agent；主对话 Agent 与工具 | 用真实模型跑通分析与规划 |
+| P4 后端 API | 会话、沙箱生命周期、SSE、COS 存取 | 会话创建与删除能同步沙箱 |
+| P5 前端 | 会话列表、对话、结果页；改写 `entry.js` | 能切换会话，结果页可读文件 |
+| P6 验收 | 固定计划回归；R4 完整计划；沙箱回收后的恢复 | 结果与现有版本一致 |
+
+P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 P3 以后的工作。
+
+## 13. 风险
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 并发配额不足 | 会话数超过约 12 个运行中时，新沙箱启动失败 | 空闲会话自动暂停；前端提示；申请配额 |
+| 沙箱过期 | 会话的几何丢失 | FCStd 每次变化后同步到 COS，用于重建 |
+| 文件过大 | 上传或下载失败 | P0 测量；必要时分段或压缩 |
+| 自定义镜像的 FreeCAD 版本或依赖缺失 | 建模失败 | 镜像构建时校验；`check_env` 检查 |
+| 模型提供方不支持图片 | 图片分析失败 | DeepSeek 的图片能力待确认；视觉步骤可单独指定模型 |
+| 暂停恢复耗时 | 请求延迟 | P0 测量；UI 显示“沙箱恢复中” |
+| SDK 版本变化 | 适配层需要修改 | 只改适配层，业务代码不动 |
+
+## 14. 未决问题
+
+1. 自定义镜像是否必须设置启动命令或服务端口。
+2. 沙箱端口访问方式与鉴权（决定 6.3 选 A 还是 B）。
+3. 单文件大小上限。
+4. 闲置自动暂停的时长，以及暂停恢复的耗时。
+5. 暂停中的实例是否计入 50 个实例上限。
+6. 内存规格的具体取值。
+7. 持久化运行模式（文档中可以不受超时回收）是否对本账号开放，以及是否适合会话长期保留。
+8. DeepSeek 是否支持图片输入。不支持时，视觉步骤固定用 Kimi。
+9. 沙箱回收后，会话是否自动重建沙箱并恢复文件，还是要用户确认。
+
+## 15. 参考
+
+- 腾讯云 Agent 沙箱概述、快速入门、配额与使用限制、文件系统、终端命令、代码运行、创建沙箱工具（公开文档，抓取于 2026-12-01）。整理在 `tencent-ags-docs.md`（位于会话产物目录）。
+- 腾讯云 Agent 沙箱的 API 参考页（如 `StartSandboxInstance`、`UpdateSandboxInstance`）部分为“访问受限”，需要登录控制台查看。
