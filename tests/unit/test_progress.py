@@ -29,7 +29,6 @@ from app.services.jobs import (
 )
 from app.services.progress import (
     MAX_ATTEMPTS_PER_STEP,
-    MAX_PLAN_HISTORY,
     MAX_REPAIRS,
     archive_plan,
     covers,
