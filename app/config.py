@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REQUIRED_FIELDS: tuple[str, ...] = (
@@ -46,10 +46,11 @@ class Settings(BaseSettings):
     # No env_file: secrets come from the process environment only.
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
 
-    # LLM gateway (OpenAI-compatible).
-    llm_base_url: str = ""
+    # LLM gateway (OpenAI-compatible). The legacy Harness setup names the variables llm_url,
+    # llm_model and llm_key, so those names are accepted as aliases.
+    llm_base_url: str = Field(default="", validation_alias=AliasChoices("LLM_BASE_URL", "llm_url"))
     llm_model: str = ""
-    llm_api_key: SecretStr = SecretStr("")
+    llm_api_key: SecretStr = Field(default=SecretStr(""), validation_alias=AliasChoices("LLM_API_KEY", "llm_key"))
     llm_provider: Literal["kimi", "deepseek"] = "kimi"
 
     # Tencent Cloud Agent sandbox.
