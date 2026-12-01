@@ -109,6 +109,19 @@ def test_rejects_bad_job_timeout(clean_env: pytest.MonkeyPatch, raw: str) -> Non
         Settings()
 
 
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_blank_job_timeout_uses_default(clean_env: pytest.MonkeyPatch, raw: str) -> None:
+    clean_env.setenv("AICAD_JOB_TIMEOUT", raw)
+
+    assert Settings().aicad_job_timeout == 600
+
+
+def test_job_timeout_accepts_float(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("AICAD_JOB_TIMEOUT", "1.5")
+
+    assert Settings().aicad_job_timeout == 1.5
+
+
 def test_missing_required_lists_empty_names(clean_env: pytest.MonkeyPatch) -> None:
     missing = Settings().missing_required()
 
