@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REQUIRED_FIELDS: tuple[str, ...] = (
@@ -66,8 +66,17 @@ class Settings(BaseSettings):
     cos_secret_id: SecretStr = SecretStr("")
     cos_secret_key: SecretStr = SecretStr("")
 
-    # Timeout for one FreeCAD job, in seconds.
-    aicad_job_timeout: int = Field(default=600, gt=0)
+    # Timeout for one FreeCAD job, in seconds. Accepts a float, as the legacy MCP server does.
+    # An empty value falls back to the default (see _blank_timeout_uses_default).
+    aicad_job_timeout: float = Field(default=600, gt=0)
+
+    @field_validator("aicad_job_timeout", mode="before")
+    @classmethod
+    def _blank_timeout_uses_default(cls, value: object) -> object:
+        """Treat an empty or whitespace-only value as unset, matching `float(env || 600)`."""
+        if isinstance(value, str) and not value.strip():
+            return 600
+        return value
 
     # Raw value of ai_cad_thinking. Only "enabled" turns thinking on (see thinking_enabled).
     ai_cad_thinking: str = ""
