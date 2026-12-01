@@ -18,7 +18,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from app.sandbox.client import (
@@ -406,11 +406,16 @@ class FreecadReader:
         self._fc_dir = posixpath.normpath(fc_dir)
         self._alive = alive
 
-    async def read_records(self, since_ms: int = 0) -> list[JobRecord] | None:
-        return await read_records(self._client, self._ref, self._fc_dir, since_ms=since_ms)
+    async def read_records(self, since_ms: int = 0) -> list[dict[str, Any]] | None:
+        """Records as plain dicts with the JS field names (progress and jobs consume dicts)."""
+        records = await read_records(self._client, self._ref, self._fc_dir, since_ms=since_ms)
+        if records is None:
+            return None
+        return [asdict(record) for record in records]
 
-    async def verify_dir(self) -> VerifyResult:
-        return await verify_dir(self._client, self._ref, self._fc_dir, alive=self._alive)
+    async def verify_dir(self) -> dict[str, Any]:
+        """{ok, reason, message, detail}, the same shape lib/freecad-store.js returns."""
+        return asdict(await verify_dir(self._client, self._ref, self._fc_dir, alive=self._alive))
 
     async def read_log_tail(self, job_id: str, max_chars: int = MAX_LOG_CHARS) -> str:
         return await read_log_tail(self._client, self._ref, self._fc_dir, job_id, max_chars)

@@ -422,10 +422,17 @@ def test_freecad_reader_delegates_and_requires_absolute_dir():
     client.add_file(posixpath.join(FC, "jobs", "results", f"{JOB_A}.json"), job(JOB_A))
     reader = FreecadReader(client, REF, FC + "/")
 
-    assert [r.id for r in run(reader.read_records(0))] == [JOB_A]
-    assert run(reader.verify_dir()).ok is True
+    records = run(reader.read_records(0))
+    assert [r["id"] for r in records] == [JOB_A]
+    assert set(records[0]) == {"id", "tool", "state", "arguments", "result", "error", "submitted_ms", "started_ms", "finished_ms"}
+    assert run(reader.verify_dir()) == {"ok": True, "reason": "ok", "message": "", "detail": {"node_dir": FC}}
     with pytest.raises(ValueError):
         FreecadReader(client, REF, "relative/dir")
+
+
+def test_freecad_reader_returns_none_without_jobs_dir():
+    client = FakeClient()
+    assert run(FreecadReader(client, REF, FC).read_records(0)) is None
 
 
 def test_freecad_reader_reads_log_and_preview():
