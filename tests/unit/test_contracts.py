@@ -12,19 +12,10 @@ from pathlib import Path
 import pytest
 
 from app.contracts import (
-    ASSEMBLY_ID,
-    CAD_TOOLS,
-    MAX_AUTO_MOVE_MM,
-    MAX_REPAIR_ACTIONS,
-    TUNABLE_ARGUMENTS,
-    TUNABLE_PROPERTIES,
     apply_confirmations,
     check_plan,
-    check_repair,
-    check_review,
     check_scene,
     component_names_by_id,
-    diff_plans,
     expected_solids,
     normalize_plan,
     pending_confirmations,
@@ -32,7 +23,6 @@ from app.contracts import (
     validate,
 )
 from app.contracts.jsfmt import js_json, js_number, js_str, object_is
-from app.contracts.schema import SCENE_SCHEMA
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "mini_engine_plan.json"

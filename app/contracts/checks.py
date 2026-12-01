@@ -441,7 +441,7 @@ def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) ->
 
     # Move the preview before validation, so validation can depend on it.
     render_idx = _find_index(steps, "cad_render_preview")
-    if render_idx > validate_idx and validate_idx >= 0:
+    if render_idx > validate_idx >= 0:
         render = steps.pop(render_idx)
         before = steps[validate_idx - 1] if validate_idx >= 1 else None
         render["depends_on"] = [before["step_id"]] if before is not None else []

@@ -25,14 +25,7 @@ from typing import Any
 
 
 class _Missing:
-    """JS `undefined`. A singleton, so `is MISSING` is the test."""
-
-    _instance: _Missing | None = None
-
-    def __new__(cls) -> _Missing:
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+    """JS `undefined`. Only the module-level MISSING instance is used, so `is MISSING` is the test."""
 
     def __repr__(self) -> str:
         return "undefined"
