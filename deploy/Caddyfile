@@ -1,0 +1,14 @@
+# 安装到服务器 /etc/caddy/Caddyfile。Caddy 自动签发 HTTPS 证书，需要 80/443 对外开放。
+# 门禁：首版单用户，公网入口必须加 basic_auth。
+# 用户名和密码哈希从环境变量读取，写在 /etc/systemd/system/caddy.service.d/override.conf 里（见 deploy/DEPLOY.md）。
+# 生成哈希：caddy hash-password --plaintext '<密码>'
+
+cad.agent2agent.chat {
+	encode zstd gzip
+
+	basic_auth {
+		{$GATE_USER} {$GATE_PASSWORD_HASH}
+	}
+
+	reverse_proxy 127.0.0.1:8000
+}
