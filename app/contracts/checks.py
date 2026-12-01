@@ -1,0 +1,699 @@
+"""Semantic checks for MechanicalScene, CADPlan, CADRepair and CADReview.
+
+Port of lib/contracts.js. Each function keeps the JS name in snake_case, the same argument
+order, and the same result keys (`errors` plus `scene`, `plan`, `repair`, `review`, `warnings`
+or `notes`). A JS `undefined` result is None here. `check_repair` takes its JS options object as
+keyword arguments: `failed_step` and `document`.
+
+Each place where the JS code depends on a language quirk has a comment starting with
+"JS quirk:". Those quirks are part of the legacy behaviour and are kept on purpose.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import re
+from typing import Any
+
+from app.contracts.jsfmt import (
+    MISSING,
+    coalesce,
+    is_js_integer,
+    is_js_number,
+    js_round,
+    js_str,
+    js_truthy,
+    nullish,
+    object_is,
+    prop,
+    same_value,
+    show_json,
+    strict_equal,
+)
+from app.contracts.schema import (
+    CAD_TOOLS,
+    PLAN_SCHEMA,
+    REPAIR_SCHEMA,
+    REVIEW_SCHEMA,
+    SCENE_SCHEMA,
+    validate,
+)
+
+# Global dimensions hang off this virtual component, for example the overall fan diameter.
+ASSEMBLY_ID = "assembly"
+
+# Sources that need the user to confirm the value before modelling.
+NEEDS_CONFIRMATION = frozenset({"estimated", "unknown"})
+
+# Tools whose output is a component that can join the assembly.
+GEOMETRY_TOOLS = frozenset(
+    {"cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern"}
+)
+
+# Validation expectations compared by diff_plans, as (field, label).
+VALIDATION_FIELDS = [
+    ("expect_solids", "实体数期望"),
+    ("expect_bbox_diameter_mm", "外径期望（mm）"),
+    ("expect_length_mm", "总长期望（mm）"),
+    ("bbox_tolerance_ratio", "容差比例"),
+]
+
+# Repair arguments the model may change on its own. Any other change needs user confirmation.
+TUNABLE_ARGUMENTS = frozenset({"sections", "overlap_into_hub", "thickness_ratio", "root_chord", "tip_chord", "mode"})
+# Blade attributes cad_modify_component may change on its own (the blade's internal parameters).
+TUNABLE_PROPERTIES = frozenset({"Sections", "OverlapIntoHub", "ThicknessRatio", "RootChord", "TipChord"})
+MAX_REPAIR_ACTIONS = 5
+# A move larger than this changes the layout, so it needs user confirmation. Unit: mm.
+MAX_AUTO_MOVE_MM = 2000
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _args(step: Any) -> dict[str, Any]:
+    """`step.arguments ?? {}`. Reads only. Writes go to step["arguments"] directly."""
+    args = prop(step, "arguments")
+    return args if isinstance(args, dict) else {}
+
+
+def _depends(step: dict[str, Any]) -> list[str]:
+    """`step.depends_on ?? []`."""
+    return list(coalesce(prop(step, "depends_on"), []))
+
+
+def _find_index(steps: list[dict[str, Any]], tool: str) -> int:
+    """Array.findIndex: the first index with this tool, or -1."""
+    for i, step in enumerate(steps):
+        if step["tool"] == tool:
+            return i
+    return -1
+
+
+def _dimension(scene: dict[str, Any], component_id: str, name: str) -> dict[str, Any] | None:
+    """`scene.dimensions.find(d => d.component_id === componentId && d.name === name)`."""
+    for d in scene["dimensions"]:
+        if d.get("component_id") == component_id and d.get("name") == name:
+            return d
+    return None
+
+
+def _range_error(dim: dict[str, Any]) -> str | None:
+    label = f"{dim['component_id']}.{dim['name']}"
+    value = dim["value"]
+    if dim["source"] == "unknown":
+        # An unknown value is not used for modelling, so its range is not checked.
+        return None
+    if dim["unit"] == "mm" and not (value > 0 and value <= 100_000):
+        return f"{label} = {js_str(value)} mm 不合理，应大于 0 且不超过 100000"
+    if dim["unit"] == "deg" and not (abs(value) <= 360):
+        return f"{label} = {js_str(value)}° 超出 ±360°"
+    if dim["unit"] == "count" and not (is_js_integer(value) and 1 <= value <= 1000):
+        return f"{label} = {js_str(value)} 不是 1 到 1000 的整数"
+    return None
+
+
+def _numbers_in(text: Any) -> list[float]:
+    # JS: [...String(text ?? '').matchAll(/\d+(?:\.\d+)?/g)]. \d is ASCII in JS, so re.ASCII here.
+    source = "" if nullish(text) else js_str(text)
+    return [float(m) for m in re.findall(r"\d+(?:\.\d+)?", source, re.ASCII)]
+
+
+def _sanity_errors(scene: dict[str, Any]) -> list[str]:
+    """Machine-specific checks. Only the axial fan rotor has rules for now."""
+    errors: list[str] = []
+    if scene.get("machine_type") != "axial_fan_rotor":
+        return errors
+    fan = _dimension(scene, ASSEMBLY_ID, "fan_diameter")
+    hub = _dimension(scene, "Hub", "diameter")
+    if (
+        fan is not None
+        and hub is not None
+        and fan["source"] != "unknown"
+        and hub["source"] != "unknown"
+        and not (hub["value"] < fan["value"])
+    ):
+        errors.append(f"轮毂直径 {js_str(hub['value'])} mm 必须小于风扇直径 {js_str(fan['value'])} mm")
+    twist = _dimension(scene, "Blade", "twist_angle")
+    if twist is not None and twist["source"] != "unknown" and abs(twist["value"]) > 90:
+        errors.append(f"叶片扭转角 {js_str(twist['value'])}° 超出 ±90°")
+    return errors
+
+
+# ---------------------------------------------------------------- scene
+
+
+def check_scene(raw: Any, request: str = "", trusted: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any]:
+    """Check a MechanicalScene.
+
+    A `user_input` dimension must match a number in the user's request. A number that is not in
+    the request is downgraded to `estimated` and reported in `warnings`. `trusted` holds values
+    the user confirmed later in the conversation. They count as typed numbers.
+
+    Returns {"errors", "scene", "warnings"}. `scene` is None when there are errors.
+    """
+    errors = validate(SCENE_SCHEMA, raw)
+    if errors:
+        return {"errors": errors, "scene": None, "warnings": []}
+
+    scene = copy.deepcopy(raw)
+    warnings: list[str] = []
+    ids: set[str] = set()
+    for component in scene["components"]:
+        if component["id"] in ids:
+            errors.append(f"组件 id 重复：{component['id']}")
+        ids.add(component["id"])
+    if ASSEMBLY_ID in ids:
+        errors.append(f"组件 id 不能使用保留字 {ASSEMBLY_ID}")
+
+    seen: set[str] = set()
+    typed = _numbers_in(request) + [n for n in trusted if is_js_number(n)]
+    for dim in scene["dimensions"]:
+        if dim["component_id"] != ASSEMBLY_ID and dim["component_id"] not in ids:
+            errors.append(f"尺寸 {dim['name']} 引用了不存在的组件 {dim['component_id']}")
+        key = f"{dim['component_id']}.{dim['name']}"
+        if key in seen:
+            errors.append(f"尺寸重复：{key}")
+        seen.add(key)
+        problem = _range_error(dim)
+        if problem:
+            errors.append(problem)
+        # JS quirk: a value counts as typed when it is within 1e-9 of any typed number, so 24.0000000001 matches 24.
+        if dim["source"] == "user_input" and not any(abs(n - dim["value"]) < 1e-9 for n in typed):
+            dim["source"] = "estimated"
+            dim["confidence"] = min(dim["confidence"], 0.5)
+            warnings.append(
+                f"{key} = {js_str(dim['value'])} 标记为用户输入，但在用户原话里找不到这个数字，已降级为估算，需要确认"
+            )
+    for relation in scene["relations"]:
+        for end in (relation["from"], relation["to"]):
+            if end not in ids:
+                errors.append(f"关系 {relation['type']} 引用了不存在的组件 {end}")
+    errors.extend(_sanity_errors(scene))
+    return {"errors": errors, "scene": None if errors else scene, "warnings": warnings}
+
+
+def pending_confirmations(scene: dict[str, Any]) -> list[dict[str, Any]]:
+    """Dimensions whose source is `estimated` or `unknown`. An unknown value is reported as None (null in JSON)."""
+    return [
+        {
+            "component_id": d["component_id"],
+            "name": d["name"],
+            "unit": d["unit"],
+            "value": None if d["source"] == "unknown" else d["value"],
+            "source": d["source"],
+        }
+        for d in scene["dimensions"]
+        if d["source"] in NEEDS_CONFIRMATION
+    ]
+
+
+def apply_confirmations(scene: dict[str, Any], confirmations: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any]:
+    """Write user-confirmed values back to the scene and mark them `user_input`.
+
+    A confirmation for a dimension that is not in the scene is an error, so the user cannot add
+    dimensions the model did not list. Returns {"errors", "scene"}.
+    """
+    nxt = copy.deepcopy(scene)
+    errors: list[str] = []
+    for c in confirmations:
+        # JS quirk: `c?.component_id` is undefined for a non-object, and the message prints the word "undefined".
+        component_id = prop(c, "component_id")
+        name = prop(c, "name")
+        value = prop(c, "value")
+        key = f"{js_str(component_id)}.{js_str(name)}"
+        if (
+            not isinstance(component_id, str)
+            or not isinstance(name, str)
+            or not is_js_number(value)
+            or not math.isfinite(value)
+        ):
+            errors.append(f"确认项 {key} 格式不对，需要 component_id、name 和数值 value")
+            continue
+        existing = _dimension(nxt, component_id, name)
+        if existing is None:
+            errors.append(f"确认项 {key} 不在尺寸清单里。需要新增尺寸时请先重新分析，或在需求里写明")
+            continue
+        existing["value"] = value
+        existing["source"] = "user_input"
+        existing["confidence"] = 1
+        problem = _range_error(existing)
+        if problem:
+            errors.append(problem)
+    errors.extend(_sanity_errors(nxt))
+    return {"errors": errors, "scene": None if errors else nxt}
+
+
+# ---------------------------------------------------------------- plan
+
+
+def check_plan(raw: Any) -> dict[str, Any]:
+    """Check a CADPlan: schema, step references, dependency order, and the first and last steps.
+
+    Each step's arguments are checked against its tool contract in cad-tools.json. Those errors
+    carry the step id in their path, for example `s2.arguments.primitive_type`.
+    Returns {"errors", "plan"}. `plan` is None when there are errors.
+    """
+    errors = validate(PLAN_SCHEMA, raw)
+    if errors:
+        return {"errors": errors, "plan": None}
+    plan = copy.deepcopy(raw)
+    done: set[str] = set()
+    for index, step in enumerate(plan["steps"]):
+        step_id = step["step_id"]
+        if step_id in done:
+            errors.append(f"步骤 id 重复：{step_id}")
+        for dep in _depends(step):
+            if dep not in done:
+                errors.append(f"步骤 {step_id} 依赖 {dep}，但它不在前面的步骤里")
+        done.add(step_id)
+        contract = CAD_TOOLS.get(step["tool"])
+        if contract is not None:
+            errors.extend(validate(contract["arguments"], step["arguments"], f"{step_id}.arguments"))
+        if index == 0 and step["tool"] != "cad_create_document":
+            errors.append("第一步必须是 cad_create_document")
+        if index > 0 and step["tool"] == "cad_create_document":
+            errors.append(f"步骤 {step_id}：cad_create_document 只能出现一次，且必须是第一步")
+
+    tools = [s["tool"] for s in plan["steps"]]
+    if "cad_validate" not in tools:
+        errors.append("计划必须包含 cad_validate 步骤")
+    if plan["exports"] and "cad_export" not in tools:
+        errors.append("计划声明了导出格式，但没有 cad_export 步骤")
+    last_validate = max((i for i, t in enumerate(tools) if t == "cad_validate"), default=-1)
+    # JS quirk: with no cad_export, the JS code uses Infinity as the export index, so the order check never fails.
+    first_export = tools.index("cad_export") if "cad_export" in tools else math.inf
+    if last_validate > first_export:
+        errors.append("cad_validate 必须在 cad_export 之前")
+    return {"errors": errors, "plan": None if errors else plan}
+
+
+# ---------------------------------------------------------------- normalization
+
+
+def component_names_by_id(plan: dict[str, Any]) -> dict[str, list[str]]:
+    """Map each scene component id to its FreeCAD component names.
+
+    Only names listed in a cad_assemble step count. A pattern's source component is left out,
+    because the pattern replaces it in the assembly.
+    """
+    # Lists instead of sets: a JS Set accepts any value, but a Python set rejects unhashable ones.
+    assembled: list[Any] = []
+    for step in plan["steps"]:
+        if step["tool"] == "cad_assemble":
+            assembled.extend(coalesce(prop(_args(step), "components"), []))
+    pattern_sources: list[Any] = [
+        prop(_args(step), "source_component")
+        for step in plan["steps"]
+        if step["tool"] in ("cad_create_pattern", "cad_create_linear_pattern")
+    ]
+
+    by_id: dict[str, list[str]] = {}
+    for step in plan["steps"]:
+        component_id = prop(step, "component_id")
+        if step["tool"] not in GEOMETRY_TOOLS or not isinstance(component_id, str):
+            continue
+        args = _args(step)
+        # JS quirk: a pattern without component_name gets "<source>_Pattern". A missing source gives "undefined_Pattern".
+        default_name = (
+            f"{js_str(prop(args, 'source_component'))}_Pattern" if step["tool"] == "cad_create_pattern" else MISSING
+        )
+        name = coalesce(prop(args, "component_name"), default_name)
+        if not isinstance(name, str) or name not in assembled or name in pattern_sources:
+            continue
+        by_id.setdefault(component_id, []).append(name)
+    return by_id
+
+
+def expected_solids(steps: list[dict[str, Any]], target: Any = None) -> int | None:
+    """Work out the solid count the validation target should have, from the steps before it.
+
+    Returns None when the count cannot be known. That happens when a cad_modify_component step
+    appears, because it can change the geometry. Fuse results are also not counted, because they
+    depend on whether the shapes intersect. `target` is the component to check. When it is absent,
+    the last component created is used, as in FreeCAD.
+    """
+    solids: dict[Any, Any] = {}
+    final: Any = MISSING
+    for step in steps:
+        args = _args(step)
+        tool = step["tool"]
+        if tool == "cad_modify_component":
+            return None
+        if tool in ("cad_create_primitive", "cad_create_blade"):
+            name = prop(args, "component_name")
+            solids[name] = 1
+            final = name
+        elif tool in ("cad_create_pattern", "cad_create_linear_pattern"):
+            suffix = "_Pattern" if tool == "cad_create_pattern" else "_LinearPattern"
+            # JS quirk: the template uses the source_component text, so a missing source gives "undefined_Pattern".
+            name = coalesce(prop(args, "component_name"), f"{js_str(prop(args, 'source_component'))}{suffix}")
+            source = solids.get(prop(args, "source_component"))
+            count = prop(args, "count")
+            solids[name] = source * count if is_js_integer(source) and is_js_integer(count) else None
+            final = name
+        elif tool == "cad_assemble":
+            parts = [solids.get(n) for n in coalesce(prop(args, "components"), [])]
+            mode = coalesce(prop(args, "mode"), "fuse")
+            # compound adds the parts up. fuse depends on the geometry, so its count is unknown.
+            total = sum(parts) if mode == "compound" and all(is_js_integer(p) for p in parts) else None
+            assembly_name = prop(args, "assembly_name")
+            solids[assembly_name] = total
+            final = assembly_name
+    count = solids.get(coalesce(target, final))
+    return int(count) if is_js_integer(count) and count >= 1 else None
+
+
+def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Add the checks the model tends to forget, from the scene and from the plan's own rules.
+
+    Returns {"plan", "notes"}. `notes` lists each change in plain text for people to read.
+      1. Overall length from the scene's assembly.overall_length.
+      2. The `contains` relation becomes an expect_within check.
+      3. Expectations at plan level are copied onto the validation step, so it carries them.
+      4. Preview moves before validation, and validation depends on it. A preview is added when
+         none exists.
+      5. Expected solid count is derived from the steps (see expected_solids).
+      6. GLB is appended to the exports. GLB is for the viewer, not a deliverable.
+    """
+    nxt = copy.deepcopy(plan)
+    notes: list[str] = []
+    by_id = component_names_by_id(nxt)
+    steps = nxt["steps"]
+    validate_idx = _find_index(steps, "cad_validate")
+    # JS quirk: `steps[-1]` is undefined in JS when there is no validate step. Python would return the
+    # last step, so the lookup is guarded here.
+    validate_step = steps[validate_idx] if validate_idx >= 0 else None
+    validation = nxt["validation"]
+
+    overall = None
+    if scene is not None:
+        overall = next(
+            (
+                d
+                for d in coalesce(scene.get("dimensions"), [])
+                if d["component_id"] == ASSEMBLY_ID
+                and d["name"] == "overall_length"
+                and d["unit"] == "mm"
+                and d["source"] != "unknown"
+            ),
+            None,
+        )
+    if overall is not None and validate_step is not None and prop(validation, "expect_length_mm") is MISSING:
+        validation["expect_length_mm"] = overall["value"]
+        validate_step["arguments"]["expect_length_mm"] = overall["value"]
+        notes.append(f"补充总长校验：{js_str(overall['value'])} mm")
+
+    # Each container collects the component ids it contains.
+    containers: dict[str, list[str]] = {}
+    if scene is not None:
+        for relation in coalesce(scene.get("relations"), []):
+            if relation["type"] != "contains":
+                continue
+            containers.setdefault(relation["from"], []).append(relation["to"])
+    if validate_step is not None and not js_truthy(prop(validation, "expect_within")):
+        for container_id, inside in containers.items():
+            container = by_id.get(container_id)
+            components = list(dict.fromkeys(name for inner_id in inside for name in by_id.get(inner_id, [])))
+            if not container or not components:
+                continue
+            spec = {"container": container, "components": components}
+            # The same object is stored in both places, as in the JS code. Nothing below mutates it.
+            validation["expect_within"] = spec
+            validate_step["arguments"]["expect_within"] = spec
+            notes.append(f"补充包含检查：{len(components)} 个部件必须在 {'、'.join(container)} 范围内")
+            break  # Only one container is supported for now (the casing).
+
+    if validate_step is not None:
+        derived = expected_solids(steps[:validate_idx], prop(validate_step["arguments"], "component_name"))
+        if derived is not None:
+            written = coalesce(prop(validate_step["arguments"], "expect_solids"), prop(validation, "expect_solids"))
+            if not strict_equal(written, derived):
+                notes.append(
+                    f"校正实体数期望：{js_str(coalesce(written, '未写'))} -> {js_str(derived)}（按计划的阵列展开后推算）"
+                )
+            validation["expect_solids"] = derived
+            validate_step["arguments"]["expect_solids"] = derived
+        # Copy plan-level expectations onto the validation step, unless the step sets them itself.
+        for field in ("expect_solids", "expect_bbox_diameter_mm", "bbox_tolerance_ratio"):
+            if prop(validation, field) is not MISSING and prop(validate_step["arguments"], field) is MISSING:
+                validate_step["arguments"][field] = validation[field]
+
+    # Move the preview before validation, so validation can depend on it.
+    render_idx = _find_index(steps, "cad_render_preview")
+    if render_idx > validate_idx >= 0:
+        render = steps.pop(render_idx)
+        before = steps[validate_idx - 1] if validate_idx >= 1 else None
+        render["depends_on"] = [before["step_id"]] if before is not None else []
+        steps.insert(validate_idx, render)
+        moved = next(s for s in steps if s["tool"] == "cad_validate")
+        moved["depends_on"] = list(
+            dict.fromkeys([d for d in _depends(moved) if d != render["step_id"]] + [render["step_id"]])
+        )
+        notes.append("预览调整到校验之前")
+
+    # Without a preview step, add one for the self-review gate. It renders the assembly.
+    if not any(s["tool"] == "cad_render_preview" for s in steps) and validate_idx >= 0:
+        document = prop(steps[0]["arguments"], "document")
+        step_id = "render_preview"
+        while any(s["step_id"] == step_id for s in steps):
+            step_id += "_"
+        before = steps[validate_idx - 1] if validate_idx >= 1 else None
+        arguments: dict[str, Any] = {}
+        # JS quirk: JS writes `document: undefined` here, and JSON drops it. Python leaves the key out.
+        if document is not MISSING:
+            arguments["document"] = document
+        arguments["views"] = ["iso", "front", "side", "top"]
+        steps.insert(
+            validate_idx,
+            {
+                "step_id": step_id,
+                "tool": "cad_render_preview",
+                "arguments": arguments,
+                "depends_on": [before["step_id"]] if before is not None else [],
+                "note": "预览自评需要的图（代码补充）",
+            },
+        )
+        moved = next(s for s in steps if s["tool"] == "cad_validate")
+        moved["depends_on"] = list(dict.fromkeys(_depends(moved) + [step_id]))
+        notes.append("补充预览步骤")
+
+    # GLB is for the viewer, not a deliverable, so it is always added.
+    export_step = next((s for s in steps if s["tool"] == "cad_export"), None)
+    if export_step is not None and "GLB" not in export_step["arguments"]["formats"]:
+        export_step["arguments"]["formats"] = [*export_step["arguments"]["formats"], "GLB"]
+        notes.append("追加 GLB（右侧按部件查看用）")
+    if "GLB" not in nxt["exports"]:
+        nxt["exports"] = [*nxt["exports"], "GLB"]
+    return {"plan": nxt, "notes": notes}
+
+
+# ---------------------------------------------------------------- replanning
+
+
+def _produced_name(step: dict[str, Any]) -> str | None:
+    """The FreeCAD component name a step produces. A pattern without component_name uses the default name."""
+    args = _args(step)
+    if isinstance(prop(args, "component_name"), str):
+        return args["component_name"]
+    if step["tool"] == "cad_create_pattern":
+        return f"{js_str(prop(args, 'source_component'))}_Pattern"
+    if step["tool"] == "cad_create_linear_pattern":
+        return f"{js_str(prop(args, 'source_component'))}_LinearPattern"
+    return None
+
+
+def plan_facts(plan: dict[str, Any]) -> dict[str, Any]:
+    """Facts in a plan that decide the final model and how it is accepted.
+
+    Returns {"key_of", "parts", "validation"}:
+      key_of: maps a FreeCAD component name to its scene component id. A name with no id maps to
+              itself. A component renamed between plans therefore does not count as removed.
+      parts: the direct parts of the last cad_assemble step.
+      validation: the plan-level validation merged with the validate step's arguments. The step's
+                  arguments win, because they are what runs.
+    """
+    id_by_name: dict[str, str] = {}
+    for step in plan["steps"]:
+        name = _produced_name(step)
+        if not isinstance(name, str):
+            continue
+        # A pattern without component_id takes its source's id, so renaming the pattern is not a change.
+        component_id = coalesce(prop(step, "component_id"), id_by_name.get(prop(_args(step), "source_component")))
+        if isinstance(component_id, str):
+            id_by_name[name] = component_id
+    assemble = next((s for s in reversed(plan["steps"]) if s["tool"] == "cad_assemble"), None)
+    validate_step = next((s for s in plan["steps"] if s["tool"] == "cad_validate"), None)
+    validate_args = _args(validate_step) if validate_step is not None else {}
+    return {
+        "key_of": lambda name: id_by_name.get(name, name),
+        "parts": coalesce(prop(_args(assemble), "components"), []) if assemble is not None else [],
+        "validation": {**coalesce(plan.get("validation"), {}), **validate_args},
+    }
+
+
+def _change(diff: dict[str, list[Any]]) -> str:
+    parts = []
+    if diff["removed"]:
+        parts.append(f"减少 {'、'.join(js_str(x) for x in diff['removed'])}")
+    if diff["added"]:
+        parts.append(f"增加 {'、'.join(js_str(x) for x in diff['added'])}")
+    return "；".join(parts)
+
+
+def diff_plans(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """Differences between two plans, one line of text each. Returns [] when nothing changed.
+
+    Replanning can quietly change the parts and the acceptance rules. The operator needs to see
+    those changes to judge whether the model still meets the request.
+    """
+    a = plan_facts(before)
+    b = plan_facts(after)
+
+    def compare(list_a: list[Any], list_b: list[Any]) -> dict[str, list[Any]]:
+        return {
+            "removed": [n for n in list_a if not any(strict_equal(b["key_of"](m), a["key_of"](n)) for m in list_b)],
+            "added": [m for m in list_b if not any(strict_equal(a["key_of"](n), b["key_of"](m)) for n in list_a)],
+        }
+
+    lines: list[str] = []
+    parts = compare(a["parts"], b["parts"])
+    if parts["removed"] or parts["added"]:
+        lines.append(f"装配部件 {len(a['parts'])} -> {len(b['parts'])} 个：{_change(parts)}")
+
+    for field, label in VALIDATION_FIELDS:
+        va = prop(a["validation"], field)
+        vb = prop(b["validation"], field)
+        if not object_is(va, vb):
+            lines.append(f"{label}：{js_str(coalesce(va, '未设'))} -> {js_str(coalesce(vb, '未设'))}")
+
+    within_a = prop(a["validation"], "expect_within")
+    within_b = prop(b["validation"], "expect_within")
+    if js_truthy(within_a) and not js_truthy(within_b):
+        lines.append("包含检查：新计划取消了")
+    elif not js_truthy(within_a) and js_truthy(within_b):
+        lines.append("包含检查：新计划新增")
+    elif js_truthy(within_a) and js_truthy(within_b):
+        container = compare(within_a["container"], within_b["container"])
+        if container["removed"] or container["added"]:
+            lines.append(
+                f"包含检查的容器：{'、'.join(within_a['container'])} -> {'、'.join(within_b['container'])}"
+            )
+        inside = compare(within_a["components"], within_b["components"])
+        if inside["removed"] or inside["added"]:
+            lines.append(
+                f"包含检查的部件 {len(within_a['components'])} -> {len(within_b['components'])} 个：{_change(inside)}"
+            )
+    return lines
+
+
+# ---------------------------------------------------------------- repair and review
+
+
+def _guarded_changes(original: dict[str, Any], nxt: dict[str, Any], tunable: frozenset[str]) -> list[str]:
+    """Reasons a retry_step needs user confirmation, based on which arguments changed."""
+    reasons: list[str] = []
+    for key in dict.fromkeys([*original.keys(), *nxt.keys()]):
+        old = prop(original, key)
+        new = prop(nxt, key)
+        if same_value(old, new):
+            continue
+        if key == "overwrite" and strict_equal(new, True):
+            reasons.append("要覆盖已有文件，需要用户确认")
+        elif key not in tunable:
+            reasons.append(f"改动了 {key}（{show_json(old)} -> {show_json(new)}），这不是可以自行调整的内部参数")
+    return reasons
+
+
+def check_repair(raw: Any, *, failed_step: dict[str, Any], document: str) -> dict[str, Any]:
+    """Check a CADRepair proposal for a failed step.
+
+    Changes that alter user-given values, relax a validation expectation, or overwrite a file are
+    detected here and force needs_user. The model's own flag does not decide that.
+    Returns {"errors", "repair"}. `repair.reasons` lists why the user must confirm.
+    `repair` is None when there are errors.
+    """
+    errors = validate(REPAIR_SCHEMA, raw)
+    if errors:
+        return {"errors": errors, "repair": None}
+    repair = copy.deepcopy(raw)
+    # The schema does not allow null here, so None means the key is absent (JS: undefined).
+    retry = repair.get("retry_step")
+    actions = repair["actions"]
+    if len(actions) > MAX_REPAIR_ACTIONS:
+        errors.append(f"actions 最多 {MAX_REPAIR_ACTIONS} 项")
+    has_action = len(actions) > 0 or retry is not None
+    if repair["can_auto_repair"] and not has_action:
+        errors.append("can_auto_repair 为 true 时必须给出 actions 或 retry_step")
+    if not repair["can_auto_repair"] and has_action:
+        errors.append("can_auto_repair 为 false 时不能给出 actions 和 retry_step，原因写在 diagnosis 里")
+
+    reasons: list[str] = []
+    if retry is not None:
+        if retry["step_id"] != failed_step["step_id"]:
+            errors.append(f"retry_step.step_id 必须是失败的步骤 {failed_step['step_id']}，实际是 {retry['step_id']}")
+        contract = CAD_TOOLS[failed_step["tool"]]
+        errors.extend(validate(contract["arguments"], retry["arguments"], "retry_step.arguments"))
+        retry_document = prop(retry["arguments"], "document")
+        if retry_document is not MISSING and not strict_equal(retry_document, document):
+            errors.append(f"retry_step.arguments.document 必须是 {js_str(document)}")
+        if not errors:
+            if same_value(retry["arguments"], failed_step["arguments"]):
+                errors.append("retry_step 的参数与失败时完全相同，等于没有修复")
+            else:
+                reasons.extend(_guarded_changes(failed_step["arguments"], retry["arguments"], TUNABLE_ARGUMENTS))
+
+    for i, action in enumerate(actions):
+        path = f"actions[{i}].arguments"
+        args = action["arguments"]
+        errors.extend(validate(CAD_TOOLS[action["tool"]]["arguments"], args, path))
+        # JS quirk: unlike retry_step, a missing document is an error here, because undefined !== document.
+        if not strict_equal(prop(args, "document"), document):
+            errors.append(f"{path}.document 必须是 {js_str(document)}")
+        if action["tool"] == "cad_move_component":
+            # A move keeps the user's dimensions, so the model may do it. A large move, or one off the axis,
+            # changes the layout and needs confirmation.
+            offset = coalesce(prop(args, "offset"), {})
+            x = coalesce(prop(offset, "x"), 0)
+            y = coalesce(prop(offset, "y"), 0)
+            z = coalesce(prop(offset, "z"), 0)
+            distance = math.hypot(x, y, z)
+            if distance > MAX_AUTO_MOVE_MM:
+                reasons.append(f"要把组件挪动 {js_round(distance)} mm，位移太大，需要用户确认")
+            if abs(x) > 0 or abs(y) > 0:
+                reasons.append("要把组件挪离轴线（X 或 Y 方向），破坏同轴，需要用户确认")
+            # JS quirk: `return` in the forEach callback skips the parameter checks below for a move.
+            continue
+        component_name = prop(args, "component_name")
+        if component_name == "Params":
+            reasons.append("要改全局参数（Params），其中可能有用户给定的尺寸")
+        for key in coalesce(prop(args, "parameters"), {}):
+            if component_name != "Params" and key not in TUNABLE_PROPERTIES:
+                reasons.append(f"要改组件 {js_str(component_name)} 的 {key}，这不是可以自行调整的内部参数")
+
+    if errors:
+        return {"errors": errors, "repair": None}
+
+    needs_user = repair.get("needs_user") is True or len(reasons) > 0
+    repair["needs_user"] = needs_user
+    repair["reasons"] = list(dict.fromkeys(reasons))
+    if needs_user and not js_truthy(prop(repair, "user_question")):
+        # JS quirk: `||` falls back to the diagnosis when the joined reasons are empty.
+        repair["user_question"] = f"修复需要你确认：{'；'.join(repair['reasons']) or repair['diagnosis']}。是否同意？"
+    return {"errors": errors, "repair": repair}
+
+
+def check_review(raw: Any) -> dict[str, Any]:
+    """Check a CADReview. The verdict must agree with the issue list.
+
+    Returns {"errors", "review"}. `review` is None when there are errors.
+    """
+    errors = validate(REVIEW_SCHEMA, raw)
+    if errors:
+        return {"errors": errors, "review": None}
+    major = [issue for issue in raw["issues"] if issue["severity"] == "major"]
+    if raw["matches"] and major:
+        errors.append("matches 为 true，但 issues 里有 major 问题，两者矛盾")
+    if not raw["matches"] and len(raw["issues"]) == 0:
+        errors.append("matches 为 false 时必须在 issues 里写明问题")
+    return {"errors": errors, "review": None if errors else copy.deepcopy(raw)}
