@@ -1,0 +1,97 @@
+"""Runtime settings, read from environment variables only (doc section 9).
+
+Secrets are typed as ``SecretStr`` so ``repr``, ``str`` and JSON dumps show
+``**********``. Call ``.get_secret_value()`` only at the point where the value is
+sent to a service. Never log a settings object or a secret field.
+
+Required variables default to empty values here so that the app can start
+(for example, ``/healthz``) and tests can build a ``Settings`` without a full
+environment. ``missing_required()`` lists the empty ones for startup checks.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REQUIRED_FIELDS: tuple[str, ...] = (
+    "llm_base_url",
+    "llm_model",
+    "llm_api_key",
+    "e2b_domain",
+    "e2b_api_key",
+    "sandbox_tool",
+    "database_url",
+    "cos_bucket",
+    "cos_region",
+    "cos_secret_id",
+    "cos_secret_key",
+)
+
+SECRET_FIELDS: tuple[str, ...] = (
+    "llm_api_key",
+    "e2b_api_key",
+    "database_url",
+    "cos_secret_id",
+    "cos_secret_key",
+)
+
+
+class Settings(BaseSettings):
+    """Application settings. Field names map to upper-case env vars (e.g. LLM_BASE_URL)."""
+
+    # No env_file: secrets come from the process environment only.
+    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+
+    # LLM gateway (OpenAI-compatible).
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: SecretStr = SecretStr("")
+    llm_provider: Literal["kimi", "deepseek"] = "kimi"
+
+    # Tencent Cloud Agent sandbox.
+    e2b_domain: str = ""
+    e2b_api_key: SecretStr = SecretStr("")
+    sandbox_tool: str = ""
+
+    # PostgreSQL connection string. It contains a password, so it is masked too.
+    database_url: SecretStr = SecretStr("")
+
+    # Tencent Cloud COS object storage.
+    cos_bucket: str = ""
+    cos_region: str = ""
+    cos_secret_id: SecretStr = SecretStr("")
+    cos_secret_key: SecretStr = SecretStr("")
+
+    # Timeout for one FreeCAD job, in seconds.
+    aicad_job_timeout: int = Field(default=600, gt=0)
+
+    # Raw value of ai_cad_thinking. Only "enabled" turns thinking on (see thinking_enabled).
+    ai_cad_thinking: str = ""
+
+    @property
+    def thinking_enabled(self) -> bool:
+        """True when ai_cad_thinking is "enabled" (case-insensitive, surrounding spaces ignored)."""
+        return self.ai_cad_thinking.strip().lower() == "enabled"
+
+    def missing_required(self) -> list[str]:
+        """Return the names of required variables that are empty. Secret values are not returned."""
+        missing: list[str] = []
+        for name in REQUIRED_FIELDS:
+            value = getattr(self, name)
+            if isinstance(value, SecretStr):
+                empty = not value.get_secret_value()
+            else:
+                empty = not value
+            if empty:
+                missing.append(name.upper())
+        return missing
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the process-wide settings, read once from the environment."""
+    return Settings()
