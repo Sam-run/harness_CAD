@@ -953,3 +953,48 @@ def test_plan_task_normalizes_expected_solids(harness: Harness, monkeypatch: pyt
     validate = next(step for step in status["plan"]["steps"] if step["tool"] == "cad_validate")
     assert validate["arguments"]["expect_solids"] == 2
     assert status["plan"]["validation"]["expect_solids"] == 2
+
+
+def test_plan_task_applies_fallbacks_for_invalid_model_output(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型输出含非法装配约束（contains）时，兜底删除它，规划仍然成功。
+
+    回归：真实运行中两次都因为 assembly_constraints 类型不合法而整次失败。
+    """
+    from app.api import build as build_api
+    from app.llm.agents import AgentResult
+
+    plan = _mini_plan()
+    plan["assembly_constraints"] = [{"type": "contains", "components": ["A", "B"]}]
+
+    async def fake_create_plan(*, scene: Any, request: str, settings: Any = None) -> AgentResult:
+        return AgentResult(value=plan, warnings=(), attempts=1, input_tokens=0, output_tokens=0)
+
+    monkeypatch.setattr(build_api, "create_plan", fake_create_plan)
+
+    client = harness.client
+    sid = create_session(client)
+    harness.db.messages.append(
+        {"id": 1, "session_id": sid, "role": "user", "content": "x", "tool_calls": None, "created_at": "2026-12-02T00:00:00Z"}
+    )
+    harness.db.messages.append(
+        {
+            "id": 2,
+            "session_id": sid,
+            "role": "assistant",
+            "content": json.dumps({"machine_type": "test", "components": [], "dimensions": [], "relations": []}),
+            "tool_calls": None,
+            "created_at": "2026-12-02T00:00:01Z",
+        }
+    )
+
+    submit = client.post(f"/api/sessions/{sid}/plan")
+    assert submit.status_code == 202, submit.text
+    task_id = submit.json()["task_id"]
+    for _ in range(200):
+        status = client.get(f"/api/sessions/{sid}/build/{task_id}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.01)
+
+    assert status["status"] == "completed", status
+    assert "assembly_constraints" not in status["plan"]

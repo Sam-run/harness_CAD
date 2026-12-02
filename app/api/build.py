@@ -27,6 +27,7 @@ from app.sandbox.client import SandboxError
 from app.sandbox.ssh import NodeTarget, SshSandboxClient
 from app.services import node_jobs
 from app.services.analysis_jobs import COMPLETED, FAILED, AnalysisTaskRegistry
+from app.services.plan_fallbacks import fill_scene_defaults, filter_assembly_constraints
 
 router = APIRouter(prefix="/api/sessions", tags=["build"])
 
@@ -140,13 +141,17 @@ async def create_plan_task(
     registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
 
     async def work() -> dict[str, Any]:
-        result = await create_plan(scene=scene, request=request_text, settings=settings)
-        checked = check_plan(result.value)
+        # 代码兜底 1：Scene 里不可用的尺寸补成估算的正值，避免模型把 0 原样写进工具参数。
+        filled_scene, _ = fill_scene_defaults(scene)
+        result = await create_plan(scene=filled_scene, request=request_text, settings=settings)
+        # 代码兜底 2：装配约束只保留 coaxial、fixed、offset，去掉 contains 等关系。
+        candidate, _ = filter_assembly_constraints(result.value)
+        checked = check_plan(candidate)
         if checked["errors"]:
             raise _PlanInvalid()
         # check_plan 只校验，不改写。normalize_plan 按计划的阵列展开推算实体数期望值，
         # 并补上包含检查。跳过它会让模型写的错误期望原样进入节点。
-        return normalize_plan(checked["plan"], scene)["plan"]
+        return normalize_plan(checked["plan"], filled_scene)["plan"]
 
     record = registry.start(session_id, work, _plan_fail_message, kind="plan")
     return {"task_id": record.task_id, "status": record.status}
