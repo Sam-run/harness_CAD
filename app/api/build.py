@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import SessionId, SessionRepo, SettingsDep, require_active_session
 from app.config import Settings
-from app.contracts import check_plan
+from app.contracts import check_plan, normalize_plan
 from app.llm.agents import create_plan
 from app.llm.errors import LLMError
 from app.sandbox.client import SandboxError
@@ -144,7 +144,9 @@ async def create_plan_task(
         checked = check_plan(result.value)
         if checked["errors"]:
             raise _PlanInvalid()
-        return checked["plan"]
+        # check_plan 只校验，不改写。normalize_plan 按计划的阵列展开推算实体数期望值，
+        # 并补上包含检查。跳过它会让模型写的错误期望原样进入节点。
+        return normalize_plan(checked["plan"], scene)["plan"]
 
     record = registry.start(session_id, work, _plan_fail_message, kind="plan")
     return {"task_id": record.task_id, "status": record.status}

@@ -851,3 +851,105 @@ def test_plan_task_is_scoped_to_its_session(harness: Harness) -> None:
     response = client.get(f"/api/sessions/{second}/build/{record.task_id}")
 
     assert response.status_code == 404
+
+
+def _mini_plan() -> dict[str, Any]:
+    """与 tests/unit/test_contracts.py 的 sample_plan 同构的小计划：两个圆柱装配，期望 2 个实体。"""
+    return {
+        "plan_id": "mini",
+        "machine_type": "test",
+        "units": "mm",
+        "steps": [
+            {"step_id": "S1", "tool": "cad_create_document", "arguments": {"document": "Mini"}},
+            {
+                "step_id": "S2",
+                "tool": "cad_create_primitive",
+                "arguments": {
+                    "document": "Mini",
+                    "component_name": "A",
+                    "primitive_type": "cylinder",
+                    "parameters": {"radius": 5, "height": 10},
+                },
+            },
+            {
+                "step_id": "S3",
+                "tool": "cad_create_primitive",
+                "arguments": {
+                    "document": "Mini",
+                    "component_name": "B",
+                    "primitive_type": "cylinder",
+                    "parameters": {"radius": 3, "height": 10},
+                },
+            },
+            {
+                "step_id": "S4",
+                "tool": "cad_assemble",
+                "arguments": {
+                    "document": "Mini",
+                    "assembly_name": "MiniAssembly",
+                    "components": ["A", "B"],
+                    "mode": "compound",
+                },
+            },
+            {
+                "step_id": "S5",
+                "tool": "cad_validate",
+                "arguments": {"document": "Mini", "component_name": "MiniAssembly", "expect_solids": 5},
+            },
+            {"step_id": "S6", "tool": "cad_export", "arguments": {"document": "Mini", "formats": ["FCStd"]}},
+        ],
+        "validation": {"expect_solids": 5},
+        "exports": ["FCStd"],
+    }
+
+
+def test_plan_task_normalizes_expected_solids(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """规划必须经过 normalize_plan：模型写错的 expect_solids 要被校正为按装配推算的值（2）。
+
+    回归：之前 build 路由只调用了 check_plan，错误期望原样进入节点，建模校验失败。
+    """
+    from app.api import build as build_api
+    from app.llm.agents import AgentResult
+
+    async def fake_create_plan(*, scene: Any, request: str, settings: Any = None) -> AgentResult:
+        return AgentResult(value=_mini_plan(), warnings=(), attempts=1, input_tokens=0, output_tokens=0)
+
+    monkeypatch.setattr(build_api, "create_plan", fake_create_plan)
+
+    client = harness.client
+    sid = create_session(client)
+    # 规划需要最近一条助手消息里的分析结果（Scene JSON），这里直接写入 FakeDb
+    harness.db.messages.append(
+        {
+            "id": 1,
+            "session_id": sid,
+            "role": "user",
+            "content": "做一个小装配",
+            "tool_calls": None,
+            "created_at": "2026-12-02T00:00:00Z",
+        }
+    )
+    harness.db.messages.append(
+        {
+            "id": 2,
+            "session_id": sid,
+            "role": "assistant",
+            "content": json.dumps({"machine_type": "test", "components": [], "dimensions": [], "relations": []}),
+            "tool_calls": None,
+            "created_at": "2026-12-02T00:00:01Z",
+        }
+    )
+
+    submit = client.post(f"/api/sessions/{sid}/plan")
+    assert submit.status_code == 202, submit.text
+    task_id = submit.json()["task_id"]
+    for _ in range(200):
+        status = client.get(f"/api/sessions/{sid}/build/{task_id}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.01)
+
+    assert status["status"] == "completed", status
+    validate = next(step for step in status["plan"]["steps"] if step["tool"] == "cad_validate")
+    assert validate["arguments"]["expect_solids"] == 2
+    assert status["plan"]["validation"]["expect_solids"] == 2
