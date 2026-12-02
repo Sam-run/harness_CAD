@@ -1,0 +1,738 @@
+"""HTTP 路由测试：会话、附件上传、看图分析、启动降级和错误映射。
+
+全部使用假对象：内存数据库（按 SQL 片段分派）、内存 COS、假的分析函数。不访问网络和数据库，
+也不读取真实环境变量。Settings 用 model_construct 创建，不经过环境变量解析。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+import app.main as app_main
+from app.api import analysis
+from app.api.deps import (
+    DB_CONNECT_FAILED_MESSAGE,
+    DB_NOT_CONFIGURED_MESSAGE,
+    DB_SCHEMA_FAILED_MESSAGE,
+    DB_UNAVAILABLE_MESSAGE,
+    STORAGE_REQUEST_FAILED_MESSAGE,
+)
+from app.config import Settings
+from app.db.pool import DbError
+from app.llm.errors import LLMError
+from app.main import create_app
+from app.storage.attachments import attachment_id
+from app.storage.errors import ObjectNotFound, StorageError
+
+FAKE_KEY = "sk-fake-test-key-0001"
+FAKE_DSN = "postgresql://fake-user:fake-pass@fake-host:5432/fake-db"
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+PNG_2 = b"\x89PNG\r\n\x1a\n" + b"\x01" * 32
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+SESSION_ID_RE = re.compile(r"^sess-[0-9a-f]{16}$")
+
+
+# ---------------------------------------------------------------- 假对象
+
+
+class FakeDb:
+    """按 SQL 片段分派的内存数据库，只实现路由用到的查询。fail_on 让指定的 SQL 抛出异常。"""
+
+    def __init__(self) -> None:
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.messages: list[dict[str, Any]] = []
+        self.attachments: dict[str, dict[str, Any]] = {}
+        self.fail_on: dict[str, Exception] = {}
+        self.closed = False
+        self._message_id = 0
+
+    def _check(self, query: str) -> None:
+        for fragment, exc in self.fail_on.items():
+            if fragment in query:
+                raise exc
+
+    async def fetchrow(self, query: str, *args: Any) -> Any:
+        self._check(query)
+        if "INSERT INTO sessions" in query:
+            session_id, title, sandbox_tool = args
+            row = {
+                "id": session_id,
+                "title": title,
+                "sandbox_id": None,
+                "sandbox_tool": sandbox_tool,
+                "sandbox_state": None,
+                "created_at": NOW,
+                "deleted_at": None,
+            }
+            self.sessions[session_id] = row
+            return dict(row)
+        if "FROM sessions WHERE id = $1" in query:
+            row = self.sessions.get(args[0])
+            return dict(row) if row is not None else None
+        if "INSERT INTO messages" in query:
+            session_id, role, content, tool_calls = args
+            self._message_id += 1
+            row = {
+                "id": self._message_id,
+                "session_id": session_id,
+                "role": role,
+                "content": content,
+                "tool_calls": tool_calls,
+                "created_at": NOW,
+            }
+            self.messages.append(row)
+            return dict(row)
+        raise AssertionError(f"未处理的 fetchrow：{query[:60]}")
+
+    async def fetchval(self, query: str, *args: Any) -> Any:
+        self._check(query)
+        if "UPDATE sessions SET deleted_at" in query:
+            row = self.sessions.get(args[0])
+            if row is None:
+                return None
+            if row["deleted_at"] is None:
+                row["deleted_at"] = NOW
+            return row["id"]
+        raise AssertionError(f"未处理的 fetchval：{query[:60]}")
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        self._check(query)
+        if "FROM sessions" in query and "deleted_at IS NULL" in query:
+            return [dict(r) for r in self.sessions.values() if r["deleted_at"] is None]
+        if "FROM messages" in query:
+            return [dict(m) for m in self.messages if m["session_id"] == args[0]]
+        raise AssertionError(f"未处理的 fetch：{query[:60]}")
+
+    async def execute(self, query: str, *args: Any) -> str:
+        self._check(query)
+        if "INSERT INTO attachments" in query:
+            attachment_id_value, cos_key, media_type, size = args
+            self.attachments.setdefault(
+                attachment_id_value,
+                {"id": attachment_id_value, "cos_key": cos_key, "media_type": media_type, "size": size},
+            )
+            return "INSERT 0 1"
+        raise AssertionError(f"未处理的 execute：{query[:60]}")
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeStorage:
+    """内存 COS。记录写入的键，不发出网络请求。"""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[bytes, str]] = {}
+        self.put_keys: list[str] = []
+        self.fail_get: Exception | None = None
+        self.fail_put: Exception | None = None
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
+        if self.fail_put is not None:
+            raise self.fail_put
+        self.put_keys.append(key)
+        self.objects[key] = (bytes(data), content_type)
+
+    def get_bytes(self, key: str) -> bytes:
+        if self.fail_get is not None:
+            raise self.fail_get
+        if key not in self.objects:
+            raise ObjectNotFound("COS 中没有这个对象")
+        return self.objects[key][0]
+
+
+class FakeAnalyzer:
+    """替代 analyze_scene。记录每次调用的参数，返回预设的结果或抛出预设的异常。"""
+
+    def __init__(self, value: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+        self.value = value if value is not None else {"parts": [{"name": "flange"}]}
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, *, request: str, images: Any = (), settings: Any = None) -> Any:
+        self.calls.append({"request": request, "images": list(images), "settings": settings})
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(value=self.value)
+
+
+def make_settings(*, database: bool = True, llm: bool = True) -> Settings:
+    """构造 Settings，不读取环境变量。"""
+    return Settings.model_construct(
+        llm_base_url="https://kimi.example.invalid/v1" if llm else "",
+        llm_model="kimi-test-model" if llm else "",
+        llm_api_key=SecretStr(FAKE_KEY if llm else ""),
+        database_url=SecretStr(FAKE_DSN if database else ""),
+    )
+
+
+class Harness:
+    """一组假依赖和已创建的测试客户端。"""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, database: bool = True, llm: bool = True) -> None:
+        self.db = FakeDb()
+        self.storage = FakeStorage()
+        self.analyzer = FakeAnalyzer()
+        self.pool_calls: list[str] = []
+        self.storage_error: Exception | None = None
+        self.pool_error: Exception | None = None
+        self.schema_error: Exception | None = None
+
+        async def fake_pool_factory(dsn: str) -> FakeDb:
+            self.pool_calls.append(dsn)
+            if self.pool_error is not None:
+                raise self.pool_error
+            return self.db
+
+        async def fake_apply_schema(pool: Any) -> None:
+            if self.schema_error is not None:
+                raise self.schema_error
+
+        def fake_storage_factory() -> FakeStorage:
+            if self.storage_error is not None:
+                raise self.storage_error
+            return self.storage
+
+        monkeypatch.setattr(app_main, "apply_schema", fake_apply_schema)
+        self.app = create_app(
+            make_settings(database=database, llm=llm),
+            pool_factory=fake_pool_factory,
+            storage_factory=fake_storage_factory,
+        )
+        self.app.dependency_overrides[analysis.get_analyzer] = lambda: self.analyzer
+        self.client = TestClient(self.app)
+
+
+@pytest.fixture
+def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
+    """完整可用的依赖（数据库、COS、Kimi 配置齐全）。进入 TestClient 上下文，启动生命周期。"""
+    h = Harness(monkeypatch)
+    with h.client:
+        yield h
+
+
+def create_session(client: TestClient, title: str = "测试会话") -> str:
+    response = client.post("/api/sessions", json={"title": title})
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def upload(client: TestClient, session_id: str, data: bytes, content_type: str = "image/png") -> Any:
+    return client.post(
+        f"/api/sessions/{session_id}/attachments",
+        content=data,
+        headers={"Content-Type": content_type},
+    )
+
+
+def assert_no_secret(response: Any, *secrets: str) -> None:
+    """响应体里不能出现密钥、连接串或签名 URL。"""
+    body = response.text
+    for secret in secrets:
+        assert secret not in body
+
+
+# ---------------------------------------------------------------- 健康检查与启动
+
+
+def test_healthz_unchanged_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch, database=False, llm=False)
+    with h.client:
+        response = h.client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_healthz_without_lifespan() -> None:
+    client = TestClient(create_app(make_settings(database=False, llm=False)))
+
+    assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_startup_without_database_url_still_serves_health(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch, database=False)
+    with h.client:
+        assert h.client.get("/healthz").status_code == 200
+        response = h.client.get("/api/sessions")
+
+    assert h.pool_calls == []
+    assert response.status_code == 503
+    assert response.json() == {"detail": DB_NOT_CONFIGURED_MESSAGE}
+    assert "DATABASE_URL" in response.json()["detail"]
+
+
+def test_startup_database_connect_failure_hides_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    h.pool_error = DbError(f"创建数据库连接池失败：password {FAKE_KEY}")
+    with h.client:
+        response = h.client.post("/api/sessions", json={"title": "x"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": DB_CONNECT_FAILED_MESSAGE}
+    assert_no_secret(response, FAKE_DSN, "fake-pass", FAKE_KEY)
+
+
+def test_startup_schema_failure_closes_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    h.schema_error = DbError("建表失败：permission denied")
+    with h.client:
+        response = h.client.get("/api/sessions")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": DB_SCHEMA_FAILED_MESSAGE}
+    assert h.db.closed is True
+
+
+def test_startup_storage_missing_config_names_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch)
+    h.storage_error = StorageError("COS 配置不完整，未设置：COS_BUCKET、COS_SECRET_ID")
+    with h.client:
+        sid = create_session(h.client)
+        response = upload(h.client, sid, PNG)
+
+    assert response.status_code == 503
+    assert "COS_BUCKET" in response.json()["detail"]
+    assert "COS_SECRET_ID" in response.json()["detail"]
+
+
+def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
+    schema = harness.app.openapi()
+    api_routes = {
+        (method.upper(), path)
+        for path, operations in schema["paths"].items()
+        if path.startswith("/api")
+        for method in operations
+    }
+
+    assert api_routes == {
+        ("POST", "/api/sessions"),
+        ("GET", "/api/sessions"),
+        ("GET", "/api/sessions/{session_id}"),
+        ("DELETE", "/api/sessions/{session_id}"),
+        ("POST", "/api/sessions/{session_id}/attachments"),
+        ("POST", "/api/sessions/{session_id}/analyze"),
+    }
+
+
+# ---------------------------------------------------------------- 会话生命周期
+
+
+def test_session_lifecycle(harness: Harness) -> None:
+    client = harness.client
+
+    created = client.post("/api/sessions", json={"title": "  法兰盘  "})
+    assert created.status_code == 201
+    body = created.json()
+    assert set(body) == {"id", "title", "created_at"}
+    assert SESSION_ID_RE.match(body["id"])
+    assert body["title"] == "法兰盘"
+    sid = body["id"]
+
+    listed = client.get("/api/sessions").json()
+    assert [item["id"] for item in listed] == [sid]
+
+    detail = client.get(f"/api/sessions/{sid}")
+    assert detail.status_code == 200
+    assert detail.json()["id"] == sid
+    assert detail.json()["messages"] == []
+
+    deleted = client.delete(f"/api/sessions/{sid}")
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+
+    assert client.get("/api/sessions").json() == []
+    assert client.get(f"/api/sessions/{sid}").status_code == 404
+    assert client.delete(f"/api/sessions/{sid}").status_code == 404
+    # 软删除：行还在，只设置了 deleted_at。
+    assert harness.db.sessions[sid]["deleted_at"] is not None
+
+
+def test_create_session_accepts_empty_title(harness: Harness) -> None:
+    response = harness.client.post("/api/sessions", json={})
+
+    assert response.status_code == 201
+    assert response.json()["title"] == ""
+
+
+def test_create_session_rejects_long_title(harness: Harness) -> None:
+    response = harness.client.post("/api/sessions", json={"title": "长" * 201})
+
+    assert response.status_code == 422
+
+
+def test_unknown_session_returns_404(harness: Harness) -> None:
+    response = harness.client.get("/api/sessions/sess-0123456789abcdef")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "会话不存在"}
+
+
+@pytest.mark.parametrize("bad_id", ["not-a-session", "sess-XYZ", "sess-0123456789abcdef0"])
+def test_invalid_session_id_returns_422(harness: Harness, bad_id: str) -> None:
+    response = harness.client.get(f"/api/sessions/{bad_id}")
+
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------- 附件上传
+
+
+# 已知限制：上传先写 COS，再写 attachments 表，两步不在同一个事务里。
+# 如果数据库写入失败，COS 对象会留下，表里没有对应行。重试时 put_attachment 会按 sha256 去重，
+# 所以结果仍然正确，只是有一个孤立对象。这里用假对象验证顺序，不需要真实的 COS 或数据库。
+def test_upload_png_stores_under_session_key(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, PNG)
+
+    expected_id = attachment_id(PNG)
+    assert response.status_code == 201
+    assert response.json() == {"id": expected_id, "media_type": "image/png", "size": len(PNG)}
+    sha = expected_id.removeprefix("sha256:")
+    assert harness.storage.put_keys == [f"sessions/{sid}/attachments/{sha}"]
+    assert harness.db.attachments[expected_id]["cos_key"] == f"sessions/{sid}/attachments/{sha}"
+
+
+@pytest.mark.parametrize(("data", "media_type"), [(JPEG, "image/jpeg"), (WEBP, "image/webp")])
+def test_upload_jpeg_and_webp(harness: Harness, data: bytes, media_type: str) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, data, media_type)
+
+    assert response.status_code == 201
+    assert response.json()["media_type"] == media_type
+
+
+def test_upload_accepts_content_type_parameters(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, PNG, "IMAGE/PNG; charset=binary")
+
+    assert response.status_code == 201
+    assert response.json()["media_type"] == "image/png"
+
+
+def test_upload_same_bytes_twice_does_not_reupload(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    first = upload(harness.client, sid, PNG)
+    second = upload(harness.client, sid, PNG)
+
+    assert first.json() == second.json()
+    assert len(harness.storage.put_keys) == 1
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "image/gif", "application/octet-stream", ""])
+def test_upload_bad_content_type_returns_415(harness: Harness, content_type: str) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, PNG, content_type)
+
+    assert response.status_code == 415
+    assert harness.storage.put_keys == []
+
+
+def test_upload_without_content_type_returns_415(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = harness.client.post(f"/api/sessions/{sid}/attachments", content=PNG)
+
+    assert response.status_code == 415
+
+
+def test_upload_declared_type_must_match_content(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, PNG, "image/jpeg")
+
+    assert response.status_code == 415
+    assert response.json() == {"detail": "文件内容与声明的图片类型不符"}
+    assert harness.storage.put_keys == []
+
+
+def test_upload_empty_body_returns_422(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = upload(harness.client, sid, b"")
+
+    assert response.status_code == 422
+
+
+def test_upload_at_size_limit_is_accepted(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    limit = 12 * 1024 * 1024
+    data = PNG + b"\x00" * (limit - len(PNG))
+
+    response = upload(harness.client, sid, data)
+
+    assert response.status_code == 201
+    assert response.json()["size"] == limit
+
+
+def test_upload_over_size_limit_returns_413_by_content_length(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    data = PNG + b"\x00" * (12 * 1024 * 1024)
+
+    response = upload(harness.client, sid, data)
+
+    assert response.status_code == 413
+    assert harness.storage.put_keys == []
+
+
+def test_upload_over_size_limit_returns_413_when_streamed(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    limit = 12 * 1024 * 1024
+
+    def chunks() -> Iterator[bytes]:
+        # 没有 Content-Length，服务端必须在读取过程中发现超限。
+        yield PNG
+        for _ in range(limit // (1024 * 1024)):
+            yield b"\x00" * (1024 * 1024)
+        yield b"\x00" * 16
+
+    response = harness.client.post(
+        f"/api/sessions/{sid}/attachments",
+        content=chunks(),
+        headers={"Content-Type": "image/png"},
+    )
+
+    assert response.status_code == 413
+    assert harness.storage.put_keys == []
+
+
+def test_upload_to_unknown_session_returns_404(harness: Harness) -> None:
+    response = upload(harness.client, "sess-0123456789abcdef", PNG)
+
+    assert response.status_code == 404
+
+
+def test_upload_to_deleted_session_returns_404(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.client.delete(f"/api/sessions/{sid}")
+
+    response = upload(harness.client, sid, PNG)
+
+    assert response.status_code == 404
+
+
+def test_upload_storage_error_is_502_without_leak(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.storage.fail_put = StorageError(
+        "https://bucket.cos.ap-guangzhou.myqcloud.com/k?q-signature=LEAKSIG"
+    )
+
+    response = upload(harness.client, sid, PNG)
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": STORAGE_REQUEST_FAILED_MESSAGE}
+    assert_no_secret(response, "LEAKSIG", "myqcloud", "q-signature")
+
+
+def test_upload_database_error_is_503_without_leak(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.db.fail_on["INSERT INTO attachments"] = DbError("secret-db-detail")
+
+    response = upload(harness.client, sid, PNG)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": DB_UNAVAILABLE_MESSAGE}
+    assert_no_secret(response, "secret-db-detail")
+
+
+# ---------------------------------------------------------------- 看图分析
+
+
+def analyze(client: TestClient, sid: str, text: str, ids: list[str]) -> Any:
+    return client.post(
+        f"/api/sessions/{sid}/analyze",
+        json={"text": text, "attachment_ids": ids},
+    )
+
+
+def test_analyze_flow_loads_images_and_records_messages(harness: Harness) -> None:
+    client = harness.client
+    sid = create_session(client)
+    png_id = upload(client, sid, PNG).json()["id"]
+    jpeg_id = upload(client, sid, JPEG, "image/jpeg").json()["id"]
+
+    response = analyze(client, sid, "  做一个法兰盘  ", [png_id, jpeg_id])
+
+    assert response.status_code == 200
+    assert response.json() == harness.analyzer.value
+    call = harness.analyzer.calls[0]
+    assert call["request"] == "做一个法兰盘"
+    assert [img.media_type for img in call["images"]] == ["image/png", "image/jpeg"]
+    assert call["images"][0].data == PNG
+    assert call["images"][1].data == JPEG
+    assert call["settings"].llm_model == "kimi-test-model"
+
+    detail = client.get(f"/api/sessions/{sid}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert detail["messages"][0]["content"] == "做一个法兰盘"
+    assert json.loads(detail["messages"][1]["content"]) == harness.analyzer.value
+
+
+def test_analyze_text_only(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = analyze(harness.client, sid, "一个圆柱", [])
+
+    assert response.status_code == 200
+    assert harness.analyzer.calls[0]["images"] == []
+
+
+def test_analyze_rejects_more_than_six_images(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    ids = [attachment_id(PNG + bytes([i])) for i in range(7)]
+
+    response = analyze(harness.client, sid, "x", ids)
+
+    assert response.status_code == 422
+    assert harness.analyzer.calls == []
+
+
+def test_analyze_accepts_six_images(harness: Harness) -> None:
+    client = harness.client
+    sid = create_session(client)
+    ids = [upload(client, sid, PNG + bytes([i])).json()["id"] for i in range(6)]
+
+    response = analyze(client, sid, "x", ids)
+
+    assert response.status_code == 200
+    assert len(harness.analyzer.calls[0]["images"]) == 6
+
+
+def test_analyze_rejects_empty_text(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = analyze(harness.client, sid, "   ", [])
+
+    assert response.status_code == 422
+    assert harness.analyzer.calls == []
+
+
+@pytest.mark.parametrize("bad_id", ["sha256:abc", "md5:" + "a" * 64, "sha256:" + "A" * 64])
+def test_analyze_rejects_malformed_attachment_id(harness: Harness, bad_id: str) -> None:
+    sid = create_session(harness.client)
+
+    response = analyze(harness.client, sid, "x", [bad_id])
+
+    assert response.status_code == 422
+
+
+def test_analyze_unknown_attachment_returns_422(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    missing = attachment_id(b"never uploaded")
+
+    response = analyze(harness.client, sid, "x", [missing])
+
+    assert response.status_code == 422
+    assert harness.analyzer.calls == []
+
+
+def test_analyze_attachment_from_other_session_is_not_visible(harness: Harness) -> None:
+    client = harness.client
+    first = create_session(client)
+    second = create_session(client)
+    png_id = upload(client, first, PNG).json()["id"]
+
+    response = analyze(client, second, "x", [png_id])
+
+    assert response.status_code == 422
+
+
+def test_analyze_unknown_session_returns_404(harness: Harness) -> None:
+    response = analyze(harness.client, "sess-0123456789abcdef", "x", [])
+
+    assert response.status_code == 404
+
+
+def test_analyze_without_llm_config_returns_503_naming_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(monkeypatch, llm=False)
+    with h.client:
+        sid = create_session(h.client)
+        response = analyze(h.client, sid, "x", [])
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "KIMI_BASE_URL" in detail
+    assert "KIMI_MODEL" in detail
+    assert "KIMI_API_KEY" in detail
+    assert_no_secret(response, FAKE_KEY)
+    assert h.analyzer.calls == []
+
+
+def test_analyze_llm_error_is_502_and_records_nothing(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.analyzer.error = LLMError("Kimi 连续 2 次输出都没有通过校验")
+
+    response = analyze(harness.client, sid, "x", [])
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Kimi 连续 2 次输出都没有通过校验"}
+    assert_no_secret(response, FAKE_KEY, "kimi.example.invalid")
+    detail = harness.client.get(f"/api/sessions/{sid}").json()
+    assert detail["messages"] == []
+
+
+def test_analyze_storage_error_is_502_without_leak(harness: Harness) -> None:
+    client = harness.client
+    sid = create_session(client)
+    png_id = upload(client, sid, PNG).json()["id"]
+    harness.storage.fail_get = StorageError(
+        "https://bucket.cos.ap-guangzhou.myqcloud.com/k?q-signature=LEAKSIG"
+    )
+
+    response = analyze(client, sid, "x", [png_id])
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": STORAGE_REQUEST_FAILED_MESSAGE}
+    assert_no_secret(response, "LEAKSIG", "myqcloud", sid)
+    assert harness.analyzer.calls == []
+
+
+def test_analyze_database_error_is_503_without_leak(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.db.fail_on["INSERT INTO messages"] = DbError("secret-sql-detail")
+
+    response = analyze(harness.client, sid, "x", [])
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": DB_UNAVAILABLE_MESSAGE}
+    assert_no_secret(response, "secret-sql-detail")
+
+
+def test_error_bodies_never_contain_traceback(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    harness.analyzer.error = LLMError("Kimi 调用失败")
+
+    response = analyze(harness.client, sid, "x", [])
+
+    assert "Traceback" not in response.text
+    assert set(response.json()) == {"detail"}
+
+
+def test_analyze_uses_get_analyzer_override_only(harness: Harness) -> None:
+    """依赖覆盖生效：测试中从未调用真实的 analyze_scene。"""
+    sid = create_session(harness.client)
+
+    response = analyze(harness.client, sid, "x", [])
+
+    assert response.status_code == 200
+    assert len(harness.analyzer.calls) == 1

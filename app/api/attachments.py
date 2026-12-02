@@ -1,0 +1,111 @@
+"""图片附件上传路由（docs/web-migration.md 6.1、6.6）。
+
+POST /api/sessions/{id}/attachments 接收原始图片字节，不支持 multipart。Content-Type 只允许
+image/png、image/jpeg、image/webp，大小上限 12 MiB。内容交给 put_attachment 写入 COS，
+键为 sessions/{id}/attachments/{sha256}，然后在 attachments 表记录一行。
+
+attachments 表的 id 是全局唯一的。同样的图片被另一个会话上传时，ON CONFLICT 保留第一次的记录。
+本会话的对象仍写在本会话的键下，看图分析也只按会话键读取。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
+
+from app.api.deps import (
+    ATTACHMENT_ID_PREFIX,
+    PoolDep,
+    SessionId,
+    SessionRepo,
+    StorageDep,
+    require_active_session,
+)
+from app.storage.attachments import (
+    ALLOWED_MEDIA_TYPES,
+    MAX_ATTACHMENT_BYTES,
+    put_attachment,
+)
+from app.storage.errors import InvalidStorageInput
+from app.storage.keys import session_attachment_key
+
+_INSERT_ATTACHMENT_SQL = """
+INSERT INTO attachments (id, cos_key, media_type, size)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO NOTHING
+"""
+
+_MAX_MIB = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+_TOO_LARGE_MESSAGE = f"附件超过 {_MAX_MIB} MiB 上限"
+_BAD_TYPE_MESSAGE = "只支持 PNG、JPEG、WebP 图片，Content-Type 须为 image/png、image/jpeg 或 image/webp"
+_MISMATCH_MESSAGE = "文件内容与声明的图片类型不符"
+
+router = APIRouter(prefix="/api/sessions", tags=["attachments"])
+
+
+class AttachmentOut(BaseModel):
+    """上传成功的响应。id 是 sha256:... 形式。"""
+
+    id: str
+    media_type: str
+    size: int
+
+
+def _declared_media_type(request: Request) -> str:
+    """读取 Content-Type 中的媒体类型（去掉参数，转小写）。不在允许列表中返回 415。"""
+    raw = request.headers.get("content-type", "")
+    media_type = raw.split(";", 1)[0].strip().lower()
+    if media_type not in ALLOWED_MEDIA_TYPES:
+        raise HTTPException(status_code=415, detail=_BAD_TYPE_MESSAGE)
+    return media_type
+
+
+async def _read_limited(request: Request) -> bytes:
+    """读取请求体，超过上限立即停止并返回 413，不把超大的内容全部读进内存。"""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail=_TOO_LARGE_MESSAGE)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(status_code=413, detail=_TOO_LARGE_MESSAGE)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/{session_id}/attachments", status_code=201, response_model=AttachmentOut)
+async def upload_attachment(
+    session_id: SessionId,
+    request: Request,
+    repo: SessionRepo,
+    pool: PoolDep,
+    storage: StorageDep,
+) -> dict[str, Any]:
+    """上传一张图片到会话，返回 id、media_type 和 size。
+
+    检查顺序：会话存在（404）、媒体类型（415）、大小（413）、非空（422）、
+    文件头与声明的类型一致（415）。
+    """
+    await require_active_session(repo, session_id)
+    media_type = _declared_media_type(request)
+    data = await _read_limited(request)
+    if not data:
+        raise HTTPException(status_code=422, detail="附件内容为空")
+
+    try:
+        attachment_id = await run_in_threadpool(
+            put_attachment, session_id, data, media_type, storage=storage
+        )
+    except InvalidStorageInput:
+        # 类型、大小和空内容已在上面检查过，这里剩下的只可能是文件头与声明不一致。
+        raise HTTPException(status_code=415, detail=_MISMATCH_MESSAGE) from None
+
+    sha = attachment_id[len(ATTACHMENT_ID_PREFIX) :]
+    cos_key = session_attachment_key(session_id, sha)
+    await pool.execute(_INSERT_ATTACHMENT_SQL, attachment_id, cos_key, media_type, len(data))
+    return {"id": attachment_id, "media_type": media_type, "size": len(data)}

@@ -12,6 +12,8 @@ dependencies = [
     "jsonschema",
     "httpx",
     "e2b-code-interpreter",
+    "asyncpg>=0.32.0",
+    "cos-python-sdk-v5>=1.9.46",
 ]
 
 [dependency-groups]

@@ -16,9 +16,25 @@ def test_healthz_returns_ok() -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_only_healthz_is_registered() -> None:
-    app = create_app()
-    paths = {route.path for route in app.routes if hasattr(route, "methods")}
+def test_only_agreed_routes_are_registered() -> None:
+    """检查全部路由，包括 include_router 挂载的路由（它们不以 APIRoute 直接出现在 app.routes 里）。
 
-    assert "/healthz" in paths
-    assert not any(path.startswith("/api") for path in paths)
+    OpenAPI 路径覆盖所有已注册的 HTTP 路由。这里只允许 /healthz 和 docs/web-migration.md 6.1 中
+    已经实现的会话、附件、分析路由。SSE、沙箱和任务路由不能出现在这里。
+    """
+    app = create_app()
+    operations = {
+        (method.upper(), path)
+        for path, methods in app.openapi()["paths"].items()
+        for method in methods
+    }
+
+    assert operations == {
+        ("GET", "/healthz"),
+        ("POST", "/api/sessions"),
+        ("GET", "/api/sessions"),
+        ("GET", "/api/sessions/{session_id}"),
+        ("DELETE", "/api/sessions/{session_id}"),
+        ("POST", "/api/sessions/{session_id}/attachments"),
+        ("POST", "/api/sessions/{session_id}/analyze"),
+    }
