@@ -76,13 +76,29 @@ git checkout feat/web-pydantic-ai
 git pull --ff-only origin feat/web-pydantic-ai
 ```
 
-然后安装依赖：
+然后安装依赖。
+
+2026-12-02 实测：CVM 访问 `files.pythonhosted.org` 的下载速度约 7 KB/s，`uv sync` 下载 110 个包需要 20 分钟以上，并且会卡住。CVM 访问腾讯云 PyPI 镜像 `mirrors.tencent.com` 约 1.8 MB/s。因此在 CVM 上改用下面的方式：
 
 ```sh
-cd /opt/harness_CAD
-uv sync --locked --no-dev --python 3.12
-chown -R harnesscad:harnesscad /opt/harness_CAD
+# 1. 从已提交的 uv.lock 导出带哈希的精确版本（在能访问 PyPI 的机器上做，或在 CVM 上用 uv export --locked）
+uv export --locked --no-dev --no-emit-project --no-header --no-annotate -o /tmp/req-locked.txt
+
+# 2. 用 root 建 venv（harnesscad 不能在 /opt 下建目录），再交给 harnesscad
+uv venv --python 3.12 /opt/harness_CAD.venv-new
+chown -R harnesscad:harnesscad /opt/harness_CAD.venv-new
+
+# 3. 用 uv 装，指定腾讯云镜像；--require-hashes 保证每个包与 lockfile 一致
+uv pip install --python /opt/harness_CAD.venv-new/bin/python --no-deps --require-hashes \
+  -r /tmp/req-locked.txt --index-url https://mirrors.tencent.com/pypi/simple
+
+# 4. 把 venv 放到代码目录下
+mv /opt/harness_CAD.venv-new /opt/harness_CAD/.venv
 ```
+
+注意：`uv venv` 创建的 `python` 链接指向 root 的 uv 目录（`/tmp/...` 或 `/root/...`），`harnesscad` 访问不到，服务会以 `203/EXEC` 失败。把解释器复制到可读的路径（例如 `/opt/python312`），再把 `.venv/bin/python` 指过去。
+
+服务的 `ExecStart` 使用 `.venv/bin/python -m uvicorn`，不要用 `.venv/bin/uvicorn`：脚本的 shebang 是绝对路径，搬动 venv 后会失效。
 
 ## 三、写入环境变量
 
