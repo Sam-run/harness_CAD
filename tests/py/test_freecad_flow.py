@@ -2,7 +2,6 @@
 from pathlib import Path
 
 import pytest
-
 from conftest import needs_freecad
 
 pytestmark = needs_freecad

@@ -14,7 +14,7 @@ import copy
 import functools
 import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from app.services.jobs import MemoryJobRepository, create_job, load_job, update_job
@@ -86,7 +86,7 @@ BAD_REVIEW = {
 
 
 def iso_ms(ms: float) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def export_result(models: str = MODELS) -> dict[str, Any]:

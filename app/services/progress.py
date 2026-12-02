@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from app.contracts import pending_confirmations, plan_facts
@@ -96,13 +96,13 @@ def parse_iso_ms(value: Any) -> float | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed.timestamp() * 1000
 
 
 def _iso_from_ms(ms: float) -> str:
     # 与 JS Date.toISOString() 同格式
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _now_iso() -> str:
@@ -433,7 +433,7 @@ async def sync_active_jobs(repo: Any, reader: FreecadReader, *, limit: int = 5) 
             result = await sync_job(repo, reader, summary["job_id"], check=check)
             if result.changed:
                 changed.append(summary["job_id"])
-        except Exception:  # noqa: BLE001 记录损坏或被删除：跳过，与 JS 版一致
+        except Exception:  # noqa: BLE001, S112 记录损坏或被删除：跳过，与 JS 版一致。保持原行为，不记日志
             continue
     return changed
 

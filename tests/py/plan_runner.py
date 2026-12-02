@@ -19,9 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mcp" / "freecad-mcp"))
 
-from freecad_mcp.executor import Executor  # noqa: E402
-from freecad_mcp.jobs import JobStore  # noqa: E402
-from freecad_mcp.schemas import TOOL_MODELS  # noqa: E402
+from freecad_mcp.executor import Executor
+from freecad_mcp.jobs import JobStore
+from freecad_mcp.schemas import TOOL_MODELS
 
 PLAN_PATH = ROOT / "tests" / "fixtures" / "mini_engine_plan.json"
 

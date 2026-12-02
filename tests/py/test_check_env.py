@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import check_env  # noqa: E402
+import check_env
 
 
 def levels(results):
@@ -178,12 +178,12 @@ def test_运行状态_跳过损坏的登记文件(tmp_path):
 # --- 命令行
 
 def test_命令行_未知参数退出码2():
-    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_env.py"), "--bad"], capture_output=True, text=True)
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_env.py"), "--bad"], capture_output=True, text=True, check=False)
     assert proc.returncode == 2
 
 
 def test_命令行_失败项使退出码为1(tmp_path):
     env = {**os.environ, "AICAD_FREECADCMD": str(tmp_path / "nope"), "AICAD_DATA_DIR": str(tmp_path / "data")}
-    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_env.py")], capture_output=True, text=True, env=env)
+    proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_env.py")], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 1
     assert "[失败] FreeCAD" in proc.stdout

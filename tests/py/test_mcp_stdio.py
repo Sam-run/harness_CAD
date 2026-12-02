@@ -3,14 +3,12 @@ import asyncio
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 
-import pytest
-from mcp import ClientSession, StdioServerParameters
+from conftest import needs_freecad
 from mcp.client.stdio import stdio_client
 
-from conftest import needs_freecad
+from mcp import ClientSession, StdioServerParameters
 
 ROOT = Path(__file__).resolve().parents[2] / "mcp" / "freecad-mcp"
 EXPECTED = {"cad_create_document", "cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern",
@@ -26,10 +24,9 @@ async def _session(data_dir, body):
     # 模拟 Harness 的环境：只给 PATH 和 HOME，不带任何密钥
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "AICAD_DATA_DIR": str(data_dir)}
     params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "server.py")], env=env, cwd=str(ROOT))
-    async with stdio_client(params) as (r, w):
-        async with ClientSession(r, w) as s:
-            await s.initialize()
-            return await body(s)
+    async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+        await s.initialize()
+        return await body(s)
 
 
 async def call(s, name, **args):

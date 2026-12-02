@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import json
+import math
 import posixpath
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from app.contracts import pending_confirmations
 from app.services.progress import (
@@ -66,7 +68,7 @@ def _num(value: Any) -> float | int | None:
     """JS 的 typeof v === 'number' && Number.isFinite(v)。bool 不算数字。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+    if isinstance(value, float) and (math.isnan(value) or value in (float("inf"), float("-inf"))):
         return None
     return value
 

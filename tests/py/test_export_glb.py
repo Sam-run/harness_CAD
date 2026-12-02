@@ -3,14 +3,13 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import needs_freecad
 
 pytestmark = needs_freecad
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "runtime" / "freecad" / "geometry"))
-import glb  # noqa: E402
+import glb
 
 
 def build(fc, name="Asm", mode="compound", with_pattern=True):

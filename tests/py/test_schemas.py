@@ -3,9 +3,15 @@ import json
 from pathlib import Path
 
 import pytest
+from freecad_mcp.schemas import (
+    TOOL_MODELS,
+    CreateBlade,
+    CreateDocument,
+    CreatePattern,
+    CreatePrimitive,
+    Export,
+)
 from pydantic import ValidationError
-
-from freecad_mcp.schemas import TOOL_MODELS, CreateBlade, CreatePrimitive, CreateDocument, Export, CreatePattern
 
 CONTRACT = json.loads((Path(__file__).parents[2] / "contracts" / "cad-tools.json").read_text(encoding="utf-8"))["tools"]
 
@@ -78,7 +84,7 @@ def test_全局参数名必须是合法标识符且为有限数():
 
 
 def _blade(**over):
-    base = dict(document="F", component_name="Blade", hub_radius=250, tip_radius=900, root_chord=120, tip_chord=80, thickness_ratio=0.12, twist_deg=25)
+    base = {"document": "F", "component_name": "Blade", "hub_radius": 250, "tip_radius": 900, "root_chord": 120, "tip_chord": 80, "thickness_ratio": 0.12, "twist_deg": 25}
     base.update(over)
     return CreateBlade(**base)
 
@@ -86,8 +92,8 @@ def _blade(**over):
 def test_叶片合法与非法():
     b = _blade()
     assert b.sections == 5 and b.overlap_into_hub == 5.0
-    for bad in (dict(tip_radius=250), dict(tip_radius=100), dict(thickness_ratio=0), dict(thickness_ratio=0.9),
-                dict(root_chord=0), dict(root_chord=5000), dict(twist_deg=400), dict(sections=1), dict(overlap_into_hub=250)):
+    for bad in ({"tip_radius": 250}, {"tip_radius": 100}, {"thickness_ratio": 0}, {"thickness_ratio": 0.9},
+                {"root_chord": 0}, {"root_chord": 5000}, {"twist_deg": 400}, {"sections": 1}, {"overlap_into_hub": 250}):
         with pytest.raises(ValidationError):
             _blade(**bad)
 
@@ -120,7 +126,12 @@ def test_批量步骤可用的工具与契约枚举一致():
 
 
 def test_契约里的数值边界和pydantic一致():
-    from freecad_mcp.schemas import CreateLinearPattern, MoveComponent, Validate, WithinSpec
+    from freecad_mcp.schemas import (
+        CreateLinearPattern,
+        MoveComponent,
+        Validate,
+        WithinSpec,
+    )
 
     lin = CONTRACT["cad_create_linear_pattern"]["arguments"]["properties"]
     assert (lin["count"]["minimum"], lin["count"]["maximum"]) == (2, 1000)

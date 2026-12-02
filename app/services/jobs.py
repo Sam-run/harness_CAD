@@ -17,9 +17,9 @@ import inspect
 import re
 import secrets
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 # 任务状态
@@ -97,7 +97,7 @@ def new_job_id() -> str:
 
 def _now_iso() -> str:
     # 与 JS Date.toISOString() 同格式：毫秒精度、UTC、以 Z 结尾。updated_at 按字符串排序，格式必须一致。
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _check_job_id(job_id: Any) -> str:

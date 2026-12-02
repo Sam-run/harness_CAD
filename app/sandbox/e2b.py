@@ -99,7 +99,8 @@ class E2BSandboxClient:
         sandbox_cls: Any = None,
     ) -> None:
         if domain is None or api_key is None:
-            from app.config import get_settings  # lazy: config is read only when a client is built
+            # 延迟导入：只有在真正构造客户端时才读取配置
+            from app.config import get_settings
 
             settings = get_settings()
             if domain is None:
@@ -133,7 +134,7 @@ class E2BSandboxClient:
     async def _call(self, op: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             return await asyncio.to_thread(fn, *args, **kwargs)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 SDK 会抛出多种异常类型，统一经 map_sdk_error 转为 SandboxError，不吞掉原因
             raise map_sdk_error(op, exc, secrets=(self._api_key,)) from None
 
     async def _handle(self, ref: SandboxRef) -> Any:
@@ -155,7 +156,7 @@ class E2BSandboxClient:
         except _command_exit_types() as exc:
             # A non-zero exit is a normal outcome for the caller, not a transport failure.
             return CommandResult(exit_code=exc.exit_code, stdout=exc.stdout, stderr=exc.stderr)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 SDK 会抛出多种异常类型，统一经 map_sdk_error 转为 SandboxError，不吞掉原因
             raise map_sdk_error("run", exc, secrets=(self._api_key,)) from None
         return CommandResult(exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr)
 

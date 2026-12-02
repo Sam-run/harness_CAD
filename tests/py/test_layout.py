@@ -2,7 +2,6 @@
 from pathlib import Path
 
 import pytest
-
 from conftest import needs_freecad
 
 pytestmark = needs_freecad
@@ -151,9 +150,8 @@ def test_校验_外径对账_没有开窗的整圆仍然两个方向都要对上
 
 def test_管体开窗_角度不合理被入参模型拒绝():
     # 拒绝发生在 MCP 入口，不会入队；这里直接测入参模型，不需要 FreeCAD
-    from pydantic import ValidationError
-
     from freecad_mcp.schemas import CreatePrimitive
+    from pydantic import ValidationError
 
     def tube(**extra):
         return CreatePrimitive(document="D", component_name="T", primitive_type="tube", parameters={"outer_radius": 10, "inner_radius": 9, "height": 5, **extra})

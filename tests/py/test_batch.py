@@ -2,7 +2,6 @@
 import json
 
 import pytest
-
 from freecad_mcp.jobs import JobStore
 
 
@@ -47,7 +46,7 @@ def test_批内失败_取消后面排队的_已完成的不动(store):
 
 def test_取消只影响同一批(store):
     a, _ = store.submit_batch(_steps(3))
-    b, jobs_b = store.submit_batch(_steps(3))
+    _b, jobs_b = store.submit_batch(_steps(3))
     other = store.submit("cad_validate", {"document": "D"})
     assert len(store.cancel_batch(a, "x")) == 3
     assert store.get(other["job_id"])["state"] == "QUEUED"
@@ -62,7 +61,7 @@ def test_取消非法批次ID什么也不做(store):
 
 
 def test_记录里保留批次信息_Node侧可以看到(store):
-    batch_id, jobs = store.submit_batch(_steps(2))
+    batch_id, _jobs = store.submit_batch(_steps(2))
     job = store.claim()
     store.finish(job, ok=True, result={})
     on_disk = json.loads((store.root / "results" / f"{job['job_id']}.json").read_text(encoding="utf-8"))

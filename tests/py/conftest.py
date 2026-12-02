@@ -1,10 +1,8 @@
 import os
-import time
 from pathlib import Path
 
 import pytest
-
-from freecad_mcp.executor import Executor, DEFAULT_FREECADCMD
+from freecad_mcp.executor import DEFAULT_FREECADCMD, Executor
 from freecad_mcp.jobs import JobStore
 
 FREECAD = os.environ.get("AICAD_FREECADCMD") or DEFAULT_FREECADCMD

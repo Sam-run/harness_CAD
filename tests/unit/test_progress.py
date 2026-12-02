@@ -14,7 +14,7 @@ import asyncio
 import copy
 import functools
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -154,7 +154,7 @@ def arun(fn):
 
 def iso_ms(ms: float) -> str:
     """与 JS Date.toISOString() 同格式：毫秒精度、UTC、以 Z 结尾"""
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def statuses(derived) -> dict[str, str]:

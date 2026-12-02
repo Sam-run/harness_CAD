@@ -198,7 +198,7 @@ def _refused(op: str, proc: Any) -> SandboxError:
 
 def node_target_from_settings() -> NodeTarget:
     """Build NodeTarget from app.config. Read lazily so importing this module needs no settings."""
-    from app.config import get_settings  # noqa: PLC0415
+    from app.config import get_settings
 
     s = get_settings()
     return NodeTarget(

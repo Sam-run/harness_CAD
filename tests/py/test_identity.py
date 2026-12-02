@@ -3,9 +3,14 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-from freecad_mcp.identity import build_record, prune_dead, read_instances, register, unregister
+from freecad_mcp.identity import (
+    build_record,
+    prune_dead,
+    read_instances,
+    register,
+    unregister,
+)
 
 
 def _dead_pid() -> int:

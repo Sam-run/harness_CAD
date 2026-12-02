@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.config import REQUIRED_FIELDS, SECRET_FIELDS, Settings
+from app.config import SECRET_FIELDS, Settings
 
 ENV_NAMES = [
     "KIMI_BASE_URL",

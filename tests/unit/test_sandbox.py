@@ -9,7 +9,7 @@ import posixpath
 import shlex
 import sys
 from dataclasses import FrozenInstanceError, dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -491,12 +491,12 @@ class FakeSdkHandle:
 class FakeSdk:
     """Stands in for e2b_code_interpreter.Sandbox. Records calls, returns handles."""
 
-    instances: list[FakeSdkHandle] = []
+    instances: ClassVar[list[FakeSdkHandle]] = []
     create_error: BaseException | None = None
     commands_result: Any = None
     commands_error: BaseException | None = None
     info_state: Any = "running"
-    calls: list[tuple] = []
+    calls: ClassVar[list[tuple]] = []
 
     @classmethod
     def reset(cls) -> None:

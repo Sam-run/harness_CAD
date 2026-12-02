@@ -3,8 +3,6 @@ import struct
 import zlib
 from pathlib import Path
 
-import pytest
-
 from conftest import needs_freecad
 from test_fan_rotor import build_fan
 

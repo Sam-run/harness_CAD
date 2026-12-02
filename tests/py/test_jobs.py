@@ -4,7 +4,6 @@ import threading
 import time
 
 import pytest
-
 from freecad_mcp.jobs import JobStore, JobStoreError
 
 
@@ -65,7 +64,7 @@ def test_两个执行器并发领取_每个任务只被领一次(store):
             while (job := store.claim()) is not None:
                 with lock:
                     got.append(job["job_id"])
-        except BaseException as exc:  # 线程里的异常不会让 pytest 失败，必须自己收集
+        except BaseException as exc:  # noqa: BLE001 线程里的异常不会让 pytest 失败，必须自己收集（包括 SystemExit 等）
             errors.append(exc)
 
     threads = [threading.Thread(target=worker) for _ in range(4)]

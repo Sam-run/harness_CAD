@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "runtime" / "freecad" / "geometry"))
-import glb  # noqa: E402
+import glb
 
 
 def cube(x0=0.0, size=10.0):
@@ -158,13 +158,13 @@ def test_Khronos校验器认可写出的文件(tmp_path):
     node = shutil.which("node")
     if node is None or not validator.exists():
         pytest.skip("没有 node 或校验脚本")
-    probe = subprocess.run([node, "-e", "require('gltf-validator')"], capture_output=True, cwd=str(ROOT))
+    probe = subprocess.run([node, "-e", "require('gltf-validator')"], capture_output=True, cwd=str(ROOT), check=False)
     if probe.returncode != 0:
         pytest.skip("没有安装 gltf-validator（npm install --no-save gltf-validator）")
     va, fa = cube(0, 10)
     vb, fb = cube(20, 5)
     path = tmp_path / "m.glb"
     glb.write_glb(path, parts_of(("BoxA", va, fa, {"solids": 1}), ("BoxB", vb, fb, None)))
-    run = subprocess.run([node, str(validator), str(path)], capture_output=True, text=True, cwd=str(ROOT))
+    run = subprocess.run([node, str(validator), str(path)], capture_output=True, text=True, cwd=str(ROOT), check=False)
     report = json.loads(run.stdout)
     assert report["errors"] == 0 and report["warnings"] == 0, report
