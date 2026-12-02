@@ -38,7 +38,7 @@
 flowchart LR
   U["浏览器 Web 界面"] -->|HTTP 与 SSE| API["FastAPI 后端"]
   API --> AG["pydantic-ai Agent"]
-  AG -->|OpenAI 兼容接口| LLM["模型（Kimi 或 DeepSeek）"]
+  AG -->|OpenAI 兼容接口| LLM["Kimi k3.1 Pro"]
   API --> DB[("PostgreSQL：会话、任务")]
   API --> COS[("COS：附件、导出文件、预览图")]
   API --> SA["沙箱适配层"]
@@ -54,7 +54,7 @@ flowchart LR
 |---|---|---|---|
 | D1 | 后端整体改为 Python（FastAPI） | pydantic-ai 是 Python 库；复用 `mcp/freecad-mcp` 和 `runtime/freecad` 的 Python 代码 | Node 保留编排，pydantic-ai 作为 sidecar：两种语言的边界多，任务状态要跨进程同步 |
 | D2 | Web 应用自建界面，不依赖 Harness | 会话切换、会话与沙箱 1:1 绑定，都需要应用自己管理 | 保留 Harness 插件形态：无法自定义会话与沙箱的关系 |
-| D3 | 模型走 OpenAI 兼容接口，配置切换 Kimi 与 DeepSeek | 两家都提供此接口；pydantic-ai 的 OpenAI Provider 可指向任一网关 | 只支持一家：与项目名和现有 Kimi 配置都不一致 |
+| D3 | 模型只用 Kimi k3.1 Pro（`kimi-k3.1-pro`），经 OpenAI 兼容网关，由 pydantic-ai 调用 | 产品范围已确认（见第 16 节）：只用这一个模型 | 保留 DeepSeek 切换：首版不需要，会增加测试和配置成本 |
 | D4 | 每个会话 1:1 绑定一个沙箱 | 用户要求；FCStd 文件和 FreeCAD 进程状态归会话所有 | 按任务建沙箱：沙箱数量和创建耗时都会上升 |
 | D5 | 沙箱在会话创建时建立，删除会话时销毁 | 切换会话不影响沙箱；删除前可以导出文件 | 任务结束即销毁：下一次修改要重新加载模型 |
 | D6 | 腾讯云沙箱用 E2B 兼容 SDK（`e2b-code-interpreter`），外加适配层 | 官方文档给出的 Python 接入方式；适配层隔离 SDK 变动 | 直接调用云 API（AGS 控制面）：接口文档不完整，签名流程更复杂 |
@@ -140,7 +140,7 @@ main_agent = Agent(
 - 不重试：超时、500、其他 4xx。
 - 用户取消时立即结束。
 
-模型相关的参数要按提供方区分：
+模型参数只针对 Kimi k3.1 Pro：
 
 - 现在的 `thinking: {type: disabled}` 和 `max_completion_tokens` 是 Kimi 网关的写法。
 - DeepSeek 的思考开关和长度参数不同，需要在提供方配置中单独写。
@@ -301,7 +301,7 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 | `LLM_BASE_URL` | 是 | 模型网关，OpenAI 兼容 |
 | `LLM_MODEL` | 是 | 模型名 |
 | `LLM_API_KEY` | 是 | 模型密钥 |
-| `LLM_PROVIDER` | 否 | `kimi` 或 `deepseek`，决定请求参数的写法 |
+| `LLM_PROVIDER` | 否 | 固定为 `kimi`，首版不支持其他值 |
 | `E2B_DOMAIN` | 是 | `ap-guangzhou.tencentags.com` |
 | `E2B_API_KEY` | 是 | 沙箱 API Key（控制台创建） |
 | `SANDBOX_TOOL` | 是 | 自定义沙箱工具名 |
@@ -309,7 +309,7 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 | `COS_BUCKET`、`COS_REGION`、`COS_SECRET_ID`、`COS_SECRET_KEY` | 是 | 对象存储 |
 | `AICAD_JOB_TIMEOUT` | 否 | 单个 FreeCAD 任务超时，默认 600 秒 |
 
-`ai_cad_thinking` 一项保留，映射到 `LLM_PROVIDER` 对应的思考参数。
+`ai_cad_thinking` 一项保留，映射到 Kimi 请求里的 `thinking` 参数。
 
 密钥只从环境变量读取，不进入配置文件或日志。
 
@@ -377,3 +377,28 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 
 - 腾讯云 Agent 沙箱概述、快速入门、配额与使用限制、文件系统、终端命令、代码运行、创建沙箱工具（公开文档，抓取于 2026-12-01）。整理在 `tencent-ags-docs.md`（位于会话产物目录）。
 - 腾讯云 Agent 沙箱的 API 参考页（如 `StartSandboxInstance`、`UpdateSandboxInstance`）部分为“访问受限”，需要登录控制台查看。
+
+
+## 16. 已确认的产品范围（2026-12-02）
+
+本节优先于前文的同类描述。
+
+| 项 | 决定 |
+|---|---|
+| 运行环境 | 腾讯云。后端、数据库、对象存储和沙箱都部署在腾讯云，不依赖本机或内网。 |
+| 模型 | 只用 Kimi k3.1 Pro（`kimi-k3.1-pro`），由 pydantic-ai 调用。不做 DeepSeek 切换（D3 已更新）。 |
+| 沙箱 | 腾讯云 Agent 沙箱已开通。P0 验证可以开始。 |
+
+### 对方案的影响
+
+- 后端在腾讯云上运行，可与沙箱处于同一 VPC。沙箱仍用“沙箱内网”，模型调用全部在后端进行，不需要沙箱访问外网。
+- 视觉分析（图片）也用 Kimi k3.1 Pro，不再分模型。这一点需要一次真实的图片请求来确认（见待确认第 4 项）。
+- 密钥不再放在 `~/.dsh/.env`。部署到腾讯云后，改用腾讯云的凭据管理服务注入环境变量。
+
+### 待确认
+
+1. 沙箱工具名（`SANDBOX_TOOL`）和 `E2B_API_KEY`。请通过环境变量提供，不要贴在对话里。
+2. 后端部署形态：CVM、TKE 或其他。决定后端与沙箱的网络连通方式。
+3. PostgreSQL 和 COS 用腾讯云托管版，还是自建。实例和凭证由谁创建。
+4. Kimi k3.1 Pro 的图片输入能力。需要用一张真实图片调用一次确认。
+5. P0 所需的具体验证：自定义镜像的启动命令和端口、文件大小上限、暂停与恢复的耗时、暂停实例是否计入 50 个配额。
