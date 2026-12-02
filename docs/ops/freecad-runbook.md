@@ -211,7 +211,7 @@ FreeCAD 不再放在 AGS 沙箱里，改由 `81.70.186.83` 执行。web 应用�
 - 专用公钥只能执行 `deploy/guard.py`。guard 只接受 `ping`、`test -d`、`find`、`stat`、`kill -0`、`read`、`write`，路径必须在数据根下，符号链接指向外部会被拒绝。其他命令返回退出码 5。
 - 管理员公钥仍可 root 登录（按决定保留）。
 - sshd：`X11Forwarding no`、`AllowTcpForwarding no`、`AllowAgentForwarding no`。X11 设置在 `/etc/ssh/sshd_config.d/50-ocs.conf` 中，原文件备份为 `50-ocs.conf.bak-20261202`。
-- 腾讯云防火墙对 22 端口的限制在云控制台配置，不在本机。仍需收紧到办公 IP。
+- 22 端口不限制来源 IP（2026-12-02 决定）。
 
 ### 8.3 已验证（2026-12-02）
 
@@ -223,6 +223,6 @@ FreeCAD 不再放在 AGS 沙箱里，改由 `81.70.186.83` 执行。web 应用�
 ### 8.4 踩过的坑
 
 - sshd 的 `command=` 选项值必须加引号，否则密钥被拒绝（认证失败，exit 255）。
-- 执行器的 FreeCAD 进程以 `freecad-node` 用户运行时崩溃：FreeCAD 安装目录不可写，并且要求可写的 HOME。服务改为 root 运行，数据根仍是唯一可写路径。
+- 执行器的 FreeCAD 进程以 `freecad-node` 用户运行时崩溃：FreeCAD 安装目录不可写，并且要求可写的 HOME。服务改为 root 运行，数据根仍是唯一可写路径。这是 2026-12-02 确认的方案，`freecad-node` 用户保留但不再使用。
 - 执行器默认的 runner 路径按仓库布局计算，节点布局不同，因此 worker 显式传入 `runner`。
 - FreeCAD 的 `Application unexpectedly terminated` 在 `HOME` 不可写时出现，exit 码不明确，需要看 stderr 首行。
