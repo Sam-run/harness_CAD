@@ -9,7 +9,8 @@ User=harnesscad
 Group=harnesscad
 WorkingDirectory=/opt/harness_CAD
 EnvironmentFile=/etc/harness_cad/app.env
-ExecStart=/opt/harness_CAD/.venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+# 用 python -m 而不是 .venv/bin/uvicorn：脚本的 shebang 是绝对路径，venv 搬动后会失效（2026-12-02）。
+ExecStart=/opt/harness_CAD/.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

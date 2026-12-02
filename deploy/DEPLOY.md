@@ -78,27 +78,19 @@ git pull --ff-only origin feat/web-pydantic-ai
 
 然后安装依赖。
 
-2026-12-02 实测：CVM 访问 `files.pythonhosted.org` 的下载速度约 7 KB/s，`uv sync` 下载 110 个包需要 20 分钟以上，并且会卡住。CVM 访问腾讯云 PyPI 镜像 `mirrors.tencent.com` 约 1.8 MB/s。因此在 CVM 上改用下面的方式：
+2026-12-02 实测：CVM 直连 `files.pythonhosted.org` 约 7 KB/s，`uv sync` 会卡住。CVM 访问腾讯云 PyPI 镜像 `mirrors.tencent.com` 约 1.8 MB/s。
 
-```sh
-# 1. 从已提交的 uv.lock 导出带哈希的精确版本（在能访问 PyPI 的机器上做，或在 CVM 上用 uv export --locked）
-uv export --locked --no-dev --no-emit-project --no-header --no-annotate -o /tmp/req-locked.txt
+CVM 上的安装脚本 `/usr/local/sbin/aicad-install-deps` 做了下面几件事（源文件见 `deploy/install-deps.sh`）：
 
-# 2. 用 root 建 venv（harnesscad 不能在 /opt 下建目录），再交给 harnesscad
-uv venv --python 3.12 /opt/harness_CAD.venv-new
-chown -R harnesscad:harnesscad /opt/harness_CAD.venv-new
+1. `uv lock --check`：锁文件检查用默认索引。镜像不能用于锁文件检查，否则 uv 会报索引不一致。
+2. `uv export --locked`：导出 1298 行带哈希的精确版本。
+3. `uv pip install --require-hashes --index-url <腾讯云镜像>`：下载走镜像，每个包都按 lockfile 哈希校验。
 
-# 3. 用 uv 装，指定腾讯云镜像；--require-hashes 保证每个包与 lockfile 一致
-uv pip install --python /opt/harness_CAD.venv-new/bin/python --no-deps --require-hashes \
-  -r /tmp/req-locked.txt --index-url https://mirrors.tencent.com/pypi/simple
+`uv.lock` 不做任何改动。全局 `index-url` 和 `UV_INDEX_URL` 都会让 `uv lock --check` 失败，不要使用。
 
-# 4. 把 venv 放到代码目录下
-mv /opt/harness_CAD.venv-new /opt/harness_CAD/.venv
-```
+注意：`uv venv` 创建的 `python` 链接指向 root 的 uv 目录，`harnesscad` 访问不到。需要把解释器复制到可读的路径（当前是 `/opt/python312`），再把 `.venv/bin/python` 指过去。
 
-注意：`uv venv` 创建的 `python` 链接指向 root 的 uv 目录（`/tmp/...` 或 `/root/...`），`harnesscad` 访问不到，服务会以 `203/EXEC` 失败。把解释器复制到可读的路径（例如 `/opt/python312`），再把 `.venv/bin/python` 指过去。
-
-服务的 `ExecStart` 使用 `.venv/bin/python -m uvicorn`，不要用 `.venv/bin/uvicorn`：脚本的 shebang 是绝对路径，搬动 venv 后会失效。
+服务的 `ExecStart` 使用 `.venv/bin/python -m uvicorn`，不要用 `.venv/bin/uvicorn`：脚本的 shebang 是绝对路径，搬动 venv 后会失效。模板见 `deploy/cad-agent2agent.service`。
 
 ## 三、写入环境变量
 
