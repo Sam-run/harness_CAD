@@ -10,12 +10,12 @@
 | 应用部署 | 已完成 | systemd `cad-agent2agent`，`/healthz` 返回 200 |
 | HTTPS 与门禁 | 已完成 | `cad.agent2agent.chat` 证书有效至 2027-03-02，不带账号返回 401，带账号返回 200 |
 | DNS | 已切换 | `cad` A 记录指向 `43.143.216.99`，两台权威和 8.8.8.8 一致 |
-| FreeCAD 执行环境 | 运行中 | `81.70.186.83`（轻量 `lhins-ikd4pz3e`），只跑 FreeCAD 与测试。它还残留 `cad-agent2agent` 服务和 Caddy，部署到 `43.143.216.99` 验证后需停用 |
+| FreeCAD 执行节点 | **运行中（已接入）** | `81.70.186.83`（轻量 `lhins-ikd4pz3e`）。systemd `freecad-node` 常驻执行器；web 应用经 SSH 调用，密钥受 forced command 限制。旧 `cad-agent2agent` 与 Caddy 已停用，见第 8 节 |
 | Kimi | 已验证 | 模型 `kimi-k3.1-pro`，base URL `https://api.moonshot.cn/v1` |
 | E2B 通用沙箱 | 已验证 | 模板 `aicad-sandbox` 能创建、执行命令、销毁；镜像内无 FreeCAD |
 | FreeCAD 镜像 | 构建成功 | 本地镜像 `aicad-freecad:1.1.4`（CVM 上，ID `b60aa051e98c`），`freecadcmd -c` 输出 `['1','1','4']` |
 | TCR 个人版 | 已推送 | `ccr.ccs.tencentyun.com/aicad/freecad:1.1.4`，digest `sha256:b60aa051e98cd9d0c34e245eb2f2eccc094cd33b848ea16eaf26393c805a6373` |
-| AGS 自定义镜像入口 | **阻塞** | 北京（rid=8）和广州（rid=1）的“新建沙箱工具”都只打开“创建代码解释器”表单，没有自定义镜像入口 |
+| AGS 自定义镜像入口 | 不再阻塞 | 北京和广州都没有自定义镜像入口。FreeCAD 改由执行节点 `81.70.186.83` 执行，见第 8 节 |
 | 路径 A（FreeCAD 服务器建模验证） | **已通过** | 2026-12-02，FreeCAD 服务器上 FreeCAD 1.1.4 的 38 项测试通过，见第 2 节 |
 
 **更正**：之前写过 `aicad-sandbox` 在广州。这不准确。AGS 控制台的沙箱工具列表在北京和广州都是 0 条，列表里看不到 `aicad-sandbox`（工具 ID `sdt-aoq2jb9j`）。但 E2B SDK 用这个模板名能成功创建沙箱。两者矛盾，见第 6 节第 4 项。
@@ -189,3 +189,40 @@ sb.kill()
 | FreeCAD 服务器 `/opt/aicad-verify` | 测试代码副本、`.venv`（pytest 9.2.0），测试数据在 `data/` |
 | FreeCAD 服务器 `/tmp/fc` | 分块上传目录 `chunks/`，以及两份 AppImage 副本（`FreeCAD.AppImage` 与 `FreeCAD_1.1.4-...AppImage`），清理前确认不再需要 |
 | 腾讯云控制台 | CVM rid=8（北京），AGS 沙箱管理 rid=8 与 rid=1，TCR 个人版 rid=1 |
+
+## 8. FreeCAD 执行节点（已接入）
+
+FreeCAD 不再放在 AGS 沙箱里，改由 `81.70.186.83` 执行。web 应用（`43.143.216.99`）通过 SSH 把任务写入节点的队列，节点上的执行器取走任务、运行 FreeCAD，再把结果写回。
+
+### 8.1 组成
+
+| 位置 | 内容 |
+|---|---|
+| `/opt/freecad-node/` | 代码：`mcp/freecad_mcp`、`runtime/freecad`、`deploy/`（guard.py、worker.py） |
+| `/opt/freecad` | FreeCAD 1.1.4 AppImage 解包目录，root 所有 |
+| `/usr/local/bin/freecadcmd` | 包装脚本，设置 UTF-8 locale，`exec /opt/freecad/AppRun freecadcmd` |
+| `/opt/freecad-node/data/freecad` | 数据根：`jobs/{queue,running,results,logs}`、`models/`、`instances/` |
+| systemd `freecad-node` | 常驻执行器：`deploy/worker.py`，`MemoryMax=1200M`，开机自启 |
+| `/root/.ssh/authorized_keys` 第 2 行 | web 应用的专用公钥，`command=` 指向 guard.py |
+| web 端 `/etc/harness_cad/freecad_node_key`、`/etc/harness_cad/known_hosts` | 私钥与固定的主机指纹（权限 600） |
+
+### 8.2 访问控制
+
+- 专用公钥只能执行 `deploy/guard.py`。guard 只接受 `ping`、`test -d`、`find`、`stat`、`kill -0`、`read`、`write`，路径必须在数据根下，符号链接指向外部会被拒绝。其他命令返回退出码 5。
+- 管理员公钥仍可 root 登录（按决定保留）。
+- sshd：`X11Forwarding no`、`AllowTcpForwarding no`、`AllowAgentForwarding no`。X11 设置在 `/etc/ssh/sshd_config.d/50-ocs.conf` 中，原文件备份为 `50-ocs.conf.bak-20261202`。
+- 腾讯云防火墙对 22 端口的限制在云控制台配置，不在本机。仍需收紧到办公 IP。
+
+### 8.3 已验证（2026-12-02）
+
+- `freecad-node` 服务 active，日志 `executor ready`。
+- 经 `SshSandboxClient` 提交 `cad_create_document`，状态 `COMPLETED`，生成 `models/E2ETest.FCStd`，日志显示 FreeCAD 1.1.4。
+- `FreecadReader.verify_dir()` 返回 `ok`，`read_records()` 返回已完成的记录。
+- 专用密钥执行 shell 命令返回 5，读取数据根以外的路径返回 5。
+
+### 8.4 踩过的坑
+
+- sshd 的 `command=` 选项值必须加引号，否则密钥被拒绝（认证失败，exit 255）。
+- 执行器的 FreeCAD 进程以 `freecad-node` 用户运行时崩溃：FreeCAD 安装目录不可写，并且要求可写的 HOME。服务改为 root 运行，数据根仍是唯一可写路径。
+- 执行器默认的 runner 路径按仓库布局计算，节点布局不同，因此 worker 显式传入 `runner`。
+- FreeCAD 的 `Application unexpectedly terminated` 在 `HOME` 不可写时出现，exit 码不明确，需要看 stderr 首行。

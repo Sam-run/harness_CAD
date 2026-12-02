@@ -6,6 +6,15 @@
 
 ## 〇、部署前检查
 
+FreeCAD 执行节点 `81.70.186.83` 已接入，部署 web 服务前先确认它可用：
+
+```sh
+# 本机：专用密钥只能执行 guard，ping 应返回 0
+ssh -i ~/.config/harness_cad/freecad_node_key -o IdentitiesOnly=yes -o BatchMode=yes root@81.70.186.83 ping
+```
+
+节点的组成和访问控制见 `docs/ops/freecad-runbook.md` 第 8 节。
+
 在本机对将要推送的代码做以下检查，全部通过再部署：
 
 1. `uv lock --check`：锁文件与 `pyproject.toml` 一致。
@@ -14,6 +23,19 @@
 4. 待提交文件的敏感信息扫描：不含 `.env` 中的密钥、`AKID…`、`ark_…`、`e2b_…` 格式字符串。
 
 部署后还需要在服务器上完成第七节的验证。
+
+## 〇-2、FreeCAD 节点连接配置（web 服务所需）
+
+web 服务通过 SSH 访问节点，需要三项配置，都写在 `/etc/harness_cad/app.env`：
+
+```sh
+FREECAD_NODE_HOST=81.70.186.83
+FREECAD_NODE_KEY_PATH=/etc/harness_cad/freecad_node_key
+FREECAD_NODE_KNOWN_HOSTS=/etc/harness_cad/known_hosts
+```
+
+- `freecad_node_key` 是专用私钥，权限 600，属主 `harnesscad`。不要使用管理员密钥。公钥已在节点上绑定 guard，见 runbook 第 8.2 节。
+- `known_hosts` 固定节点的主机指纹（`ssh-keyscan 81.70.186.83` 的结果，经核对后写入）。`StrictHostKeyChecking=yes`，指纹变化时连接会被拒绝。
 
 ## 一、服务器一次性准备
 
@@ -129,7 +151,7 @@ curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 
 
 | 资源 | 标识 | 地域 | 状态与备注 |
 |---|---|---|---|
-| 部署目标 CVM | `ins-buh461il`（aicad-app-cvm），公网 `43.143.216.99`，内网 `10.10.1.6` | 北京三区 | 部署目标。VPC 内，可访问 PostgreSQL。本机 `~/.ssh/aicad_cvm` 登录被拒绝（见 8.3 第 0 项） |
+| 部署目标 CVM | `ins-buh461il`（aicad-app-cvm），公网 `43.143.216.99`，内网 `10.10.1.6` | 北京三区 | 部署目标。VPC 内，可访问 PostgreSQL。本机可用 `ssh root@43.143.216.99` 登录（密钥 `~/.ssh/aicad_cvm`，已在 `~/.ssh/config` 配置），也可用 `ubuntu` 账号登录（sudo 免密）。SSH 登录问题已于 2026-12-02 解决（见 8.3 第 0 项） |
 | FreeCAD 执行环境 | 轻量服务器 `lhins-ikd4pz3e`（宝塔Linux面板-QJQq），公网 `81.70.186.83`，内网 `10.2.0.5` | 北京 | 只运行 FreeCAD 1.1.4 与测试，不部署 Web 服务。系统 OpenCloudOS 6.6，本机默认 SSH 密钥可以 root 登录。FreeCAD 在 `/opt/freecad`，测试副本在 `/opt/aicad-verify` |
 | 云解析 DNSPod | `cad.agent2agent.chat` A 记录，指向 `43.143.216.99` | — | 已生效（2026-12-02 解析核实）。域名有“解析套餐升级”提示，未处理 |
 | 证书 | Let's Encrypt，`cad.agent2agent.chat`，到 2027-03-02 | — | 由 Caddy 自动签发与续期 |
@@ -170,7 +192,7 @@ curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 
 
 ### 8.3 部署还需要的腾讯云操作
 
-0. **CVM SSH 登录（阻塞）**：`~/.ssh/aicad_cvm` 对 `root@43.143.216.99` 返回 `Permission denied (publickey)`。需要确认该 CVM 上授权的公钥，或在控制台重新绑定密钥。
+0. **CVM SSH 登录（已解决，2026-12-02）**：原因是服务器 `/root/.ssh/authorized_keys` 为空文件，`sshd` 本身允许 root 登录（`PermitRootLogin yes`）。处理方式：通过 `ubuntu` 账号（密钥 `~/.ssh/aicad_cvm`）用 sudo 把 `aicad_cvm.pub` 写入 `/root/.ssh/authorized_keys`，权限 600。`~/.ssh/config` 增加 `Host 43.143.216.99` 条目，指定 `IdentityFile ~/.ssh/aicad_cvm` 与 `IdentitiesOnly yes`。验证：`ssh root@43.143.216.99` 与 `ssh ubuntu@43.143.216.99` 均可登录。注意：不写用户名的 `ssh 43.143.216.99` 会以本机用户名 `shenzhu` 登录，服务器上没有该账号，仍会失败。
 1. **PostgreSQL 网络**：CVM 在 `aicad-vpc` 内，理论上可直连 `10.10.1.17:5432`。在 CVM 上用 `pg_isready` 或 `psql` 验证。
 2. **LLM 网关**：已切换为 Moonshot 官方地址。在 CVM 上验证出网到 `api.moonshot.cn` 可达。
 3. **验证沙箱 Key**：应用发起一次建模请求，确认 E2B 鉴权通过。
@@ -181,7 +203,7 @@ curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 
 8. **域名解析套餐**：DNSPod 提示需要更新最新 DNS 服务器，更新前需确认影响。
 9. **降低数据库权限**：`QcloudPostgreSQLFullAccess` 权限偏宽，可改为只针对 `aicad-pg` 的自定义策略。
 10. **COS 存储桶级权限**：`aicad-cad-cos-rw` 只有对象路径资源。若列桶失败，再增加一条不带 `/*` 的存储桶资源。
-11. **旧服务上的应用**：`81.70.186.83` 上仍有 `cad-agent2agent` 服务和 Caddy 在运行。确认 CVM 部署正常后，停用该机上的应用服务，避免两处同时对外。
+11. **旧服务上的应用**：已完成（2026-12-02）。`81.70.186.83` 上的 `cad-agent2agent` 与 Caddy 已停止并禁用，该机只运行 `freecad-node`。
 
 ### 8.4 凭据安全事项
 

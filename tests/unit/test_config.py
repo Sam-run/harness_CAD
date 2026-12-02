@@ -180,3 +180,24 @@ def test_json_dump_masks_secrets(full_env: pytest.MonkeyPatch) -> None:
     for secret in SECRET_VALUES.values():
         assert secret not in dumped
     assert "kimi-k2" in dumped
+
+
+def test_freecad_node_settings_default_empty(clean_env: pytest.MonkeyPatch) -> None:
+    from app.config import Settings
+
+    s = Settings()
+    assert s.freecad_node_host == ""
+    assert s.freecad_node_key_path == ""
+    assert s.freecad_node_known_hosts == ""
+
+
+def test_freecad_node_settings_read_from_env(clean_env: pytest.MonkeyPatch) -> None:
+    from app.config import Settings
+
+    clean_env.setenv("FREECAD_NODE_HOST", "81.70.186.83")
+    clean_env.setenv("FREECAD_NODE_KEY_PATH", "/etc/harness_cad/freecad_node_key")
+    clean_env.setenv("FREECAD_NODE_KNOWN_HOSTS", "/etc/harness_cad/known_hosts")
+    s = Settings()
+    assert s.freecad_node_host == "81.70.186.83"
+    assert s.freecad_node_key_path == "/etc/harness_cad/freecad_node_key"
+    assert s.freecad_node_known_hosts == "/etc/harness_cad/known_hosts"

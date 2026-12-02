@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     e2b_api_key: SecretStr = SecretStr("")
     sandbox_tool: str = ""
 
+    # FreeCAD execution node, reached over SSH with a restricted key (see deploy/freecad-node/).
+    # The key file is read by ssh; only its path is stored here.
+    freecad_node_host: str = ""
+    freecad_node_key_path: str = ""
+    freecad_node_known_hosts: str = ""
+
     # PostgreSQL connection string. It contains a password, so it is masked too.
     database_url: SecretStr = SecretStr("")
 
