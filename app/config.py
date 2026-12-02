@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REQUIRED_FIELDS: tuple[str, ...] = (
@@ -39,18 +39,26 @@ SECRET_FIELDS: tuple[str, ...] = (
     "cos_secret_key",
 )
 
+# Environment variable that sets each required field whose name is not the field name in upper case.
+ENV_VAR_NAMES: dict[str, str] = {
+    "llm_base_url": "KIMI_BASE_URL",
+    "llm_model": "KIMI_MODEL",
+    "llm_api_key": "KIMI_API_KEY",
+}
+
 
 class Settings(BaseSettings):
-    """Application settings. Field names map to upper-case env vars (e.g. LLM_BASE_URL)."""
+    """Application settings. Field names map to environment variables (see ENV_VAR_NAMES and the aliases below)."""
 
     # No env_file: secrets come from the process environment only.
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
 
-    # LLM gateway (OpenAI-compatible). The legacy Harness setup names the variables llm_url,
-    # llm_model and llm_key, so those names are accepted as aliases.
-    llm_base_url: str = Field(default="", validation_alias=AliasChoices("LLM_BASE_URL", "llm_url"))
-    llm_model: str = ""
-    llm_api_key: SecretStr = Field(default=SecretStr(""), validation_alias=AliasChoices("LLM_API_KEY", "llm_key"))
+    # Kimi (Moonshot) OpenAI-compatible gateway, used by the Tencent Cloud deployment.
+    # The llm_url / llm_model / llm_key names in ~/.dsh/.env belong to the DeepSeek Harness,
+    # so they are not read here.
+    llm_base_url: str = Field(default="", validation_alias="KIMI_BASE_URL")
+    llm_model: str = Field(default="", validation_alias="KIMI_MODEL")
+    llm_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="KIMI_API_KEY")
     llm_provider: Literal["kimi", "deepseek"] = "kimi"
 
     # Tencent Cloud Agent sandbox.
@@ -88,7 +96,10 @@ class Settings(BaseSettings):
         return self.ai_cad_thinking.strip().lower() == "enabled"
 
     def missing_required(self) -> list[str]:
-        """Return the names of required variables that are empty. Secret values are not returned."""
+        """Return the names of the environment variables for required fields that are empty.
+
+        Secret values are not returned.
+        """
         missing: list[str] = []
         for name in REQUIRED_FIELDS:
             value = getattr(self, name)
@@ -97,7 +108,7 @@ class Settings(BaseSettings):
             else:
                 empty = not value
             if empty:
-                missing.append(name.upper())
+                missing.append(ENV_VAR_NAMES.get(name, name.upper()))
         return missing
 
 

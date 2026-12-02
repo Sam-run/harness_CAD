@@ -1,8 +1,31 @@
-# 部署到北京轻量服务器（cad.agent2agent.chat）
+# 部署到腾讯云 CVM（cad.agent2agent.chat）
 
-服务器：81.70.186.83（北京，宝塔镜像，Ubuntu 系）。应用监听 `127.0.0.1:8000`，由 Caddy 在 443 上反向代理并做 HTTPS 与门禁。
+部署目标：新 CVM `43.143.216.99`（`ins-buh461il`，aicad-app-cvm，北京三区，内网 `10.10.1.6`，VPC `aicad-vpc`）。应用监听 `127.0.0.1:8000`，由 Caddy 在 443 上反向代理并做 HTTPS 与门禁。
+
+`81.70.186.83` 是 FreeCAD 执行环境，不部署 Web 服务。FreeCAD 的安装和验证见 `docs/ops/freecad-runbook.md`。
+
+## 〇、部署前检查
+
+在本机对将要推送的代码做以下检查，全部通过再部署：
+
+1. `uv lock --check`：锁文件与 `pyproject.toml` 一致。
+2. `.venv` 下 `pytest tests/unit`：204 项通过（2026-12-02）。
+3. `Settings().missing_required()` 为空：`.env` 中 `KIMI_*`、`E2B_*`、`DATABASE_URL`、`COS_*` 均已填写。
+4. 待提交文件的敏感信息扫描：不含 `.env` 中的密钥、`AKID…`、`ark_…`、`e2b_…` 格式字符串。
+
+部署后还需要在服务器上完成第七节的验证。
 
 ## 一、服务器一次性准备
+
+在 CVM 上先确认系统版本和已有状态：
+
+```sh
+cat /etc/os-release
+systemctl is-active cad-agent2agent caddy 2>/dev/null
+ls /opt/harness_CAD 2>/dev/null
+```
+
+如果 `cad-agent2agent` 和 Caddy 已在运行，直接进入第二节做更新，不重复创建用户。
 
 ```sh
 # 系统用户与目录
@@ -16,8 +39,24 @@ curl -LsSf https://astral.sh/uv/install.sh | sh   # 按官方说明安装到 /us
 
 ## 二、拉取代码并安装依赖
 
+首次部署：
+
 ```sh
 git clone -b feat/web-pydantic-ai https://github.com/Sam-run/harness_CAD.git /opt/harness_CAD
+```
+
+已存在时更新（只允许快进，不覆盖服务器上的改动）：
+
+```sh
+cd /opt/harness_CAD
+git fetch origin
+git checkout feat/web-pydantic-ai
+git pull --ff-only origin feat/web-pydantic-ai
+```
+
+然后安装依赖：
+
+```sh
 cd /opt/harness_CAD
 uv sync --locked --no-dev --python 3.12
 chown -R harnesscad:harnesscad /opt/harness_CAD
@@ -29,8 +68,10 @@ chown -R harnesscad:harnesscad /opt/harness_CAD
 cp .env.example /etc/harness_cad/app.env
 chmod 600 /etc/harness_cad/app.env
 chown harnesscad:harnesscad /etc/harness_cad/app.env
-# 编辑 app.env，填入真实值。PG 密码从本机 cloud.env 复制，不要写进 Git。
+# 编辑 app.env，填入真实值。PG 密码从本机 ~/.config/harness_cad/cloud.env 复制，不要写进 Git。
 ```
+
+变量名与 `.env.example` 一致：LLM 为 `KIMI_BASE_URL`、`KIMI_MODEL`、`KIMI_API_KEY`，`LLM_PROVIDER=kimi`。不要用 `~/.dsh/.env` 里的 `llm_url`、`llm_model`、`llm_key`，它们属于 DeepSeek Harness。
 
 ## 四、启动应用
 
@@ -59,11 +100,13 @@ systemctl restart caddy
 
 生成哈希：`caddy hash-password --plaintext '<密码>'`
 
+门禁凭据只保存在 `override.conf`（权限 600）。如果 CVM 上已有 `/etc/caddy/gate.env`，把它改为 `EnvironmentFile=/etc/caddy/gate.env` 后只保留一种来源，不要两处同时配置。
+
 ## 六、防火墙
 
 - 放行 80、443（Caddy 证书签发与 HTTPS）。
 - 放行 22，并限制为办公 IP。
-- 不放行 8000、宝塔面板端口。
+- 不放行 8000 和宝塔面板端口。
 
 ## 七、验证
 
@@ -71,3 +114,82 @@ systemctl restart caddy
 curl -I https://cad.agent2agent.chat/healthz            # 未带门禁账号应返回 401
 curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 {"status":"ok"}
 ```
+
+在 CVM 上还要确认：
+
+1. PostgreSQL 可达：`10.10.1.17:5432` 在 `aicad-vpc` 内。本机不在该网络，无法替代这项检查。
+2. Kimi 可达：`curl -sI https://api.moonshot.cn/v1` 有响应。
+3. E2B 沙箱鉴权通过：应用发起一次沙箱调用，确认返回成功。
+
+## 八、腾讯云资源与配置状态（2026-12-02）
+
+本节只记录资源标识和状态，不记录任何密钥、密码或完整 Key 值。真实值只存在于本机 `.env`（未被 Git 跟踪）和服务器 `/etc/harness_cad/app.env`（权限 600）。
+
+### 8.1 已在腾讯云创建的资源
+
+| 资源 | 标识 | 地域 | 状态与备注 |
+|---|---|---|---|
+| 部署目标 CVM | `ins-buh461il`（aicad-app-cvm），公网 `43.143.216.99`，内网 `10.10.1.6` | 北京三区 | 部署目标。VPC 内，可访问 PostgreSQL。本机 `~/.ssh/aicad_cvm` 登录被拒绝（见 8.3 第 0 项） |
+| FreeCAD 执行环境 | 轻量服务器 `lhins-ikd4pz3e`（宝塔Linux面板-QJQq），公网 `81.70.186.83`，内网 `10.2.0.5` | 北京 | 只运行 FreeCAD 1.1.4 与测试，不部署 Web 服务。系统 OpenCloudOS 6.6，本机默认 SSH 密钥可以 root 登录。FreeCAD 在 `/opt/freecad`，测试副本在 `/opt/aicad-verify` |
+| 云解析 DNSPod | `cad.agent2agent.chat` A 记录，指向 `43.143.216.99` | — | 已生效（2026-12-02 解析核实）。域名有“解析套餐升级”提示，未处理 |
+| 证书 | Let's Encrypt，`cad.agent2agent.chat`，到 2027-03-02 | — | 由 Caddy 自动签发与续期 |
+| 私有网络 VPC | `aicad-vpc`（`vpc-0nnj0mxa`，10.10.0.0/16） | 北京 | 已创建，CVM 在其中 |
+| 子网 | `aicad-subnet-1`（`subnet-5zdihasx`，10.10.1.0/24，北京三区） | 北京 | 已创建 |
+| 安全组 | `aicad-pg-sg`（`sg-cae8j36l`），入站仅 10.10.0.0/16 的 TCP 5432 | 北京 | 已绑定 `aicad-pg` |
+| PostgreSQL | `aicad-pg`（`postgres-qaecmosq`），PG 16.15，高可用版，1 核 2 GB，20 GB | 北京 | 运行中。内网 `10.10.1.17:5432`，无公网。自动备份有成功记录。包年包月，到期 2027-01-01 |
+| 子用户 | `aicad-app`（UIN 300000540616），仅编程访问，无控制台登录 | — | 已关联策略 `QcloudPostgreSQLFullAccess` 与 `aicad-cad-cos-rw` |
+| 自定义策略 | `aicad-cad-cos-rw`（策略 ID 296343277） | — | 允许 10 个 COS 操作，资源 `qcs::cos:ap-guangzhou:uid/1305146123:aicad-cad-1305146123/*` |
+| COS 存储桶 | `aicad-cad-1305146123` | 广州 | 私有读写，多 AZ 冗余。用 `aicad-app` 密钥列桶验证返回 200 |
+| Agent 沙箱工具 | `aicad-sandbox`（`sdt-aoq2jb9j`），类型 codeinterpreter，超时 86400 秒，网络沙箱内网 | 广州 | 控制台列表显示 0 条，但 SDK 能用该模板名创建沙箱，见 `docs/ops/freecad-runbook.md` 第 1 节 |
+| Agent 沙箱 API Key | `e2b_` 格式，已写入 `E2B_API_KEY` | — | 尚未通过实际沙箱调用验证，见 8.3 第 3 项 |
+
+门禁账号（Caddy `basic_auth`）的用户名为 `harness_cad`。密码哈希保存在服务器上（见第五节）。
+
+### 8.2 项目 `.env` 状态
+
+文件位置：项目根目录 `.env`，已被 `.gitignore` 忽略。同步到服务器 `/etc/harness_cad/app.env` 时权限为 600，属主 `harnesscad`。
+
+| 变量 | 状态 | 来源 |
+|---|---|---|
+| `KIMI_BASE_URL` | 已填 | `https://api.moonshot.cn/v1`（Moonshot 官方，本机可达） |
+| `KIMI_MODEL` | 已填 | `kimi-k3.1-pro` |
+| `KIMI_API_KEY` | 已填 | Moonshot API Key |
+| `LLM_PROVIDER` | `kimi` | 固定值 |
+| `E2B_DOMAIN` | `ap-guangzhou.tencentags.com` | 沙箱控制台固定值 |
+| `E2B_API_KEY` | 已填（`e2b_` 格式） | Agent 沙箱 API Keys |
+| `SANDBOX_TOOL` | `aicad-sandbox` | 沙箱工具名 |
+| `DATABASE_URL` | 已填（含密码） | 本机 `~/.config/harness_cad/cloud.env` 的 `PG_ADMIN_PASSWORD` |
+| `COS_BUCKET` | `aicad-cad-1305146123` | 存储桶名 |
+| `COS_REGION` | `ap-guangzhou` | 地域 |
+| `COS_SECRET_ID` | 已填 | 子用户 `aicad-app` 编程访问密钥 |
+| `COS_SECRET_KEY` | 已填 | 同上 |
+| `AICAD_JOB_TIMEOUT` | `600` | 默认值 |
+| `AI_CAD_THINKING` | 空 | 未设置 |
+
+`ark_` 开头的内部格式 Key 不写入配置。
+
+### 8.3 部署还需要的腾讯云操作
+
+0. **CVM SSH 登录（阻塞）**：`~/.ssh/aicad_cvm` 对 `root@43.143.216.99` 返回 `Permission denied (publickey)`。需要确认该 CVM 上授权的公钥，或在控制台重新绑定密钥。
+1. **PostgreSQL 网络**：CVM 在 `aicad-vpc` 内，理论上可直连 `10.10.1.17:5432`。在 CVM 上用 `pg_isready` 或 `psql` 验证。
+2. **LLM 网关**：已切换为 Moonshot 官方地址。在 CVM 上验证出网到 `api.moonshot.cn` 可达。
+3. **验证沙箱 Key**：应用发起一次建模请求，确认 E2B 鉴权通过。
+4. **核实旧沙箱 Key**：`aicad-sandbox-key`（北京，创建于 2026-12-02 09:52:23）是否已删除，需在控制台确认。
+5. **密钥轮换**：见 8.4。
+6. **CVM 内存**：确认 CVM 规格。FreeCAD 不在该机运行，Web 服务的内存需求较小。
+7. **收紧防火墙**：22 与 8888 若对全部 IPv4 开放，建议只允许办公 IP。
+8. **域名解析套餐**：DNSPod 提示需要更新最新 DNS 服务器，更新前需确认影响。
+9. **降低数据库权限**：`QcloudPostgreSQLFullAccess` 权限偏宽，可改为只针对 `aicad-pg` 的自定义策略。
+10. **COS 存储桶级权限**：`aicad-cad-cos-rw` 只有对象路径资源。若列桶失败，再增加一条不带 `/*` 的存储桶资源。
+11. **旧服务上的应用**：`81.70.186.83` 上仍有 `cad-agent2agent` 服务和 Caddy 在运行。确认 CVM 部署正常后，停用该机上的应用服务，避免两处同时对外。
+
+### 8.4 凭据安全事项
+
+以下凭据的明文曾出现在对话或会话记录中，建议轮换：
+
+- COS 密钥（子用户 `aicad-app`）的 SecretKey，曾在工具输出中出现。
+- 沙箱 `ark_` 格式 Key（`aicad-sandbox-key`）的明文，曾出现在子代理会话文件中。
+- 门禁密码，曾在对话中作为命令参数出现。
+- `e2b_` 格式的 `E2B_API_KEY`，曾在对话中提供。
+
+另外，子用户的旧密钥（以 `AKIDbCj7` 开头）仍处于启用状态。如果不再使用，建议删除。

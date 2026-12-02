@@ -1,7 +1,7 @@
 """任务执行器：领取队列里的任务，为每个任务启动一个 freecadcmd 子进程。
 
 - 同一时刻只跑一个 FreeCAD 任务（文档是文件，并发写同一个 FCStd 会互相覆盖）。
-- 子进程只拿到三个必要的环境变量和 PATH/HOME/TMPDIR，不继承父进程的其他环境（包括任何密钥）。
+- 子进程只拿到 PATH/HOME/TMPDIR、UTF-8 locale（LANG/LC_ALL）和三个任务路径变量，不继承父进程的其他环境（包括任何密钥）。
 - 有超时：超时就终止子进程，把任务标记为失败。
 - 子进程自己写结果文件；这里只在它没写出结果时（崩溃、被杀）补一个失败结果。
 """
@@ -89,6 +89,10 @@ class Executor:
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": os.environ.get("HOME", ""),
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            # FreeCAD 内嵌的 Python 在 ASCII locale 下无法处理中文路径（saveAs 报 surrogate 错误）。
+            # 实测只有 LANG 生效，PYTHONUTF8 不生效。C.UTF-8 在 Linux 上是内置 locale，不需要额外安装。
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
             "AICAD_JOB_FILE": str(self.store.root / "running" / f"{job_id}.json"),
             "AICAD_STORE_ROOT": str(self.store.root),
             "AICAD_WORKDIR": str(self.workdir),

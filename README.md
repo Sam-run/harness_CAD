@@ -79,6 +79,24 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
 
    FreeCAD 没有常驻进程，每个建模任务才起一个 `freecadcmd`，所以“FreeCAD 已启动”指它能被拉起，由第一项检查覆盖。MCP 由 Harness 在会话里拉起，`--running` 通过它在数据目录里的登记判断进程是否存活。数据目录改过时，运行前设置同样的 `AICAD_DATA_DIR`。
 
+### 部署到腾讯云（公网访问）
+
+部署用的 Kimi 配置写在项目 `.env` 里，变量名与 `~/.dsh/.env` 的 `llm_*` 不同，两边互不影响。`llm_url`、`llm_model`、`llm_key` 仍供 DeepSeek Harness 使用，不要改成 Kimi 的值。
+
+```sh
+KIMI_BASE_URL=https://api.moonshot.cn/v1
+KIMI_MODEL=kimi-k3.1-pro
+KIMI_API_KEY=<Moonshot API Key>
+```
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `KIMI_BASE_URL` | 是 | Moonshot OpenAI 兼容地址，代码会追加 `/chat/completions` |
+| `KIMI_MODEL` | 是 | 模型名，当前用 `kimi-k3.1-pro` |
+| `KIMI_API_KEY` | 是 | 密钥。部署时用腾讯云凭据管理服务注入环境变量，不要写进配置文件或仓库 |
+
+项目根目录的 `.env` 已加入 `.gitignore`，不会被提交。
+
 ## 验证安装
 
 先跑启动检查（不到 1 秒），它能定位大多数环境问题：

@@ -7,14 +7,39 @@ from pydantic import ValidationError
 
 from app.config import REQUIRED_FIELDS, SECRET_FIELDS, Settings
 
-ENV_NAMES = [name.upper() for name in REQUIRED_FIELDS] + [
+ENV_NAMES = [
+    "KIMI_BASE_URL",
+    "KIMI_MODEL",
+    "KIMI_API_KEY",
+    "E2B_DOMAIN",
+    "E2B_API_KEY",
+    "SANDBOX_TOOL",
+    "DATABASE_URL",
+    "COS_BUCKET",
+    "COS_REGION",
+    "COS_SECRET_ID",
+    "COS_SECRET_KEY",
     "LLM_PROVIDER",
     "AICAD_JOB_TIMEOUT",
     "AI_CAD_THINKING",
 ]
 
+REQUIRED_ENV_NAMES = [
+    "KIMI_BASE_URL",
+    "KIMI_MODEL",
+    "KIMI_API_KEY",
+    "E2B_DOMAIN",
+    "E2B_API_KEY",
+    "SANDBOX_TOOL",
+    "DATABASE_URL",
+    "COS_BUCKET",
+    "COS_REGION",
+    "COS_SECRET_ID",
+    "COS_SECRET_KEY",
+]
+
 SECRET_VALUES = {
-    "LLM_API_KEY": "sk-llm-SECRETVALUE111",
+    "KIMI_API_KEY": "sk-kimi-SECRETVALUE111",
     "E2B_API_KEY": "e2b-SECRETVALUE222",
     "DATABASE_URL": "postgresql://user:DBPASSVALUE333@db.internal:5432/aicad",
     "COS_SECRET_ID": "AKID-SECRETVALUE444",
@@ -32,8 +57,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 @pytest.fixture
 def full_env(clean_env: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     values = {
-        "LLM_BASE_URL": "https://gateway.example/v1",
-        "LLM_MODEL": "kimi-k2",
+        "KIMI_BASE_URL": "https://gateway.example/v1",
+        "KIMI_MODEL": "kimi-k2",
         "LLM_PROVIDER": "deepseek",
         "E2B_DOMAIN": "ap-guangzhou.tencentags.com",
         "SANDBOX_TOOL": "aicad-freecad",
@@ -70,14 +95,14 @@ def test_reads_all_values_from_env(full_env: pytest.MonkeyPatch) -> None:
     assert settings.cos_region == "ap-guangzhou"
     assert settings.aicad_job_timeout == 900
     assert settings.thinking_enabled is True
-    assert settings.llm_api_key.get_secret_value() == SECRET_VALUES["LLM_API_KEY"]
+    assert settings.llm_api_key.get_secret_value() == SECRET_VALUES["KIMI_API_KEY"]
     assert settings.database_url.get_secret_value() == SECRET_VALUES["DATABASE_URL"]
 
 
 def test_env_names_are_case_insensitive(clean_env: pytest.MonkeyPatch) -> None:
-    clean_env.setenv("llm_model", "deepseek-chat")
+    clean_env.setenv("kimi_model", "kimi-k3.1-pro")
 
-    assert Settings().llm_model == "deepseek-chat"
+    assert Settings().llm_model == "kimi-k3.1-pro"
 
 
 @pytest.mark.parametrize("raw", ["enabled", "ENABLED", "  Enabled "])
@@ -125,7 +150,7 @@ def test_job_timeout_accepts_float(clean_env: pytest.MonkeyPatch) -> None:
 def test_missing_required_lists_empty_names(clean_env: pytest.MonkeyPatch) -> None:
     missing = Settings().missing_required()
 
-    assert missing == [name.upper() for name in REQUIRED_FIELDS]
+    assert missing == REQUIRED_ENV_NAMES
 
 
 def test_missing_required_empty_when_all_set(full_env: pytest.MonkeyPatch) -> None:

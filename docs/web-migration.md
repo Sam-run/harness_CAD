@@ -217,6 +217,9 @@ sessions/{session_id}/jobs/{job_id}/previews/{view}.png
 - `mcp/freecad-mcp` 与 `runtime/freecad`（执行器、几何代码、GLB 与 STEP 导出）。
 - Python 3.12 及 `uv`，用于安装执行器依赖。
 - 环境变量：`AICAD_DATA_DIR`（任务目录）、`AICAD_FREECADCMD`（Linux 上 `freecadcmd` 的路径）、`AICAD_JOB_TIMEOUT`。
+- 必须有 UTF-8 locale。FreeCAD 内嵌的 Python 在 ASCII locale 下无法保存中文文件名。执行器已在子进程环境里设置 `LANG=C.UTF-8`、`LC_ALL=C.UTF-8`。只设置 `PYTHONUTF8` 无效。镜像里也要保证 `C.UTF-8` 可用。
+
+已验证（FreeCAD 服务器，FreeCAD 1.1.4 AppImage，见 `docs/ops/freecad-runbook.md` 第 2 节）：建模、校验、FCStd/STEP/STL/GLB 导出与读回，共 38 项通过。这些结果不能代替沙箱内的验证。
 
 镜像要求（⚠︎ 待验证）：
 
@@ -340,6 +343,8 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | P0 验证 | 建一个自定义沙箱工具，装入 FreeCAD 1.1，确认启动、文件大小上限、暂停与恢复、端口访问方式 | 能在沙箱内运行 `tests/py` 的一个建模用例 |
+
+**进展（2026-12-02）**：在FreeCAD 服务器 `81.70.186.83`（非沙箱）上，FreeCAD 1.1.4 的 `test_freecad_flow.py`、`test_export_glb.py`、`test_glb.py` 和 `test_executor_env.py` 共 38 项通过，1 项跳过。这证明执行器和建模代码在 FreeCAD 1.1.4 上能跑通，但不等于沙箱内 P0 完成。沙箱部分仍待 AGS 自定义镜像入口开放（见 `docs/ops/freecad-runbook.md` 第 3 节）。过程中发现的执行器 locale 问题已修复，见 7.2 节。
 | P1 执行链路 | 适配层；通过文件队列（方式 A）提交一个建模任务并读回结果 | mini 计划在云沙箱中跑通 |
 | P2 纯逻辑迁移 | contracts、jobs、progress、result 移植到 Python | 对应的 pytest 通过 |
 | P3 Agent | 四个结构化子 Agent；主对话 Agent 与工具 | 用真实模型跑通分析与规划 |
