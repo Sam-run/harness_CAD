@@ -1,3 +1,6 @@
+# 设计说明：pydantic-ai 的 Agent 是统一的模型调用框架。结构化输出是 JSON 对象，
+# 由 app/contracts 的 check_* 在 output_validator 里校验，校验失败抛出 ModelRetry 让模型修正。
+# 因此这里不使用 Pydantic 输出模型，契约文件仍是唯一的规则来源。
 """四类结构化子 Agent：看图分析、规划、修复、预览自评。对应 lib/analysis.js。
 
 每类请求一个 Agent，输出是一个 JSON 对象：

@@ -60,7 +60,7 @@ flowchart LR
 | D6 | 腾讯云沙箱用 E2B 兼容 SDK（`e2b-code-interpreter`），外加适配层 | 官方文档给出的 Python 接入方式；适配层隔离 SDK 变动 | 直接调用云 API（AGS 控制面）：接口文档不完整，签名流程更复杂 |
 | D7 | 会话和任务存 PostgreSQL，文件存 COS | 支持并发与多次重启；文件体积大，不适合放数据库 | SQLite 与本地目录：无法横向扩展，沙箱文件仍要单独搬运 |
 | D8 | 沙箱网络用“沙箱内网”（默认） | 建模不需要外网；模型调用在后端进行。隔离更安全 | 公网：沙箱可直接访问外部，但增加攻击面和费用 |
-| D9 | 契约（JSON Schema）保留为唯一来源 | MCP 与测试共用；Node 与 Python 两份实现容易漂移 | 改成 Pydantic 模型并丢弃 Schema 文件：需要同步重写测试 |
+| D9 | 契约（JSON Schema）保留为唯一来源 | MCP 与测试共用；Node 与 Python 两份实现容易漂移 | 改成 Pydantic 输出模型并丢弃 Schema 文件（已否决）：契约含自定义关键字和语义规则，生成的模型无法完整表达；再维护一份规则副本会与契约漂移 |
 | D10 | 密钥只从环境变量读取 | 与现有约定一致；Web 应用不做密钥存储 | 数据库存密钥：首版不需要 |
 
 ## 5. 模块映射
@@ -68,10 +68,10 @@ flowchart LR
 | 现有文件 | 新位置 | 处理方式 |
 |---|---|---|
 | `index.js` | `app/main.py` | 改写为 FastAPI 应用入口 |
-| `lib/kimi.js` | `app/llm/client.py` | 用 pydantic-ai 的 OpenAI Provider 替代。保留重试策略（见 6.2） |
-| `lib/analysis.js` | `app/agents/analysis.py`、`app/agents/planner.py`、`app/agents/repair.py`、`app/agents/review.py` | 每类请求一个 Agent，`output_type` 指向 Pydantic 模型 |
+| `lib/kimi.js` | `app/llm/client.py` | 用 pydantic-ai 的 OpenAICompatibleProvider 加自定义 profile 替代，不用内置 Kimi 或 OpenAI 提供方：内置提供方会改写请求体（reasoning_effort、response_format），与 lib/kimi.js 的 thinking 与 max_completion_tokens 字段不一致。保留重试策略（见 6.2） |
+| `lib/analysis.js` | `app/llm/agents.py`（`analyze_scene`、`create_plan`、`propose_repair`、`review_preview`） | 每类请求一个 Agent，`output_type` 为 `TextOutput`，输出 JSON 对象，由 `app/contracts` 的 `check_*` 在 `output_validator` 中校验 |
 | `lib/contracts.js` | `app/contracts/` | `checkScene`、`checkPlan`、`normalizePlan`、`expectedSolids`、`diffPlans`、`checkRepair`、`checkReview` 逐个移植。JSON Schema 用 `jsonschema` 校验 |
-| `lib/tools.js` | `app/agents/tools.py` | 工具改为 pydantic-ai 的 `@agent.tool`。返回文本格式保持不变 |
+| `lib/tools.js` | `app/agents/tools.py`（规划中，未实现） | 工具改为 pydantic-ai 的 `@agent.tool`。返回文本格式保持不变 |
 | `lib/jobs.js` | `app/services/jobs.py` | 改为 PostgreSQL 读写，状态机不变 |
 | `lib/progress.js` | `app/services/progress.py` | 进度数据来源从本地目录改为沙箱内的 FreeCAD 任务存储（见 6.3） |
 | `lib/freecad-store.js` | `app/sandbox/store.py` | 通过沙箱文件 API 读取，不再读本地目录 |
@@ -120,14 +120,14 @@ main_agent = Agent(
 )
 ```
 
-**结构化子 Agent**：每个只做一件事，输出固定的 Pydantic 模型。
+**结构化子 Agent**：每个只做一件事，输出一个 JSON 对象，由 `app/contracts` 的 `check_*` 函数校验。
 
 | Agent | 输出类型 | 输入 | 对应现在 |
 |---|---|---|---|
-| `analysis` | `MechanicalScene` | 文字需求 + 图片 | `cad_analyze_image` |
-| `planner` | `CADPlan` | 已确认的 Scene | `cad_create_plan` |
-| `repair` | 参数补丁 | 失败步骤、错误、日志 | `cad_propose_repair` |
-| `review` | 自评结论 | 预览图 + 场景摘要 | `cad_review_preview` |
+| `analysis` | JSON，经 `check_*` 校验 | 文字需求 + 图片 | `cad_analyze_image` |
+| `planner` | JSON，经 `check_*` 校验 | 已确认的 Scene | `cad_create_plan` |
+| `repair` | JSON，经 `check_*` 校验 | 失败步骤、错误、日志 | `cad_propose_repair` |
+| `review` | JSON，经 `check_*` 校验 | 预览图 + 场景摘要 | `cad_review_preview` |
 
 校验失败时的重试，用 pydantic-ai 的输出校验器实现：
 
@@ -399,6 +399,7 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 - 后端在腾讯云上运行，可与沙箱处于同一 VPC。沙箱仍用“沙箱内网”，模型调用全部在后端进行，不需要沙箱访问外网。
 - 视觉分析（图片）也用 Kimi k3.1 Pro，不再分模型。这一点需要一次真实的图片请求来确认（见待确认第 4 项）。
 - 密钥不再放在 `~/.dsh/.env`。部署到腾讯云后，改用腾讯云的凭据管理服务注入环境变量。
+- Agent 框架：pydantic-ai 统一所有模型调用。四个结构化子 Agent 的输出是 JSON，由 `app/contracts` 的 `check_*` 函数校验，校验失败时抛出 `ModelRetry`。结构化输出不生成数据模型类，契约文件仍是唯一规则来源（见 D9）。2026-12-02 已由用户确认。
 
 ### 待确认
 
@@ -407,3 +408,10 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 3. PostgreSQL 和 COS 用腾讯云托管版，还是自建。实例和凭证由谁创建。
 4. Kimi k3.1 Pro 的图片输入能力。需要用一张真实图片调用一次确认。
 5. P0 所需的具体验证：自定义镜像的启动命令和端口、文件大小上限、暂停与恢复的耗时、暂停实例是否计入 50 个配额。
+
+### 实测结果（2026-12-02）
+
+- Kimi 文字分析：`analyze_scene` 的输出通过 `check_scene`。
+- 图片输入：`kimi-k3.1-pro` 接受了图片输入。测试图片只有 136 字节，更大的图片尚未测试。
+- COS：真实环境测试通过。
+- PostgreSQL：测试在本地替身数据库上通过，未连接腾讯云实例。腾讯云 PostgreSQL 从开发机不可达。
