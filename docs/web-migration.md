@@ -408,10 +408,16 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 3. PostgreSQL 和 COS 用腾讯云托管版，还是自建。实例和凭证由谁创建。
 4. Kimi k3.1 Pro 的图片输入能力。需要用一张真实图片调用一次确认。
 5. P0 所需的具体验证：自定义镜像的启动命令和端口、文件大小上限、暂停与恢复的耗时、暂停实例是否计入 50 个配额。
+6. PostgreSQL `aicad-pg` 是否开启 SSL。`DATABASE_URL` 使用 `sslmode=require`，服务端拒绝 SSL 升级。需要在控制台确认 SSL 设置，或确认是否允许在 VPC 内改用其他 sslmode。
 
 ### 实测结果（2026-12-02）
 
 - Kimi 文字分析：`analyze_scene` 的输出通过 `check_scene`。
 - 图片输入：`kimi-k3.1-pro` 接受了图片输入。测试图片只有 136 字节，更大的图片尚未测试。
 - COS：真实环境测试通过。
-- PostgreSQL：测试在本地替身数据库上通过，未连接腾讯云实例。腾讯云 PostgreSQL 从开发机不可达。
+- PostgreSQL（本地替身库）：`tests/unit/test_db.py` 使用 FakeDb，未连接真实数据库。
+- PostgreSQL（腾讯云 `aicad-pg`，2026-12-02 验证）：
+  - 开发机无法连接 `10.10.1.17:5432`，报错 `Network is unreachable`。开发机不在 `aicad-vpc` 内。
+  - 部署目标 CVM（`10.10.1.6`，位于 `aicad-vpc` 内）可以 TCP 连接 `10.10.1.17:5432`。
+  - 使用 `DATABASE_URL`（`sslmode=require`）从 CVM 连接时，服务端拒绝 SSL 升级，报错 `rejected SSL upgrade`。未完成登录、建表和读写验证。
+  - 结论：网络层已通，TLS 层未通。`tests/live/test_db_live.py` 尚未在腾讯云实例上运行。
