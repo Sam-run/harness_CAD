@@ -13,12 +13,13 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from app.api import analysis, attachments, sessions
+from app.api import analysis, attachments, build, sessions
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -31,10 +32,14 @@ from app.api.deps import (
 from app.config import Settings
 from app.db.pool import DbError, apply_schema, create_pool
 from app.llm.errors import LLMError
+from app.services.analysis_jobs import AnalysisTaskRegistry
 from app.storage.cos import get_storage
 from app.storage.errors import StorageError
 
 logger = logging.getLogger(__name__)
+
+# 单页前端，位于仓库的 web/ 目录。部署包会一起上传。
+_INDEX_HTML = Path(__file__).resolve().parent.parent / "web" / "index.html"
 
 LLM_FAILED_MESSAGE = "模型调用失败，请稍后重试"
 
@@ -143,13 +148,20 @@ def create_app(
     app.state.pool_error = DB_NOT_CONFIGURED_MESSAGE
     app.state.storage = None
     app.state.storage_error = STORAGE_NOT_CONFIGURED_MESSAGE
+    app.state.analysis_tasks = AnalysisTaskRegistry()
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> HTMLResponse:
+        """单页前端。只做上传、分析、规划、建模和结果展示，调用本应用已有的 /api 接口。"""
+        return HTMLResponse(_INDEX_HTML.read_text(encoding="utf-8"))
+
     app.include_router(sessions.router)
     app.include_router(attachments.router)
     app.include_router(analysis.router)
+    app.include_router(build.router)
     _register_error_handlers(app)
     return app

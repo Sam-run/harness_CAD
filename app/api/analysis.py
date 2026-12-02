@@ -14,7 +14,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -32,6 +32,7 @@ from app.config import Settings
 from app.llm import ImageInput, analyze_scene
 from app.llm.client import require_config
 from app.llm.errors import LLMError
+from app.services.analysis_jobs import COMPLETED, AnalysisTaskRegistry
 from app.storage.attachments import attachment_id, sniff_media_type
 from app.storage.errors import ObjectNotFound
 from app.storage.keys import session_attachment_key
@@ -39,12 +40,39 @@ from app.storage.keys import session_attachment_key
 _ATTACHMENT_NOT_FOUND_MESSAGE = "附件不存在或不属于本会话，请先上传到本会话"
 _ATTACHMENT_MISMATCH_MESSAGE = "附件内容与记录的 ID 不一致，请重新上传"
 _ATTACHMENT_TYPE_MESSAGE = "附件不是支持的图片格式（PNG、JPEG、WebP）"
+_TASK_NOT_FOUND_MESSAGE = "分析任务不存在，或不属于本会话"
+_ANALYSIS_FAILED_MESSAGE = "分析失败，请稍后重试"
+# 分析任务 ID 形如 ana-<12 位十六进制>，与 app/services/analysis_jobs.py 一致。
+ANALYSIS_TASK_ID_PATTERN = r"^ana-[0-9a-f]{12}$"
 
 router = APIRouter(prefix="/api/sessions", tags=["analysis"])
 
 AttachmentId = Annotated[str, StringConstraints(pattern=ATTACHMENT_ID_PATTERN)]
 
 Analyzer = Callable[..., Awaitable[Any]]
+
+
+def _fail_message(exc: Exception) -> str:
+    """后台分析失败的用户文案。LLMError 的消息只含中文说明，可直接给用户；其他异常只给固定文案。"""
+    if isinstance(exc, LLMError):
+        return str(exc) or _ANALYSIS_FAILED_MESSAGE
+    return _ANALYSIS_FAILED_MESSAGE
+
+
+class AnalysisTaskOut(BaseModel):
+    """提交分析后的响应。"""
+
+    task_id: str
+    status: str
+
+
+class AnalysisTaskStatus(BaseModel):
+    """分析任务的状态。completed 时 result 有值，failed 时 error 有值。"""
+
+    task_id: str
+    status: str
+    result: Any = None
+    error: str | None = None
 
 
 class AnalyzeIn(BaseModel):
@@ -88,30 +116,57 @@ async def _load_image(storage: Any, session_id: str, expected_id: str) -> ImageI
     return ImageInput(media_type=media_type, data=data)
 
 
-@router.post("/{session_id}/analyze")
+@router.post("/{session_id}/analyze", status_code=202, response_model=AnalysisTaskOut)
 async def analyze(
     session_id: SessionId,
     body: AnalyzeIn,
+    request: Request,
     repo: SessionRepo,
     storage: StorageDep,
     settings: SettingsDep,
     analyzer: Annotated[Analyzer, Depends(get_analyzer)],
 ) -> dict[str, Any]:
-    """看图和文字分析，返回 MechanicalScene。
+    """提交看图分析，立即返回任务 ID（202）。结果用 GET .../analyze/{task_id} 轮询。
 
-    错误：会话不存在 404；Kimi 未配置 503；附件不存在、不属于本会话或内容不符 422；
-    模型或 COS 失败 502（由全局处理器映射）；数据库失败 503。
+    前置校验同步完成并返回原有错误码：会话不存在 404；Kimi 未配置 503；附件不存在、
+    不属于本会话或内容不符 422。模型调用和结果写入对话记录在后台进行。
+    后台失败不改变本次 HTTP 状态，而是在轮询结果里以 status=failed 返回固定文案。
     """
     await require_active_session(repo, session_id)
     _require_llm_config(settings)
-
     images = [await _load_image(storage, session_id, aid) for aid in body.attachment_ids]
-    result = await analyzer(request=body.text, images=images, settings=settings)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
 
-    await repo.append_message(session_id, role="user", content=body.text)
-    await repo.append_message(
-        session_id,
-        role="assistant",
-        content=json.dumps(result.value, ensure_ascii=False),
-    )
-    return result.value
+    async def work() -> Any:
+        result = await analyzer(request=body.text, images=images, settings=settings)
+        await repo.append_message(session_id, role="user", content=body.text)
+        await repo.append_message(
+            session_id,
+            role="assistant",
+            content=json.dumps(result.value, ensure_ascii=False),
+        )
+        return result.value
+
+    record = registry.start(session_id, work, _fail_message)
+    return {"task_id": record.task_id, "status": record.status}
+
+
+@router.get("/{session_id}/analyze/{task_id}", response_model=AnalysisTaskStatus)
+async def get_analysis(
+    session_id: SessionId,
+    task_id: Annotated[str, Path(pattern=ANALYSIS_TASK_ID_PATTERN)],
+    request: Request,
+    repo: SessionRepo,
+) -> dict[str, Any]:
+    """查询分析任务。completed 时返回 result（MechanicalScene）；failed 时返回 error 文案。"""
+    await require_active_session(repo, session_id)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    record = registry.get(task_id, session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND_MESSAGE)
+    return {
+        "task_id": record.task_id,
+        "status": record.status,
+        "result": record.result if record.status == COMPLETED else None,
+        "error": record.error,
+    }

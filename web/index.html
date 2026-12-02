@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI CAD</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; margin: 0; background: #f6f7f9; color: #1d2129; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 16px; }
+  section { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  textarea { width: 100%; min-height: 64px; box-sizing: border-box; padding: 8px; font: inherit; border: 1px solid #c9ced6; border-radius: 6px; }
+  button { font: inherit; padding: 8px 14px; border: 0; border-radius: 6px; background: #1677ff; color: #fff; cursor: pointer; margin-top: 8px; }
+  button:disabled { background: #9ab8ea; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .muted { color: #86909c; font-size: 13px; }
+  .status { font-size: 14px; margin-top: 8px; white-space: pre-wrap; }
+  .error { color: #cf1322; }
+  .ok { color: #389e0d; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; border-bottom: 1px solid #eef0f3; padding: 6px 4px; vertical-align: top; }
+  pre { background: #f2f3f5; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 280px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI CAD</h1>
+
+  <section>
+    <h2>1. 上传图片并描述需求</h2>
+    <div class="row">
+      <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+    </div>
+    <textarea id="text" placeholder="例如：根据这张图建一个涡扇发动机剖切模型"></textarea>
+    <div class="row">
+      <button id="btnAnalyze" disabled>提交分析</button>
+      <span class="muted" id="sessionInfo">正在创建会话…</span>
+    </div>
+    <div class="status" id="analyzeStatus"></div>
+    <pre id="analyzeResult" hidden></pre>
+  </section>
+
+  <section>
+    <h2>2. 生成规划</h2>
+    <div class="row">
+      <button id="btnPlan" disabled>生成规划</button>
+    </div>
+    <div class="status" id="planStatus"></div>
+    <pre id="planResult" hidden></pre>
+  </section>
+
+  <section>
+    <h2>3. 建模</h2>
+    <div class="row">
+      <button id="btnBuild" disabled>开始建模</button>
+    </div>
+    <div class="status" id="buildStatus"></div>
+    <table id="stepsTable" hidden>
+      <thead><tr><th>#</th><th>工具</th><th>状态</th><th>错误</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+(() => {
+  const POLL_MS = 2000;
+  const TERMINAL = ['completed', 'failed'];
+  const $ = (id) => document.getElementById(id);
+
+  let sessionId = null;
+  let lastScene = null;
+  let lastPlan = null;
+
+  async function api(method, path, body, isForm) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) {
+      if (isForm) opts.body = body;
+      else { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    }
+    const res = await fetch(path, opts);
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+    if (!res.ok) {
+      const detail = data && data.detail ? data.detail : `请求失败（${res.status}）`;
+      throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    }
+    return data;
+  }
+
+  function setStatus(el, msg, tone) {
+    el.textContent = msg;
+    el.className = 'status' + (tone ? ' ' + tone : '');
+  }
+
+  function showJson(el, value) {
+    el.hidden = false;
+    el.textContent = JSON.stringify(value, null, 2);
+  }
+
+  // 轮询任务直到终态。poll 返回 {status, ...}。
+  async function pollUntilDone(poll, onTick) {
+    for (;;) {
+      const r = await poll();
+      if (onTick) onTick(r);
+      if (TERMINAL.includes(r.status)) return r;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  }
+
+  async function init() {
+    try {
+      const s = await api('POST', '/api/sessions', { title: '网页会话' });
+      sessionId = s.id;
+      $('sessionInfo').textContent = '会话已创建';
+      $('btnAnalyze').disabled = false;
+    } catch (e) {
+      $('sessionInfo').textContent = '创建会话失败：' + e.message;
+      $('sessionInfo').className = 'muted error';
+    }
+  }
+
+  $('btnAnalyze').addEventListener('click', async () => {
+    const file = $('file').files[0];
+    const text = $('text').value.trim();
+    if (!file) return setStatus($('analyzeStatus'), '请先选择图片', 'error');
+    if (!text) return setStatus($('analyzeStatus'), '请填写需求', 'error');
+    $('btnAnalyze').disabled = true;
+    try {
+      setStatus($('analyzeStatus'), '正在上传图片…');
+      const att = await fetch(`/api/sessions/${sessionId}/attachments`, {
+        method: 'POST', headers: { 'Content-Type': file.type }, body: file,
+      }).then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `上传失败（${res.status}）`);
+        return data;
+      });
+      const sub = await api('POST', `/api/sessions/${sessionId}/analyze`, { text, attachment_ids: [att.id] });
+      setStatus($('analyzeStatus'), '分析中，通常需要几分钟…');
+      const done = await pollUntilDone(
+        () => api('GET', `/api/sessions/${sessionId}/analyze/${sub.task_id}`),
+        (r) => setStatus($('analyzeStatus'), `分析中…（${r.status}）`),
+      );
+      if (done.status === 'completed') {
+        lastScene = done.result;
+        setStatus($('analyzeStatus'), '分析完成', 'ok');
+        showJson($('analyzeResult'), done.result);
+        $('btnPlan').disabled = false;
+      } else {
+        setStatus($('analyzeStatus'), '分析失败：' + done.error, 'error');
+      }
+    } catch (e) {
+      setStatus($('analyzeStatus'), '出错：' + e.message, 'error');
+    } finally {
+      $('btnAnalyze').disabled = false;
+    }
+  });
+
+  $('btnPlan').addEventListener('click', async () => {
+    $('btnPlan').disabled = true;
+    try {
+      setStatus($('planStatus'), '正在生成规划…');
+      const sub = await api('POST', `/api/sessions/${sessionId}/plan`);
+      const done = await pollUntilDone(
+        () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
+        (r) => setStatus($('planStatus'), `规划中…（${r.status}）`),
+      );
+      if (done.status === 'completed') {
+        lastPlan = done.plan;
+        setStatus($('planStatus'), `规划完成，共 ${done.plan.steps.length} 步`, 'ok');
+        showJson($('planResult'), done.plan);
+        $('btnBuild').disabled = false;
+      } else {
+        setStatus($('planStatus'), '规划失败：' + done.error, 'error');
+      }
+    } catch (e) {
+      setStatus($('planStatus'), '出错：' + e.message, 'error');
+    } finally {
+      $('btnPlan').disabled = false;
+    }
+  });
+
+  function renderSteps(steps) {
+    const tbody = $('stepsTable').querySelector('tbody');
+    tbody.innerHTML = '';
+    for (const s of steps) {
+      const tr = document.createElement('tr');
+      for (const v of [s.index + 1, s.tool, s.state, s.error || '']) {
+        const td = document.createElement('td');
+        td.textContent = v == null ? '' : String(v);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    $('stepsTable').hidden = false;
+  }
+
+  $('btnBuild').addEventListener('click', async () => {
+    $('btnBuild').disabled = true;
+    try {
+      setStatus($('buildStatus'), '正在提交建模…');
+      const sub = await api('POST', `/api/sessions/${sessionId}/build`);
+      const done = await pollUntilDone(
+        () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
+        (r) => {
+          setStatus($('buildStatus'), `建模中…（${r.status}）`);
+          if (r.steps && r.steps.length) renderSteps(r.steps);
+        },
+      );
+      if (done.status === 'completed' && done.ok) {
+        setStatus($('buildStatus'), '建模完成', 'ok');
+      } else if (done.status === 'completed') {
+        setStatus($('buildStatus'), '建模未全部成功，见下表', 'error');
+      } else {
+        setStatus($('buildStatus'), '建模失败：' + done.error, 'error');
+      }
+      if (done.steps) renderSteps(done.steps);
+    } catch (e) {
+      setStatus($('buildStatus'), '出错：' + e.message, 'error');
+    } finally {
+      $('btnBuild').disabled = false;
+    }
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

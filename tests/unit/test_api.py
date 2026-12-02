@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -327,6 +328,10 @@ def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
         ("DELETE", "/api/sessions/{session_id}"),
         ("POST", "/api/sessions/{session_id}/attachments"),
         ("POST", "/api/sessions/{session_id}/analyze"),
+        ("GET", "/api/sessions/{session_id}/analyze/{task_id}"),
+        ("POST", "/api/sessions/{session_id}/plan"),
+        ("POST", "/api/sessions/{session_id}/build"),
+        ("GET", "/api/sessions/{session_id}/build/{task_id}"),
     }
 
 
@@ -565,16 +570,29 @@ def analyze(client: TestClient, sid: str, text: str, ids: list[str]) -> Any:
     )
 
 
+def wait_analysis(client: TestClient, sid: str, submit: Any) -> Any:
+    """提交后轮询直到任务结束，返回最后一次轮询的响应。"""
+    assert submit.status_code == 202, submit.text
+    task_id = submit.json()["task_id"]
+    for _ in range(200):
+        response = client.get(f"/api/sessions/{sid}/analyze/{task_id}")
+        assert response.status_code == 200, response.text
+        if response.json()["status"] != "running":
+            return response
+        time.sleep(0.01)
+    raise AssertionError("分析任务未在时限内结束")
+
+
 def test_analyze_flow_loads_images_and_records_messages(harness: Harness) -> None:
     client = harness.client
     sid = create_session(client)
     png_id = upload(client, sid, PNG).json()["id"]
     jpeg_id = upload(client, sid, JPEG, "image/jpeg").json()["id"]
 
-    response = analyze(client, sid, "  做一个法兰盘  ", [png_id, jpeg_id])
+    response = wait_analysis(client, sid, analyze(client, sid, "  做一个法兰盘  ", [png_id, jpeg_id]))
 
-    assert response.status_code == 200
-    assert response.json() == harness.analyzer.value
+    assert response.json()["status"] == "completed"
+    assert response.json()["result"] == harness.analyzer.value
     call = harness.analyzer.calls[0]
     assert call["request"] == "做一个法兰盘"
     assert [img.media_type for img in call["images"]] == ["image/png", "image/jpeg"]
@@ -591,9 +609,9 @@ def test_analyze_flow_loads_images_and_records_messages(harness: Harness) -> Non
 def test_analyze_text_only(harness: Harness) -> None:
     sid = create_session(harness.client)
 
-    response = analyze(harness.client, sid, "一个圆柱", [])
+    response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "一个圆柱", []))
 
-    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
     assert harness.analyzer.calls[0]["images"] == []
 
 
@@ -612,9 +630,9 @@ def test_analyze_accepts_six_images(harness: Harness) -> None:
     sid = create_session(client)
     ids = [upload(client, sid, PNG + bytes([i])).json()["id"] for i in range(6)]
 
-    response = analyze(client, sid, "x", ids)
+    response = wait_analysis(client, sid, analyze(client, sid, "x", ids))
 
-    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
     assert len(harness.analyzer.calls[0]["images"]) == 6
 
 
@@ -682,10 +700,11 @@ def test_analyze_llm_error_is_502_and_records_nothing(harness: Harness) -> None:
     sid = create_session(harness.client)
     harness.analyzer.error = LLMError("Kimi 连续 2 次输出都没有通过校验")
 
-    response = analyze(harness.client, sid, "x", [])
+    response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "x", []))
 
-    assert response.status_code == 502
-    assert response.json() == {"detail": "Kimi 连续 2 次输出都没有通过校验"}
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == "Kimi 连续 2 次输出都没有通过校验"
+    assert response.json()["result"] is None
     assert_no_secret(response, FAKE_KEY, "kimi.example.invalid")
     detail = harness.client.get(f"/api/sessions/{sid}").json()
     assert detail["messages"] == []
@@ -711,10 +730,10 @@ def test_analyze_database_error_is_503_without_leak(harness: Harness) -> None:
     sid = create_session(harness.client)
     harness.db.fail_on["INSERT INTO messages"] = DbError("secret-sql-detail")
 
-    response = analyze(harness.client, sid, "x", [])
+    response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "x", []))
 
-    assert response.status_code == 503
-    assert response.json() == {"detail": DB_UNAVAILABLE_MESSAGE}
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == "分析失败，请稍后重试"
     assert_no_secret(response, "secret-sql-detail")
 
 
@@ -722,17 +741,113 @@ def test_error_bodies_never_contain_traceback(harness: Harness) -> None:
     sid = create_session(harness.client)
     harness.analyzer.error = LLMError("Kimi 调用失败")
 
-    response = analyze(harness.client, sid, "x", [])
+    response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "x", []))
 
     assert "Traceback" not in response.text
-    assert set(response.json()) == {"detail"}
+    assert set(response.json()) == {"task_id", "status", "result", "error"}
 
 
 def test_analyze_uses_get_analyzer_override_only(harness: Harness) -> None:
     """依赖覆盖生效：测试中从未调用真实的 analyze_scene。"""
     sid = create_session(harness.client)
 
-    response = analyze(harness.client, sid, "x", [])
+    response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "x", []))
+
+    assert response.json()["status"] == "completed"
+    assert len(harness.analyzer.calls) == 1
+
+
+def test_analysis_task_is_scoped_to_its_session(harness: Harness) -> None:
+    """任务只能在提交它的会话里查询；在其他会话里查询按不存在处理。"""
+    client = harness.client
+    first = create_session(client)
+    second = create_session(client)
+    submit = analyze(client, first, "x", [])
+    task_id = wait_analysis(client, first, submit).json()["task_id"]
+
+    response = client.get(f"/api/sessions/{second}/analyze/{task_id}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "分析任务不存在，或不属于本会话"}
+
+
+def test_unknown_analysis_task_returns_404(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = harness.client.get(f"/api/sessions/{sid}/analyze/ana-0123456789ab")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("bad_id", ["ana-XYZ", "job-0123456789ab", "ana-0123456789abcdef"])
+def test_malformed_analysis_task_id_returns_422(harness: Harness, bad_id: str) -> None:
+    sid = create_session(harness.client)
+
+    response = harness.client.get(f"/api/sessions/{sid}/analyze/{bad_id}")
+
+    assert response.status_code == 422
+
+
+# ---------------------------------------------------------------- 根路径页面与规划、建模
+
+
+def test_root_serves_single_page(harness: Harness) -> None:
+    response = harness.client.get("/")
 
     assert response.status_code == 200
-    assert len(harness.analyzer.calls) == 1
+    assert response.headers["content-type"].startswith("text/html")
+    assert "AI CAD" in response.text
+    assert "/api/sessions" in response.text
+
+
+def test_plan_without_analysis_returns_409(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = harness.client.post(f"/api/sessions/{sid}/plan")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "请先完成看图分析，再生成规划"}
+
+
+def test_build_without_plan_returns_409(harness: Harness) -> None:
+    sid = create_session(harness.client)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "请先生成规划，再开始建模"}
+
+
+def test_build_without_node_config_returns_503(harness: Harness) -> None:
+    """节点配置缺失时，建模直接 503，文案只列出变量名，不含值。"""
+    from app.services.analysis_jobs import AnalysisTaskRegistry
+
+    sid = create_session(harness.client)
+    registry: AnalysisTaskRegistry = harness.app.state.analysis_tasks
+    registry.add_completed(sid, "plan", PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build")
+
+    assert response.status_code == 503
+    assert "FREECAD_NODE_HOST" in response.json()["detail"]
+    assert "FREECAD_NODE_KEY_PATH" in response.json()["detail"]
+
+
+PLAN_FIXTURE: dict[str, Any] = {
+    "plan_id": "p1",
+    "steps": [{"step_id": "s1", "tool": "cad_create_document", "arguments": {"document": "d"}}],
+}
+
+
+def test_plan_task_is_scoped_to_its_session(harness: Harness) -> None:
+    from app.services.analysis_jobs import AnalysisTaskRegistry
+
+    client = harness.client
+    first = create_session(client)
+    second = create_session(client)
+    registry: AnalysisTaskRegistry = harness.app.state.analysis_tasks
+    record = registry.add_completed(first, "plan", PLAN_FIXTURE)
+
+    response = client.get(f"/api/sessions/{second}/build/{record.task_id}")
+
+    assert response.status_code == 404
