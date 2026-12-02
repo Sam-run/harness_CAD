@@ -1,0 +1,60 @@
+# 推送到 feat/web-pydantic-ai 后，部署到腾讯云 CVM（cad.agent2agent.chat）。
+# CI 打包当前提交的代码，通过 SSH 上传到服务器，由 root 所有的 cad-deploy 脚本部署并回滚失败版本。
+# 服务器不需要访问 GitHub，也不需要 GitHub 凭据。
+name: deploy
+
+on:
+  push:
+    branches:
+      - feat/web-pydantic-ai
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cvm
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 打包代码
+        run: |
+          git archive --format=tar.gz -o "$RUNNER_TEMP/harness_cad-${GITHUB_SHA}.tar.gz" HEAD
+          echo "PKG=$RUNNER_TEMP/harness_cad-${GITHUB_SHA}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: 写入部署密钥和主机指纹
+        env:
+          CVM_SSH_KEY: ${{ secrets.CVM_SSH_KEY }}
+          CVM_HOST: ${{ secrets.CVM_HOST }}
+          CVM_HOST_KEY: ${{ secrets.CVM_HOST_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$CVM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # 指纹写在 Secret 中，不在运行时从网络获取，防止中间人替换主机。
+          printf '%s %s\n' "$CVM_HOST" "$CVM_HOST_KEY" >> ~/.ssh/known_hosts
+
+      - name: 上传代码包
+        env:
+          CVM_HOST: ${{ secrets.CVM_HOST }}
+          CVM_USER: ${{ secrets.CVM_USER }}
+        run: |
+          scp -i ~/.ssh/deploy_key -o BatchMode=yes "$PKG" "$CVM_USER@$CVM_HOST:/tmp/$(basename "$PKG")"
+
+      - name: 执行部署
+        env:
+          CVM_HOST: ${{ secrets.CVM_HOST }}
+          CVM_USER: ${{ secrets.CVM_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$CVM_USER@$CVM_HOST" \
+            "sudo -n /usr/local/sbin/cad-deploy /tmp/$(basename "$PKG")"
+
+      - name: 清理私钥
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
