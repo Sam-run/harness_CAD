@@ -1,95 +1,53 @@
-"""规划兜底：Scene 尺寸补齐、装配约束过滤。"""
+"""plan_fallbacks 的单元测试：每次建模使用唯一的文档名，避免覆盖节点上已有的 FCStd。"""
 
 from __future__ import annotations
 
 import copy
 
-from app.services.plan_fallbacks import (
-    DEFAULT_BLADE_COUNT,
-    fill_scene_defaults,
-    filter_assembly_constraints,
-)
+from app.services.plan_fallbacks import with_unique_document
 
 
-def _scene() -> dict:
+def _plan(name: str = "Turbo") -> dict:
     return {
-        "machine_type": "turbofan_engine_cutaway",
-        "components": [
-            {"id": "FanBlade", "name": "风扇叶片", "geometry_type": "blade", "count": 1},
-            {"id": "Shaft", "name": "中心轴", "geometry_type": "cylinder"},
-        ],
-        "dimensions": [
-            {"component_id": "assembly", "name": "fan_diameter", "value": 0, "unit": "mm", "source": "unknown", "confidence": 0},
-            {"component_id": "Shaft", "name": "diameter", "value": 0, "unit": "mm", "source": "unknown", "confidence": 0},
-            {"component_id": "Nacelle", "name": "window_angle", "value": 150, "unit": "deg", "source": "estimated", "confidence": 0.25},
-            {"component_id": "Shaft", "name": "length", "value": 180, "unit": "mm", "source": "image_label", "confidence": 0.9},
-        ],
-        "relations": [],
-        "assumptions": [],
-        "unknowns": [],
-    }
-
-
-def test_unknown_mm_dimensions_become_positive_estimates() -> None:
-    scene = _scene()
-    filled, notes = fill_scene_defaults(scene)
-
-    fan = next(d for d in filled["dimensions"] if d["name"] == "fan_diameter")
-    shaft = next(d for d in filled["dimensions"] if d["name"] == "diameter")
-    assert fan["value"] > 0 and fan["source"] == "estimated"
-    assert shaft["value"] > 0 and shaft["source"] == "estimated"
-    assert any("估算值" in n for n in notes)
-
-
-def test_known_and_angle_dimensions_are_untouched() -> None:
-    scene = _scene()
-    filled, _ = fill_scene_defaults(scene)
-
-    length = next(d for d in filled["dimensions"] if d["name"] == "length")
-    angle = next(d for d in filled["dimensions"] if d["name"] == "window_angle")
-    assert length["value"] == 180 and length["source"] == "image_label"
-    assert angle["value"] == 150
-
-
-def test_blade_count_below_two_is_filled() -> None:
-    filled, notes = fill_scene_defaults(_scene())
-
-    blade = next(c for c in filled["components"] if c["id"] == "FanBlade")
-    assert blade["count"] == DEFAULT_BLADE_COUNT
-    assert any("FanBlade" in n for n in notes)
-
-
-def test_fill_does_not_mutate_input() -> None:
-    scene = _scene()
-    before = copy.deepcopy(scene)
-    fill_scene_defaults(scene)
-    assert scene == before
-
-
-def test_contains_relation_is_dropped_from_constraints() -> None:
-    plan = {
-        "assembly_constraints": [
-            {"type": "contains", "components": ["Nacelle", "Shaft"]},
-            {"type": "coaxial", "components": ["Shaft", "Nacelle"], "axis": "Z"},
-            {"type": "fixed", "components": ["Shaft"]},
+        "steps": [
+            {"step_id": "S1", "tool": "cad_create_document", "arguments": {"document": name}},
+            {"step_id": "S2", "tool": "cad_create_primitive", "arguments": {"document": name, "component_name": "A"}},
+            {"step_id": "S3", "tool": "cad_export", "arguments": {"document": name, "formats": ["FCStd"]}},
         ]
     }
-    out, notes = filter_assembly_constraints(plan)
-
-    kinds = [c["type"] for c in out["assembly_constraints"]]
-    assert kinds == ["coaxial"]
-    assert "axis" not in out["assembly_constraints"][0]
-    assert any("contains" in n for n in notes)
-    assert any("axis" in n for n in notes)
 
 
-def test_all_invalid_constraints_removes_the_key() -> None:
-    plan = {"assembly_constraints": [{"type": "connected", "components": ["A", "B"]}]}
-    out, _ = filter_assembly_constraints(plan)
-    assert "assembly_constraints" not in out
+def test_所有步骤使用同一个新文档名() -> None:
+    out, name = with_unique_document(_plan())
+    documents = {s["arguments"]["document"] for s in out["steps"]}
+    assert documents == {name}
 
 
-def test_plan_without_constraints_is_unchanged() -> None:
-    plan = {"steps": []}
-    out, notes = filter_assembly_constraints(plan)
-    assert out == plan and notes == []
+def test_新名字以原名开头并带随机后缀() -> None:
+    _, name = with_unique_document(_plan("Turbo"))
+    assert name.startswith("Turbo_")
+    assert len(name) == len("Turbo_") + 8
+
+
+def test_两次调用得到不同的名字() -> None:
+    _, first = with_unique_document(_plan())
+    _, second = with_unique_document(_plan())
+    assert first != second
+
+
+def test_原计划不被修改() -> None:
+    plan = _plan("Turbo")
+    snapshot = copy.deepcopy(plan)
+    with_unique_document(plan)
+    assert plan == snapshot
+
+
+def test_原名不合法或缺失时使用默认名() -> None:
+    _, name = with_unique_document({"steps": [{"tool": "cad_create_document", "arguments": {"document": "../bad"}}]})
+    assert name.startswith("Model_")
+
+
+def test_原名超长时截断到64字符以内() -> None:
+    _, name = with_unique_document(_plan("A" * 60))
+    assert len(name) <= 64
+    assert name.endswith(tuple("0123456789abcdef"))

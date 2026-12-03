@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import copy
+import re
+import secrets
 from typing import Any
 
 ALLOWED_CONSTRAINT_TYPES = ("coaxial", "fixed", "offset")
@@ -110,3 +112,30 @@ def filter_assembly_constraints(plan: dict[str, Any]) -> tuple[dict[str, Any], l
         else:
             del out["assembly_constraints"]
     return out, notes
+
+
+_DOCUMENT_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_MAX_DOCUMENT_NAME = 64
+
+
+def with_unique_document(plan: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """把计划中所有步骤的 document 改成同一个新名字，避免覆盖节点上已有的 FCStd。
+
+    新名字为 <原名>_<8 位随机十六进制>，原名超长时截断。节点上的 cad_create_document
+    默认 overwrite=false，同名文件已存在时整批会在第一步失败（见 docs 与 task-455 的记录）。
+    返回 (新计划, 新文档名)。原计划不修改。
+    """
+    out = copy.deepcopy(plan)
+    original = next(
+        (step.get("arguments", {}).get("document") for step in out.get("steps", []) if step.get("tool") == "cad_create_document"),
+        None,
+    )
+    base = original if isinstance(original, str) and _DOCUMENT_NAME.fullmatch(original) else "Model"
+    suffix = secrets.token_hex(4)
+    room = _MAX_DOCUMENT_NAME - len(suffix) - 1
+    name = f"{base[:room]}_{suffix}"
+    for step in out.get("steps", []):
+        args = step.get("arguments")
+        if isinstance(args, dict) and "document" in args:
+            args["document"] = name
+    return out, name
