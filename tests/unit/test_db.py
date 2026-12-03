@@ -110,7 +110,7 @@ def job_record(**overrides: Any) -> dict[str, Any]:
 
 def test_schema_包含全部表且可重复执行():
     sql = SCHEMA_PATH.read_text(encoding="utf-8")
-    for table in ("sessions", "messages", "jobs", "job_history", "attachments", "artifacts"):
+    for table in ("sessions", "messages", "jobs", "job_history", "attachments", "artifacts", "async_tasks", "chat_states"):
         assert f"CREATE TABLE IF NOT EXISTS {table} (" in sql
     assert "DROP " not in sql.upper()
     assert "DELETE " not in sql.upper()
@@ -123,6 +123,7 @@ def test_schema_在查询用到的列上有索引():
     assert "ON messages (session_id, id)" in sql
     assert "ON jobs (session_id)" in sql
     assert "ON job_history (job_id, id)" in sql
+    assert "ON async_tasks (session_id, kind, status)" in sql
 
 
 def test_PgJobRepository_方法签名与协议一致():

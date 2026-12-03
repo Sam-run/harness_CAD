@@ -84,3 +84,31 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE INDEX IF NOT EXISTS artifacts_job
     ON artifacts (job_id);
+
+
+-- 异步任务（分析、规划、建模）。与 jobs 分开：jobs 是一个 CAD 任务的完整生命周期，
+-- 这里是一次 HTTP 异步调用的状态，任务 ID 形如 ana-/plan-/build-<12 位十六进制>。
+-- data 保存 AnalysisTask 的全部字段（plan、scene、request、repairs、reviews 等），服务重启后从这里恢复。
+CREATE TABLE IF NOT EXISTS async_tasks (
+    task_id     text PRIMARY KEY CHECK (task_id ~ '^(ana|plan|build)-[0-9a-f]{12}$'),
+    session_id  text NOT NULL REFERENCES sessions (id),
+    kind        text NOT NULL CHECK (kind IN ('analysis', 'plan', 'build')),
+    status      text NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+    data        jsonb NOT NULL,
+    finished_at timestamptz,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS async_tasks_session
+    ON async_tasks (session_id, kind, status);
+
+
+-- 对话状态（pydantic-ai 的消息历史，整条序列化）。每个会话一行，多轮对话共用。
+-- waiting_call_ids 非空时表示有澄清问题等待用户作答；为空表示可以发送下一条消息。
+CREATE TABLE IF NOT EXISTS chat_states (
+    session_id       text PRIMARY KEY REFERENCES sessions (id),
+    history          jsonb NOT NULL DEFAULT '[]'::jsonb,
+    waiting_call_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+    waiting_questions jsonb NOT NULL DEFAULT '[]'::jsonb,
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);

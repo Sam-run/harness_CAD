@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import SessionId, SessionRepo, SettingsDep, require_active_session
 from app.config import Settings
-from app.contracts import check_plan, normalize_plan
+from app.contracts import check_plan, normalize_plan, pending_confirmations
 from app.llm.agents import create_plan
 from app.llm.errors import LLMError
 from app.sandbox.client import SandboxError
@@ -47,6 +47,7 @@ _NODE_NOT_CONFIGURED_MESSAGE = (
 )
 _NO_SCENE_MESSAGE = "请先完成看图分析，再生成规划"
 _NO_PLAN_MESSAGE = "请先生成规划，再开始建模"
+_PENDING_DIMENSIONS_MESSAGE = "还有待确认的尺寸，请先确认后再生成规划"
 _PLAN_FAILED_MESSAGE = "规划失败，请稍后重试"
 _PLAN_INVALID_MESSAGE = "规划没有通过校验，请重新生成"
 _BUILD_FAILED_MESSAGE = "建模失败，请稍后重试"
@@ -81,6 +82,7 @@ def _node_target(settings: Settings) -> NodeTarget:
         host=settings.freecad_node_host,
         key_path=settings.freecad_node_key_path,
         known_hosts=settings.freecad_node_known_hosts,
+        user=settings.freecad_node_user,
     )
     if target.missing():
         raise HTTPException(status_code=503, detail=_NODE_NOT_CONFIGURED_MESSAGE)
@@ -139,10 +141,24 @@ async def create_plan_task(
 ) -> dict[str, Any]:
     """用最近一次分析结果生成建模规划。后台运行，结果用 GET .../build/{task_id} 轮询。"""
     await require_active_session(repo, session_id)
+    task_id = await start_plan_for_session(request, repo, session_id, settings)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    record = registry.get(task_id, session_id)
+    return {"task_id": task_id, "status": record.status if record else "running"}
+
+
+async def start_plan_for_session(request: Request, repo: Any, session_id: str, settings: Settings) -> str:
+    """启动一次规划任务并返回任务 ID。手动规划和尺寸清零后的自动规划共用这段逻辑。
+
+    需要本会话已有分析结果，否则抛出 HTTPException(409)。调用方负责先校验会话存在。
+    """
     messages = await repo.list_messages(session_id)
     scene = _latest_scene(messages)
     if scene is None:
         raise HTTPException(status_code=409, detail=_NO_SCENE_MESSAGE)
+    # 待确认的估算或未知尺寸必须先由用户确认，否则规划会用未经确认的数值。自动规划在清零后调用，不受影响。
+    if pending_confirmations(scene):
+        raise HTTPException(status_code=409, detail=_PENDING_DIMENSIONS_MESSAGE)
     request_text = _latest_user_text(messages)
     registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
 
@@ -163,7 +179,8 @@ async def create_plan_task(
     # 把生成规划时用的需求和 Scene 存在规划记录上，建模与自评沿用这一份，不再重新从会话里取。
     record.request = request_text
     record.scene = scene
-    return {"task_id": record.task_id, "status": record.status}
+    return record.task_id
+
 
 
 @router.post("/{session_id}/build", status_code=202, response_model=BuildTaskOut)
@@ -454,3 +471,9 @@ async def review_decision_route(
     last = record.reviews[-1] if record.reviews else None
     gate = review_gate(last, body.decision)
     return {"ok": True, "task_id": record.task_id, "review": last, "gate": gate["status"]}
+
+
+# 公开给其他路由模块（如 app/api/files.py）使用。内部名保留，行为不变。
+build_record = _build_record
+node_data_root = _node_data_root
+node_target = _node_target

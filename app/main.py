@@ -18,8 +18,9 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.api import analysis, attachments, build, sessions
+from app.api import analysis, attachments, build, chat, files, sessions
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -31,8 +32,13 @@ from app.api.deps import (
 )
 from app.config import Settings
 from app.db.pool import DbError, apply_schema, create_pool
+from app.db.tasks import PgTaskRepository
 from app.llm.errors import LLMError
-from app.services.analysis_jobs import AnalysisTaskRegistry
+from app.services.analysis_jobs import (
+    INTERRUPTED_MESSAGE,
+    AnalysisTask,
+    AnalysisTaskRegistry,
+)
 from app.storage.cos import get_storage
 from app.storage.errors import StorageError
 
@@ -40,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 # 单页前端，位于仓库的 web/ 目录。部署包会一起上传。
 _INDEX_HTML = Path(__file__).resolve().parent.parent / "web" / "index.html"
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
 
 LLM_FAILED_MESSAGE = "模型调用失败，请稍后重试"
 
@@ -83,16 +90,39 @@ def _open_storage(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """启动时建立依赖，关闭时释放连接池。"""
+    """启动时建立依赖，关闭时释放连接池。
+
+    数据库可用时：把上次进程遗留的 running 任务标为失败，再把全部异步任务恢复进内存注册表，
+    之后每次状态变化都同步写回数据库。数据库不可用时，注册表保持纯内存模式。
+    """
     await _open_database(app, resolve_settings(app))
     _open_storage(app)
+    if app.state.pool is not None:
+        await _restore_tasks(app)
     try:
         yield
     finally:
+        registry: AnalysisTaskRegistry = app.state.analysis_tasks
+        await registry.drain()
         pool = app.state.pool
         if pool is not None:
             await pool.close()
             app.state.pool = None
+
+
+async def _restore_tasks(app: FastAPI) -> None:
+    """启动恢复。失败只记录，不阻止应用启动；此时注册表仍是纯内存模式。"""
+    repo = PgTaskRepository(app.state.pool)
+    try:
+        interrupted = await repo.mark_interrupted(INTERRUPTED_MESSAGE)
+        if interrupted:
+            logger.warning("启动时发现 %d 个未完成的异步任务，已标为失败", interrupted)
+        records = [AnalysisTask.from_dict(row) for row in await repo.load_all()]
+    except Exception:
+        logger.exception("恢复异步任务失败，服务以空任务表启动")
+        return
+    app.state.analysis_tasks.restore(records)
+    app.state.analysis_tasks.set_on_change(repo.save_record)
 
 
 async def _llm_error_handler(_: Request, exc: LLMError) -> JSONResponse:
@@ -159,9 +189,13 @@ def create_app(
         """单页前端。只做上传、分析、规划、建模和结果展示，调用本应用已有的 /api 接口。"""
         return HTMLResponse(_INDEX_HTML.read_text(encoding="utf-8"))
 
+    # 3D 查看器的打包文件（web/static/viewer.js，由 web/src/viewer-entry.js 构建）。
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     app.include_router(sessions.router)
     app.include_router(attachments.router)
     app.include_router(analysis.router)
     app.include_router(build.router)
+    app.include_router(chat.router)
+    app.include_router(files.router)
     _register_error_handlers(app)
     return app

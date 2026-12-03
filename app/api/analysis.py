@@ -29,6 +29,7 @@ from app.api.deps import (
     require_active_session,
 )
 from app.config import Settings
+from app.contracts import apply_confirmations, pending_confirmations
 from app.llm import ImageInput, analyze_scene
 from app.llm.client import require_config
 from app.llm.errors import LLMError
@@ -170,3 +171,78 @@ async def get_analysis(
         "result": record.result if record.status == COMPLETED else None,
         "error": record.error,
     }
+
+
+class DimensionConfirmation(BaseModel):
+    """一项尺寸的确认值。与 app/contracts/checks.py 的 apply_confirmations 输入一致。"""
+
+    component_id: str
+    name: str
+    value: float | None
+
+
+class DimensionsIn(BaseModel):
+    """页面写回的尺寸。value 为 null 的项不写入（用户没有填数值）。"""
+
+    confirmations: list[DimensionConfirmation] = Field(min_length=1, max_length=200)
+
+
+class DimensionsOut(BaseModel):
+    """写回结果。errors 非空时 scene 为空，任务的 Scene 不变。pending 为仍待确认的尺寸数。"""
+
+    ok: bool
+    errors: list[str] = Field(default_factory=list)
+    pending: int = 0
+    planning: bool = False
+    task_id: str | None = None
+
+
+@router.post("/{session_id}/analyze/{task_id}/dimensions", response_model=DimensionsOut)
+async def confirm_dimensions_route(
+    session_id: SessionId,
+    task_id: Annotated[str, Path(pattern=ANALYSIS_TASK_ID_PATTERN)],
+    body: DimensionsIn,
+    request: Request,
+    repo: SessionRepo,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """把页面上确认的尺寸写回分析结果（Scene）。
+
+    写回后 Scene 追加为一条助手消息，后续规划读取的就是新值。待确认尺寸全部清零时，
+    后端自动开始规划（不需要用户再点击），规划任务 ID 在 task_id 字段返回。
+    """
+    await require_active_session(repo, session_id)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    record = registry.get(task_id, session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND_MESSAGE)
+    if record.status != COMPLETED or not isinstance(record.result, dict):
+        raise HTTPException(status_code=409, detail="分析尚未完成，不能确认尺寸")
+
+    confirmations = [c.model_dump() for c in body.confirmations if c.value is not None]
+    outcome = apply_confirmations(record.result, confirmations)
+    if outcome["errors"]:
+        return {"ok": False, "errors": outcome["errors"], "pending": len(pending_confirmations(record.result))}
+
+    scene = outcome["scene"]
+    pending = pending_confirmations(scene)
+    # 写回的 Scene 作为新的助手消息保存，规划从最近的助手消息读取。
+    await repo.append_message(session_id, role="assistant", content=json.dumps(scene, ensure_ascii=False))
+    await repo.append_message(
+        session_id,
+        role="system",
+        content=f"用户在页面确认了 {len(confirmations)} 项尺寸，待确认 {len(pending)} 项。",
+    )
+    record.result = scene
+    # 写回后同步到数据库，服务重启时分析结果保持写回后的版本。
+    registry.persist(record)
+
+    if pending:
+        return {"ok": True, "errors": [], "pending": len(pending), "planning": False, "task_id": None}
+
+    # 待确认尺寸已清零：自动开始规划。规划的实际执行与校验在 build 路由中完成。
+    from app.api.build import start_plan_for_session
+
+    plan_task_id = await start_plan_for_session(request, repo, session_id, settings)
+    return {"ok": True, "errors": [], "pending": 0, "planning": True, "task_id": plan_task_id}
+

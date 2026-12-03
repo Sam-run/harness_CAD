@@ -114,6 +114,9 @@ class FakeDb:
             return [dict(r) for r in self.sessions.values() if r["deleted_at"] is None]
         if "FROM messages" in query:
             return [dict(m) for m in self.messages if m["session_id"] == args[0]]
+        if "FROM async_tasks" in query:
+            # 启动恢复时读取异步任务；测试里没有已保存的任务。
+            return []
         raise AssertionError(f"未处理的 fetch：{query[:60]}")
 
     async def execute(self, query: str, *args: Any) -> str:
@@ -125,6 +128,9 @@ class FakeDb:
                 {"id": attachment_id_value, "cos_key": cos_key, "media_type": media_type, "size": size},
             )
             return "INSERT 0 1"
+        if "UPDATE async_tasks" in query:
+            # 启动时把遗留的 running 任务标为失败；测试里没有遗留任务。
+            return "UPDATE 0"
         raise AssertionError(f"未处理的 execute：{query[:60]}")
 
     async def close(self) -> None:
@@ -329,6 +335,10 @@ def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
         ("POST", "/api/sessions/{session_id}/attachments"),
         ("POST", "/api/sessions/{session_id}/analyze"),
         ("GET", "/api/sessions/{session_id}/analyze/{task_id}"),
+        ("POST", "/api/sessions/{session_id}/analyze/{task_id}/dimensions"),
+        ("POST", "/api/sessions/{session_id}/chat"),
+        ("POST", "/api/sessions/{session_id}/chat/answers"),
+        ("GET", "/api/sessions/{session_id}/build/{task_id}/files/{fmt}"),
         ("POST", "/api/sessions/{session_id}/plan"),
         ("POST", "/api/sessions/{session_id}/build"),
         ("GET", "/api/sessions/{session_id}/build/{task_id}"),

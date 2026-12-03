@@ -10,11 +10,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 RUNNING = "running"
 COMPLETED = "completed"
@@ -46,15 +49,100 @@ class AnalysisTask:
     reviews: list[dict[str, Any]] = field(default_factory=list)
     # 用户对预览自评的决定（accepted 或 skipped），None 表示还没有决定。
     review_decision: str | None = None
+    # 建模任务使用的 FreeCAD 文档名（每次建模唯一），持久化后用于结果页。
+    document: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """序列化为可存入 async_tasks.data 的字典。"""
+        return {
+            "task_id": self.task_id,
+            "session_id": self.session_id,
+            "kind": self.kind,
+            "status": self.status,
+            "result": self.result,
+            "error": self.error,
+            "finished_at": self.finished_at,
+            "plan": self.plan,
+            "request": self.request,
+            "scene": self.scene,
+            "repairs": self.repairs,
+            "repair_log": self.repair_log,
+            "reviews": self.reviews,
+            "review_decision": self.review_decision,
+            "document": self.document,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AnalysisTask:
+        return cls(
+            task_id=data["task_id"],
+            session_id=data["session_id"],
+            kind=data.get("kind", "analysis"),
+            status=data.get("status", RUNNING),
+            result=data.get("result"),
+            error=data.get("error"),
+            finished_at=data.get("finished_at"),
+            plan=data.get("plan"),
+            request=data.get("request", ""),
+            scene=data.get("scene"),
+            repairs=data.get("repairs", 0),
+            repair_log=list(data.get("repair_log") or []),
+            reviews=list(data.get("reviews") or []),
+            review_decision=data.get("review_decision"),
+            document=data.get("document"),
+        )
 
 
 class AnalysisTaskRegistry:
-    """保存分析任务的状态。每个应用实例持有一个。"""
+    """保存分析任务的状态。每个应用实例持有一个。
 
-    def __init__(self) -> None:
+    on_change 可选：状态变化（开始、完成、失败）后以任务记录为参数调用，用于同步到数据库。
+    回调抛出的异常只记录，不影响后台任务的结果，避免数据库故障把任务标成失败。
+    """
+
+    def __init__(self, on_change: Callable[[AnalysisTask], Awaitable[None]] | None = None) -> None:
         self._tasks: dict[str, AnalysisTask] = {}
         # 持有对 asyncio.Task 的引用，防止后台任务被垃圾回收。
         self._handles: set[asyncio.Task[None]] = set()
+        self._on_change = on_change
+        self._pending_saves: set[asyncio.Task[None]] = set()
+
+    def restore(self, records: Sequence[AnalysisTask]) -> None:
+        """启动时从数据库恢复记录。只放入内存，不触发回调。"""
+        for record in records:
+            self._tasks[record.task_id] = record
+
+    def set_on_change(self, callback: Callable[[AnalysisTask], Awaitable[None]] | None) -> None:
+        """设置状态变化回调。启动恢复完成后再设置，避免恢复本身触发写库。"""
+        self._on_change = callback
+
+    def _notify(self, record: AnalysisTask) -> None:
+        """在事件循环里异步保存。没有运行中的循环（同步测试）时直接跳过。"""
+        if self._on_change is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._save(record))
+        self._pending_saves.add(task)
+        task.add_done_callback(self._pending_saves.discard)
+
+    def persist(self, record: AnalysisTask) -> None:
+        """记录被修改后（例如尺寸写回）调用，把最新结果同步到数据库。写回不能只留在内存里，否则重启后会丢。"""
+        self._notify(record)
+
+    async def _save(self, record: AnalysisTask) -> None:
+        assert self._on_change is not None
+        try:
+            await self._on_change(record)
+        except Exception:
+            logger.exception("异步任务 %s 保存失败", record.task_id)
+
+    async def drain(self) -> None:
+        """等待所有进行中的保存完成。测试和关闭服务时使用。"""
+        if self._pending_saves:
+            await asyncio.gather(*list(self._pending_saves), return_exceptions=True)
 
     def _gc(self) -> None:
         now = time.time()
@@ -95,7 +183,9 @@ class AnalysisTaskRegistry:
                 record.error = fail_message(exc)
             finally:
                 record.finished_at = time.time()
+                self._notify(record)
 
+        self._notify(record)
         handle = asyncio.ensure_future(run())
         self._handles.add(handle)
         handle.add_done_callback(self._handles.discard)
@@ -116,6 +206,17 @@ class AnalysisTaskRegistry:
         )
         self._tasks[task_id] = record
         return record
+
+    def latest_analysis_record(self, session_id: str) -> AnalysisTask | None:
+        """本会话最近一次完成的分析任务。对话按这条记录取 Scene 和待确认尺寸。没有时返回 None。"""
+        self._gc()
+        candidates = [
+            t for t in self._tasks.values()
+            if t.session_id == session_id and t.kind == "analysis" and t.status == COMPLETED
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda t: t.finished_at or 0.0)
 
     def latest_plan(self, session_id: str) -> dict[str, Any] | None:
         """本会话最近一次完成的规划（check_plan 通过的 plan）。没有时返回 None。"""
