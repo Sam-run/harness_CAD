@@ -43,6 +43,16 @@
   .pop-item b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pop-item small { color: var(--ink-3); }
   .pop-empty { padding: 12px 10px; color: var(--ink-3); }
+  .pop-ids { width: 400px; }
+  .id-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 4px; border-top: 1px solid var(--line-soft); }
+  .id-row:first-of-type { border-top: 0; }
+  .id-row > span { color: var(--ink-3); font-size: 13px; }
+  .id-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: all; }
+  .id-copy { padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); font-size: 12px; }
+  .id-copy:hover { border-color: var(--accent); color: var(--accent); }
+  .id-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+  .id-foot .id-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 12px; }
+  .pop-item small.tail { margin-left: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
   .rail { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; }
   .rail li { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--ink-3); font-size: 14px; }
@@ -96,6 +106,26 @@
   .dock.ok .dock-head { background: var(--ok-soft); } .dock.ok .dock-ic { color: var(--ok); }
   .dock.bad .dock-head { background: var(--bad-soft); } .dock.bad .dock-ic { color: var(--bad); }
   .dock.warn .dock-head { background: var(--warn-soft); } .dock.warn .dock-ic { color: var(--warn); }
+  .layout-note { margin: 0; padding: 8px 0 2px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
+  .layout-note:first-child { border-top: 0; }
+  .layout-note b { color: var(--warn); font-weight: 600; }
+  .fail-item { margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+  .fail-item:first-child { border-top: 0; }
+  .fail-hint { margin: 0; padding: 6px 0 2px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-3); }
+  .plan-steps { margin-top: 6px; border-top: 1px solid var(--line-soft); padding-top: 6px; }
+  .plan-steps summary { cursor: pointer; padding: 4px 0; color: var(--accent-strong); font-size: 13px; font-weight: 600; }
+  .step-list { max-height: 26vh; overflow-y: auto; margin: 4px 0 0; padding: 0; list-style: none; }
+  .step-row { display: grid; grid-template-columns: 22px 16px minmax(0, 1fr); gap: 6px; align-items: start; padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
+  .step-row:first-child { border-top: 0; }
+  .step-no { color: var(--ink-3); text-align: right; font-variant-numeric: tabular-nums; }
+  .step-mark { text-align: center; font-weight: 700; }
+  .step-detail { color: var(--ink-3); word-break: break-word; }
+  .step-note { display: block; margin-top: 1px; color: var(--ink-3); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .step-row.done .step-mark { color: var(--ok); }
+  .step-row.failed { background: var(--bad-soft); border-radius: 6px; }
+  .step-row.failed .step-mark, .step-row.failed b { color: var(--bad); }
+  .step-row.cancelled { opacity: .55; }
+  .step-row.running .step-mark { color: var(--accent); }
   .dock-body { padding: 4px 16px 6px; max-height: 32vh; overflow-y: auto; }
   .dock-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 14px; }
   .dock-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 13px; text-align: right; }
@@ -215,6 +245,13 @@
       </button>
       <div class="pop" id="sessPop" hidden></div>
     </div>
+    <div class="sess">
+      <button type="button" class="sess-btn" id="btnIds" aria-haspopup="true" aria-expanded="false" title="会话和任务 ID">
+        <span>ID</span>
+        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-caret-down"></use></svg>
+      </button>
+      <div class="pop pop-ids" id="idsPop" hidden></div>
+    </div>
   </div>
   <ol class="rail" id="rail" aria-label="建模阶段"></ol>
   <div></div>
@@ -309,8 +346,9 @@
     epoch: 0, sessionId: null, sessions: [], messages: [], scenes: [],
     analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
     waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-    plan: null, build: null, buildTaskId: null, review: null, gate: null, attach: null,
+    plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null,
     viewer: null, modelState: '',
+    layoutWarnings: [],
   };
 
   // ───────────── 基础工具 ─────────────
@@ -459,9 +497,49 @@
     const current = S.sessions.find((s) => s.id === S.sessionId);
     $('sessTitle').textContent = (current && current.title) || '新会话';
     const items = S.sessions.map((s) => `<button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
-      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small></button>`);
+      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>`);
     $('sessPop').innerHTML = `<button type="button" class="pop-new" data-new="1">${ic('plus')}新建会话</button>` +
       (items.length ? items.join('') : '<div class="pop-empty">还没有历史会话</div>');
+  }
+
+  // ───────────── 会话和任务 ID ─────────────
+
+  // 当前页面里已经产生的 ID。还没产生的不列出。刷新页面后任务 ID 不会恢复，只剩会话 ID。
+  function idEntries() {
+    const rows = [
+      ['会话', S.sessionId],
+      ['分析任务', S.analysisTaskId],
+      ['规划任务', S.planTaskId],
+      ['建模任务', S.buildTaskId],
+    ];
+    return rows.filter(([, id]) => typeof id === 'string' && id).map(([label, id]) => ({ label, id }));
+  }
+
+  function idsText(entries) {
+    return entries.map((e) => `${e.label}：${e.id}`).join('\n');
+  }
+
+  function idsHtml(entries, message) {
+    if (!entries.length) return '<div class="pop-empty">还没有会话。提交需求后这里会显示会话和任务 ID。</div>';
+    const rows = entries.map((e) => `<div class="id-row"><span>${esc(e.label)}</span><code title="${esc(e.id)}">${esc(e.id)}</code>` +
+      `<button type="button" class="id-copy" data-copy="${esc(e.id)}">复制</button></div>`).join('');
+    return `${rows}<div class="id-foot"><span class="id-msg" id="idMsg">${esc(message || '')}</span><button type="button" class="id-copy" data-copy-all="1">全部复制</button></div>`;
+  }
+
+  function renderIds(message) {
+    $('idsPop').innerHTML = idsHtml(idEntries(), message);
+    $('btnIds').disabled = !S.sessionId;
+  }
+
+  async function copyText(text, doneMessage) {
+    let message = doneMessage;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      message = '浏览器不允许写入剪贴板，请手动选择文字复制';
+    }
+    const slot = $('idMsg');
+    if (slot) slot.textContent = message;
   }
 
   // ───────────── 渲染：左侧叙述 ─────────────
@@ -626,17 +704,26 @@
     } else if (phase === 'ready-plan') {
       html = dockShell({ icon: 'check-circle-fill', tone: 'ok', title: '尺寸已全部确认', sub: '下一步生成建模规划，通常需要几分钟。', foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="plan">开始规划</button>` });
     } else if (phase === 'ready-build') {
-      html = dockShell({ icon: 'check-circle-fill', tone: 'ok', title: `规划已就绪 · 共 ${S.plan.steps.length} 步`, sub: '确认后把这些步骤提交到 FreeCAD 节点建模。', foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="build">开始建模</button>` });
+      const warned = S.layoutWarnings.length > 0;
+      html = dockShell({
+        icon: warned ? 'warning-circle-fill' : 'check-circle-fill', tone: warned ? 'warn' : 'ok',
+        title: `规划已就绪 · 共 ${S.plan.steps.length} 步`,
+        sub: warned ? `预检发现 ${S.layoutWarnings.length} 处部件可能放不进外壳，仍可以建模。` : '确认后把这些步骤提交到 FreeCAD 节点建模。',
+        body: `${layoutNoteHtml()}${planDetailsHtml(S.plan, null, 'plan-steps')}`,
+        foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="build">${warned ? '仍然建模' : '开始建模'}</button>`,
+      });
     } else if (phase === 'building') {
       const total = (S.plan && S.plan.steps.length) || 0;
       html = dockShell({ icon: 'circle-notch', title: '建模中', sub: `${total ? `共 ${total} 步 · ` : ''}已用 <span data-elapsed>${fmtElapsed(Date.now() - (S.activity ? S.activity.start : Date.now()))}</span>`, body: '<div class="bar bar-run"></div>' });
     } else if (phase === 'build-failed') {
-      const steps = (S.build && S.build.steps) || [];
-      const failed = steps.find((s) => s.state === 'FAILED');
-      const reason = failed ? `${TOOL_LABELS[failed.tool] || failed.tool}失败：${errorText(failed.error)}` : errorText(S.build && S.build.error);
+      const failure = failureOf(S.build) || { step_index: null, step_id: null, tool: null, headline: '', items: [], completed: null, cancelled: null, log: '' };
+      const failed = ((S.build && S.build.steps) || []).find((s) => s.state === 'FAILED');
       html = dockShell({
-        icon: 'warning-circle-fill', tone: 'bad', title: '建模没有全部完成', sub: esc(reason),
-        foot: `${dockMsgHtml()}${S.buildTaskId && failed ? '<button type="button" class="btn" data-act="repair">请求修复方案</button>' : ''}<button type="button" class="btn primary" data-act="build">重新建模</button>`,
+        icon: 'warning-circle-fill', tone: 'bad', title: '建模没有全部完成', sub: esc(failureSummary(failure)),
+        body: `${failureBodyHtml(failure)}<p class="fail-hint">重新建模不会改变输入，同样的尺寸会得到同样的结果。</p>${planDetailsHtml((S.build && S.build.plan) || S.plan, S.build, 'failed-steps')}`,
+        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="copy-failure">复制错误信息</button>` +
+          `${S.buildTaskId && failed ? '<button type="button" class="btn" data-act="repair">请求修复方案</button>' : ''}` +
+          '<button type="button" class="btn primary" data-act="build">仍然重新建模</button>',
       });
     } else if (phase === 'built') {
       const exportStep = ((S.build && S.build.steps) || []).find((s) => s.tool === 'cad_export' && s.state === 'COMPLETED');
@@ -661,6 +748,166 @@
     if (!error) return '未知原因';
     const text = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
     return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  }
+
+  // ───────────── 规划步骤 ─────────────
+
+  const PRIMITIVE_LABELS = { cylinder: '圆柱', box: '长方体', sphere: '球', cone: '圆锥', tube: '管' };
+  const PARAM_LABELS = {
+    radius: '半径', height: '高', length: '长', width: '宽', radius1: '底半径', radius2: '顶半径',
+    outer_radius: '外半径', inner_radius: '内半径',
+  };
+
+  const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
+  const joinText = (parts) => parts.filter((part) => part !== '' && part != null).join('，');
+
+  function positionText(position) {
+    if (!position || typeof position !== 'object') return '';
+    const axes = ['x', 'y', 'z'].filter((axis) => isNum(position[axis]) && position[axis] !== 0).map((axis) => `${axis}=${position[axis]}`);
+    return axes.length ? `位置 ${axes.join(' ')}` : '';
+  }
+
+  function validationText(args) {
+    const parts = [];
+    if (isNum(args.expect_solids)) parts.push(`${args.expect_solids} 个实体`);
+    if (isNum(args.expect_bbox_diameter_mm)) parts.push(`外径 ${args.expect_bbox_diameter_mm} mm`);
+    if (isNum(args.expect_length_mm)) parts.push(`总长 ${args.expect_length_mm} mm`);
+    const within = args.expect_within;
+    if (within && Array.isArray(within.components)) parts.push(`包含检查 ${within.components.length} 个部件在 ${(within.container || []).join('、')} 内`);
+    return parts.length ? `期望 ${parts.join('、')}` : '';
+  }
+
+  // 一步的参数摘要，只给审阅用：数值原样，不换算。不认识的工具退回键名，不报错。
+  function stepDetail(step) {
+    const args = (step && step.arguments && typeof step.arguments === 'object') ? step.arguments : {};
+    switch (step && step.tool) {
+      case 'cad_create_document': {
+        const count = args.parameters && typeof args.parameters === 'object' ? Object.keys(args.parameters).length : 0;
+        return joinText([args.document, count ? `${count} 个全局参数` : '']);
+      }
+      case 'cad_create_primitive': {
+        const params = args.parameters && typeof args.parameters === 'object' ? args.parameters : {};
+        const sizes = Object.keys(params).filter((key) => key !== 'open_angle_deg' && isNum(params[key])).map((key) => `${PARAM_LABELS[key] || key} ${params[key]}`);
+        return joinText([args.component_name, PRIMITIVE_LABELS[args.primitive_type] || args.primitive_type, sizes.join(' '),
+          isNum(params.open_angle_deg) ? `开窗 ${params.open_angle_deg}°` : '', positionText(args.position)]);
+      }
+      case 'cad_create_blade':
+        return joinText([args.component_name, isNum(args.hub_radius) ? `叶根半径 ${args.hub_radius}` : '', isNum(args.tip_radius) ? `叶尖半径 ${args.tip_radius}` : '',
+          isNum(args.twist_deg) ? `扭转 ${args.twist_deg}°` : '']);
+      case 'cad_create_pattern':
+        return joinText([`${args.component_name || `${args.source_component}_Pattern`} ← ${args.source_component}`, isNum(args.count) ? `× ${args.count}` : '',
+          isNum(args.angle_deg) ? `${args.angle_deg}°` : '']);
+      case 'cad_create_linear_pattern':
+        return joinText([`${args.component_name || `${args.source_component}_LinearPattern`} ← ${args.source_component}`, isNum(args.count) ? `× ${args.count}` : '',
+          isNum(args.spacing_mm) ? `间距 ${args.spacing_mm}` : '']);
+      case 'cad_assemble':
+        return joinText([args.assembly_name, Array.isArray(args.components) ? `${args.components.length} 个部件` : '', args.mode === 'compound' ? '保持独立' : args.mode === 'fuse' ? '融合' : args.mode]);
+      case 'cad_move_component': {
+        const offset = args.offset && typeof args.offset === 'object' ? args.offset : {};
+        const moves = ['x', 'y', 'z'].filter((axis) => isNum(offset[axis])).map((axis) => `${axis} ${offset[axis] > 0 ? '+' : ''}${offset[axis]}`);
+        return joinText([Array.isArray(args.component_names) ? args.component_names.join('、') : '', moves.length ? `平移 ${moves.join(' ')}` : '']);
+      }
+      case 'cad_modify_component':
+        return joinText([args.component_name, args.parameters && typeof args.parameters === 'object' ? `改 ${Object.keys(args.parameters).join('、')}` : '']);
+      case 'cad_validate':
+        return validationText(args);
+      case 'cad_export':
+        return Array.isArray(args.formats) ? args.formats.join('、') : '';
+      case 'cad_render_preview':
+        return Array.isArray(args.views) ? args.views.join('、') : '';
+      default:
+        return Object.keys(args).filter((key) => key !== 'document').join('、');
+    }
+  }
+
+  // 每步的状态标记。建模结果的步骤按提交顺序编号（index），与计划的下标一一对应。
+  function stepStates(build) {
+    const states = new Map();
+    for (const step of (build && build.steps) || []) if (Number.isInteger(step.index)) states.set(step.index, step.state);
+    return states;
+  }
+
+  const STATE_MARKS = { COMPLETED: ['done', '✓'], FAILED: ['failed', '✕'], CANCELLED: ['cancelled', '–'], RUNNING: ['running', '…'], QUEUED: ['queued', ''] };
+
+  function planStepsHtml(plan, build) {
+    const steps = (plan && Array.isArray(plan.steps)) ? plan.steps : [];
+    if (!steps.length) return '';
+    const states = stepStates(build);
+    const rows = steps.map((step, index) => {
+      const [kind, mark] = STATE_MARKS[states.get(index)] || ['', ''];
+      const detail = stepDetail(step);
+      const note = typeof step.note === 'string' && step.note ? `<small class="step-note">${esc(step.note)}</small>` : '';
+      return `<li class="step-row ${kind}"><span class="step-no">${index + 1}</span><span class="step-mark">${mark}</span>` +
+        `<div><b>${esc(TOOL_LABELS[step.tool] || step.tool || '未知步骤')}</b>${detail ? ` <span class="step-detail">${esc(detail)}</span>` : ''}${note}</div></li>`;
+    }).join('');
+    return `<ol class="step-list">${rows}</ol>`;
+  }
+
+  // 折叠状态记在 S.expanded 里，决策面板每次渲染都会重写 HTML，不记就会丢。
+  function planDetailsHtml(plan, build, key) {
+    const list = planStepsHtml(plan, build);
+    if (!list) return '';
+    return `<details class="plan-steps" data-key="${key}"${S.expanded.has(key) ? ' open' : ''}><summary>查看全部 ${plan.steps.length} 步</summary>${list}</details>`;
+  }
+
+  // ───────────── 建模失败的说明 ─────────────
+
+  // 失败信息一律完整显示，不截断。后端的 failure 把失败步骤和逐项原因拆好了；没有时退回步骤里的原始文字。
+  function failureOf(build) {
+    if (!build) return null;
+    if (build.failure) return build.failure;
+    const failed = (build.steps || []).find((s) => s.state === 'FAILED');
+    if (failed) return { step_index: failed.index, step_id: null, tool: failed.tool, headline: '', items: failed.error ? [String(failed.error)] : [], completed: null, cancelled: null, log: failed.log || '' };
+    return build.error ? { step_index: null, step_id: null, tool: null, headline: '', items: [String(build.error)], completed: null, cancelled: null, log: '' } : null;
+  }
+
+  function failureSummary(failure) {
+    if (!failure.tool) return '建模没有完成';
+    const label = TOOL_LABELS[failure.tool] || failure.tool;
+    const position = Number.isInteger(failure.step_index) ? `第 ${failure.step_index + 1} 步 ` : '';
+    const id = failure.step_id ? `（${failure.step_id}）` : '';
+    const counts = [];
+    if (Number.isInteger(failure.completed)) counts.push(`${failure.completed} 步已完成`);
+    if (failure.cancelled) counts.push(`${failure.cancelled} 步已取消`);
+    return `${position}${label}失败${id}${counts.length ? ` · ${counts.join('，')}` : ''}`;
+  }
+
+  function failureLines(failure) {
+    return failure.items.length ? failure.items : ['没有返回错误信息'];
+  }
+
+  function failureBodyHtml(failure) {
+    const head = failure.headline ? `<p class="fail-hint">${esc(failure.headline)}，共 ${failure.items.length} 项：</p>` : '';
+    const items = failureLines(failure).map((line) => `<p class="fail-item">${esc(line)}</p>`).join('');
+    return `${head}${items}`;
+  }
+
+  // 复制的内容：会话和任务 ID、失败步骤、逐项原文、日志末尾。页面不显示这些 ID，排查后端时靠它对应。
+  function failureReport(failure) {
+    const lines = [
+      idsText(idEntries()) || '会话：未知',
+      `失败：${failureSummary(failure)}`,
+    ];
+    if (failure.job_id) lines.push(`节点任务：${failure.job_id}`);
+    if (failure.headline) lines.push(`概括：${failure.headline}`);
+    failureLines(failure).forEach((line, index) => lines.push(`${index + 1}. ${line}`));
+    if (failure.log) lines.push('', '日志末尾：', failure.log);
+    return lines.join('\n');
+  }
+
+  async function copyFailure() {
+    const failure = failureOf(S.build);
+    if (!failure) return;
+    const copied = '已复制错误信息';
+    let message = copied;
+    try {
+      await navigator.clipboard.writeText(failureReport(failure));
+    } catch (_) {
+      message = '浏览器不允许写入剪贴板，请手动选择上面的文字复制';
+    }
+    S.dockMsg = { text: message, error: message !== copied };
+    const slot = $('dockMsg');
+    if (slot) { slot.textContent = message; slot.className = `dock-msg${S.dockMsg.error ? ' error' : ''}`; }
   }
 
   // ───────────── 渲染：右侧结果 ─────────────
@@ -728,6 +975,7 @@
   function renderAll() {
     const phase = phaseOf();
     renderSessions();
+    renderIds();
     renderRail(phase);
     renderThread(phase);
     renderDock(phase);
@@ -773,7 +1021,8 @@
     Object.assign(S, {
       sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
       waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-      plan: null, build: null, buildTaskId: null, review: null, gate: null, attach: null, modelState: '',
+      plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null, modelState: '',
+      layoutWarnings: [],
     });
     disposeViewer();
     $('text').value = '';
@@ -916,7 +1165,8 @@
 
   async function runPlan(startedTaskId) {
     const epoch = S.epoch;
-    S.busy.plan = true; S.plan = null; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
+    S.busy.plan = true; S.plan = null; S.planTaskId = null; S.layoutWarnings = []; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
+    S.expanded.delete('plan-steps'); S.expanded.delete('failed-steps');
     disposeViewer(); S.modelState = '';
     setActivity('正在生成规划', '通常需要几分钟');
     renderAll();
@@ -924,11 +1174,14 @@
       const sid = S.sessionId;
       let taskId = startedTaskId;
       if (!taskId) taskId = (await api('POST', `/api/sessions/${sid}/plan`)).task_id;
+      if (epoch === S.epoch) S.planTaskId = taskId;
       const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${taskId}`), epoch);
       if (!done) return;
       if (done.status === 'completed' && done.plan) {
         S.plan = done.plan;
+        S.layoutWarnings = done.layout_warnings || [];
         addEvent('done', `规划完成 · 共 ${done.plan.steps.length} 步`, planSummary(done.plan));
+        if (S.layoutWarnings.length) addEvent('warn', `布局预检：${S.layoutWarnings.length} 处部件可能放不进外壳`, layoutWarningLines().join('\n'));
       } else {
         addEvent('error', '规划失败', done.error || '未知原因');
       }
@@ -937,6 +1190,22 @@
     } finally {
       if (epoch === S.epoch) { S.busy.plan = false; S.activity = null; renderAll(); }
     }
+  }
+
+  // 预检里的名字是 FreeCAD 组件名，转成场景里的部件名给人看。
+  function layoutWarningLines() {
+    return S.layoutWarnings.map((item) => {
+      const part = partLabelOf(item.component, 1);
+      const container = partLabelOf(String(item.container).split('、')[0], 1);
+      const names = part === item.component && container === item.container ? '' : `${part} 与 ${container}：`;
+      return `${names}${item.message}`;
+    });
+  }
+
+  function layoutNoteHtml() {
+    if (!S.layoutWarnings.length) return '';
+    const items = layoutWarningLines().map((line) => `<p class="layout-note"><b>可能放不进</b> ${esc(line)}</p>`).join('');
+    return `${items}<p class="layout-note">这是建模前按参数做的估算，不拦截建模。冲突来自尺寸本身互相矛盾时，重新建模得到同样的结果。</p>`;
   }
 
   function planSummary(plan) {
@@ -962,8 +1231,8 @@
       if (done.status === 'completed' && done.ok) {
         addEvent('done', '建模完成', `${done.steps.length} 步全部成功。`);
       } else {
-        const failed = (done.steps || []).find((s) => s.state === 'FAILED');
-        addEvent('error', '建模未全部成功', failed ? `${TOOL_LABELS[failed.tool] || failed.tool}：${errorText(failed.error)}` : errorText(done.error));
+        const failure = failureOf(done);
+        addEvent('error', '建模未全部成功', failure ? [failureSummary(failure), ...failureLines(failure)].join('\n') : '未知原因');
       }
     } catch (error) {
       if (epoch === S.epoch) addEvent('error', '建模出错', error.message);
@@ -1121,15 +1390,20 @@
   $('btnSessions').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('sessPop').hidden;
+    if (open) closeIds();
     $('sessPop').hidden = !open;
     $('btnSessions').setAttribute('aria-expanded', String(open));
     if (open) loadSessions().then(renderSessions).catch(() => {});
   });
   document.addEventListener('click', (event) => {
-    if (!$('sessPop').hidden && !event.target.closest('.sess')) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    const inside = event.target.closest('.sess');
+    if (!$('sessPop').hidden && !(inside && inside.contains($('btnSessions')))) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    if (!$('idsPop').hidden && !(inside && inside.contains($('btnIds')))) closeIds();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('sessPop').hidden) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    if (event.key !== 'Escape') return;
+    if (!$('sessPop').hidden) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    if (!$('idsPop').hidden) closeIds();
   });
   $('sessPop').addEventListener('click', (event) => {
     const item = event.target.closest('[data-session], [data-new]');
@@ -1140,6 +1414,25 @@
     else if (item.dataset.session !== S.sessionId) openSession(item.dataset.session);
   });
 
+  function closeIds() {
+    $('idsPop').hidden = true;
+    $('btnIds').setAttribute('aria-expanded', 'false');
+  }
+  $('btnIds').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = $('idsPop').hidden;
+    if (open) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    $('idsPop').hidden = !open;
+    $('btnIds').setAttribute('aria-expanded', String(open));
+    if (open) renderIds();
+  });
+  $('idsPop').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-copy], [data-copy-all]');
+    if (!button) return;
+    if (button.dataset.copyAll) copyText(idsText(idEntries()), '已复制全部 ID');
+    else copyText(button.dataset.copy, '已复制');
+  });
+
   $('thread').addEventListener('click', (event) => {
     const quote = event.target.closest('.quote-text');
     if (!quote) return;
@@ -1147,6 +1440,13 @@
     if (S.expanded.has(key)) S.expanded.delete(key); else S.expanded.add(key);
     quote.dataset.open = String(S.expanded.has(key));
   });
+
+  // details 的 toggle 事件不冒泡，用捕获阶段在面板容器上接收，把展开状态记进 S.expanded。
+  $('dockWrap').addEventListener('toggle', (event) => {
+    const details = event.target.closest && event.target.closest('details.plan-steps');
+    if (!details) return;
+    if (details.open) S.expanded.add(details.dataset.key); else S.expanded.delete(details.dataset.key);
+  }, true);
 
   $('dockWrap').addEventListener('input', (event) => {
     const row = event.target.closest('.drow[data-key]');
@@ -1193,6 +1493,7 @@
     else if (act === 'build') runBuild();
     else if (act === 'review') runReview();
     else if (act === 'repair') runRepair();
+    else if (act === 'copy-failure') copyFailure();
     else if (act === 'decide') decideReview(target.dataset.decision);
   });
 

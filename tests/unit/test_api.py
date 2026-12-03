@@ -1013,6 +1013,120 @@ def test_plan_task_applies_fallbacks_for_invalid_model_output(harness: Harness, 
     assert "assembly_constraints" not in status["plan"]
 
 
+def _run_plan_task(harness: Harness, monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any], scene: dict[str, Any]) -> dict[str, Any]:
+    """用假的规划模型输出 plan，会话里的最近分析结果为 scene，返回规划任务的最终状态。"""
+    from app.api import build as build_api
+    from app.llm.agents import AgentResult
+
+    async def fake_create_plan(*, scene: Any, request: str, settings: Any = None) -> AgentResult:
+        return AgentResult(value=plan, warnings=(), attempts=1, input_tokens=0, output_tokens=0)
+
+    monkeypatch.setattr(build_api, "create_plan", fake_create_plan)
+
+    client = harness.client
+    sid = create_session(client)
+    harness.db.messages.append(
+        {"id": 1, "session_id": sid, "role": "user", "content": "x", "tool_calls": None, "created_at": "2026-12-02T00:00:00Z"}
+    )
+    harness.db.messages.append(
+        {
+            "id": 2,
+            "session_id": sid,
+            "role": "assistant",
+            "content": json.dumps(scene),
+            "tool_calls": None,
+            "created_at": "2026-12-02T00:00:01Z",
+        }
+    )
+    submit = client.post(f"/api/sessions/{sid}/plan")
+    assert submit.status_code == 202, submit.text
+    task_id = submit.json()["task_id"]
+    for _ in range(200):
+        status = client.get(f"/api/sessions/{sid}/build/{task_id}").json()
+        if status["status"] != "running":
+            break
+        time.sleep(0.01)
+    assert status["status"] == "completed", status
+    return status
+
+
+def _diameter_scene(*dimensions: dict[str, Any]) -> dict[str, Any]:
+    return {"machine_type": "test", "components": [], "dimensions": list(dimensions), "relations": []}
+
+
+def test_plan_task_uses_confirmed_outer_diameter_for_non_fan_machine(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """非风扇机型的外径期望取 Scene 里已确认的整机外径，不用规划模型自己推算的值。
+
+    回归：线上规划写了 424，已确认的整机宽度是 420，建模后包围盒 412 低于下限而失败。
+    """
+    plan = _mini_plan()
+    plan["validation"]["expect_bbox_diameter_mm"] = 424
+    next(step for step in plan["steps"] if step["tool"] == "cad_validate")["arguments"]["expect_bbox_diameter_mm"] = 424
+    scene = _diameter_scene(
+        {"component_id": "assembly", "name": "overall_diameter", "value": 420, "unit": "mm", "source": "user_input", "confidence": 1}
+    )
+
+    status = _run_plan_task(harness, monkeypatch, plan, scene)
+
+    validate = next(step for step in status["plan"]["steps"] if step["tool"] == "cad_validate")
+    assert validate["arguments"]["expect_bbox_diameter_mm"] == 420
+    assert status["plan"]["validation"]["expect_bbox_diameter_mm"] == 420
+
+
+def test_plan_task_drops_model_outer_diameter_without_confirmed_dimension(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = _mini_plan()
+    plan["validation"]["expect_bbox_diameter_mm"] = 424
+    next(step for step in plan["steps"] if step["tool"] == "cad_validate")["arguments"]["expect_bbox_diameter_mm"] = 424
+
+    status = _run_plan_task(harness, monkeypatch, plan, _diameter_scene())
+
+    validate = next(step for step in status["plan"]["steps"] if step["tool"] == "cad_validate")
+    assert "expect_bbox_diameter_mm" not in validate["arguments"]
+    assert "expect_bbox_diameter_mm" not in status["plan"]["validation"]
+
+
+def _plan_with_containment(inner_height: float) -> dict[str, Any]:
+    """_mini_plan 加上包含检查：部件 B（圆柱，高 inner_height）必须在部件 A（圆柱，高 10）里面。"""
+    plan = _mini_plan()
+    within = {"container": ["A"], "components": ["B"]}
+    next(step for step in plan["steps"] if step["step_id"] == "S3")["arguments"]["parameters"]["height"] = inner_height
+    plan["validation"]["expect_within"] = within
+    next(step for step in plan["steps"] if step["tool"] == "cad_validate")["arguments"]["expect_within"] = within
+    return plan
+
+
+def test_plan_task_reports_layout_conflicts_without_changing_the_plan(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """规划完成时做一次布局预检：放不进容器的部件写进 layout_warnings，计划本身不变，规划仍然成功。"""
+    status = _run_plan_task(harness, monkeypatch, _plan_with_containment(30), _diameter_scene())
+
+    assert [(w["component"], w["container"], w["axis"]) for w in status["layout_warnings"]] == [("B", "A", "Z")]
+    assert status["layout_warnings"][0]["actual"] == [0, 30]
+    assert status["layout_warnings"][0]["allowed"] == [0, 10]
+    assert "layout_warnings" not in status["plan"]
+    validate = next(step for step in status["plan"]["steps"] if step["tool"] == "cad_validate")
+    assert validate["arguments"]["expect_within"] == {"container": ["A"], "components": ["B"]}
+
+
+def test_plan_task_has_no_layout_warnings_when_parts_fit(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    status = _run_plan_task(harness, monkeypatch, _plan_with_containment(8), _diameter_scene())
+    assert status["layout_warnings"] == []
+
+
+def test_plan_task_without_containment_has_no_layout_warnings(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    status = _run_plan_task(harness, monkeypatch, _mini_plan(), _diameter_scene())
+    assert status["layout_warnings"] == []
+
+
+def test_layout_warnings_survive_the_task_record_round_trip() -> None:
+    """任务记录会存进 PostgreSQL 再恢复：预检结果只在规划时算一次，重启后不能丢。"""
+    from app.services.analysis_jobs import AnalysisTask
+
+    warnings = [{"kind": "axial", "component": "B", "container": "A", "axis": "Z", "actual": [0, 30], "allowed": [0, 10], "message": "x"}]
+    record = AnalysisTask(task_id="plan-0123456789ab", session_id="s", kind="plan", layout_warnings=warnings)
+    assert AnalysisTask.from_dict(json.loads(json.dumps(record.to_dict()))).layout_warnings == warnings
+    assert AnalysisTask.from_dict({"task_id": "plan-0123456789ab", "session_id": "s", "kind": "plan"}).layout_warnings == []
+
+
 # ---------------------------------------------------------------- 修复与预览自评路由
 
 
@@ -1042,6 +1156,50 @@ def _build_task(harness: Harness, sid: str, *, status: str, steps: list[dict[str
 
 COMPLETED_STATUS = "completed"
 FAILED_STATUS = "failed"
+
+
+def test_build_status_describes_the_failed_step(harness: Harness) -> None:
+    """建模任务在某一步失败时，状态里带 failure：步骤、逐项原因、已完成和被取消的步数。"""
+    sid = create_session(harness.client)
+    error = "几何检查未通过：A 在 B 之外：Z 方向 [0, 30] 超出 [0, 10]（单位 mm）；A 的半径过大"
+    steps = [
+        {"index": 0, "tool": "cad_create_document", "state": "COMPLETED", "error": None, "job_id": "fc-000000000001"},
+        {"index": 1, "tool": "cad_validate", "state": "FAILED", "error": error, "job_id": "fc-000000000002"},
+        {"index": 2, "tool": "cad_export", "state": "CANCELLED", "error": "前面的步骤失败", "job_id": "fc-000000000003"},
+    ]
+    plan = {
+        "plan_id": "p1",
+        "steps": [
+            {"step_id": "s1", "tool": "cad_create_document", "arguments": {"document": "d"}},
+            {"step_id": "s2", "tool": "cad_validate", "arguments": {"document": "d"}},
+            {"step_id": "s3", "tool": "cad_export", "arguments": {"document": "d", "formats": ["FCStd"]}},
+        ],
+    }
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=steps, plan=plan)
+
+    body = harness.client.get(f"/api/sessions/{sid}/build/{task_id}").json()
+
+    failure = body["failure"]
+    assert failure["tool"] == "cad_validate"
+    assert failure["step_index"] == 1
+    assert failure["step_id"] == "s2"
+    assert failure["items"] == ["A 在 B 之外：Z 方向 [0, 30] 超出 [0, 10]（单位 mm）", "A 的半径过大"]
+    assert failure["job_id"] == "fc-000000000002"
+    assert (failure["completed"], failure["cancelled"]) == (1, 1)
+    assert body["steps"][1]["error"] == error
+
+
+def test_build_status_has_no_failure_when_every_step_succeeds(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    steps = [{"index": 0, "tool": "cad_create_document", "state": "COMPLETED", "error": None, "job_id": "fc-000000000001"}]
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=steps, plan=PLAN_FIXTURE)
+    assert harness.client.get(f"/api/sessions/{sid}/build/{task_id}").json()["failure"] is None
+
+
+def test_build_status_has_no_failure_while_running_or_when_the_task_itself_failed(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    task_id = _build_task(harness, sid, status=FAILED_STATUS, steps=[], plan=PLAN_FIXTURE)
+    assert harness.client.get(f"/api/sessions/{sid}/build/{task_id}").json()["failure"] is None
 
 
 def test_修复路由只接受失败的建模任务(harness: Harness) -> None:

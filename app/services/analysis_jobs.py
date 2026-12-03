@@ -51,6 +51,8 @@ class AnalysisTask:
     review_decision: str | None = None
     # 建模任务使用的 FreeCAD 文档名（每次建模唯一），持久化后用于结果页。
     document: str | None = None
+    # 规划任务的布局预检结果（规划完成时算一次，之后不重算）。预检只提示，不拦截建模。
+    layout_warnings: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可存入 async_tasks.data 的字典。"""
@@ -70,6 +72,7 @@ class AnalysisTask:
             "reviews": self.reviews,
             "review_decision": self.review_decision,
             "document": self.document,
+            "layout_warnings": self.layout_warnings,
         }
 
     @classmethod
@@ -90,6 +93,7 @@ class AnalysisTask:
             reviews=list(data.get("reviews") or []),
             review_decision=data.get("review_decision"),
             document=data.get("document"),
+            layout_warnings=list(data.get("layout_warnings") or []),
         )
 
 

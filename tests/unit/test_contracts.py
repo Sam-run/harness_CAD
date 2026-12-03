@@ -274,6 +274,89 @@ def test_r3_wrong_solid_count_is_corrected_by_normalization():
     assert any("校正实体数期望：5 -> 14" in n for n in fixed["notes"])
 
 
+# ---------------------------------------------------------------- outer diameter expectation (non fan rotor)
+
+
+def outer_diameter_scene(machine_type, *dimensions):
+    return {"machine_type": machine_type, "components": [], "dimensions": list(dimensions), "relations": []}
+
+
+def plan_with_diameter(value):
+    plan = good_plan()
+    plan["validation"]["expect_bbox_diameter_mm"] = value
+    step_of(plan, "s3")["arguments"]["expect_bbox_diameter_mm"] = value
+    return check_plan(plan)["plan"]
+
+
+def test_non_fan_diameter_comes_from_confirmed_scene_dimension():
+    scene = outer_diameter_scene("retractable_drain", dim("assembly", "overall_diameter", 420, "mm"))
+    result = normalize_plan(plan_with_diameter(424), scene)
+    assert result["plan"]["validation"]["expect_bbox_diameter_mm"] == 420
+    assert step_of(result["plan"], "s3")["arguments"]["expect_bbox_diameter_mm"] == 420
+    assert any("外径期望：424 -> 420" in n for n in result["notes"])
+
+
+def test_non_fan_diameter_is_added_when_the_model_left_it_out():
+    scene = outer_diameter_scene("retractable_drain", dim("assembly", "max_casing_diameter", 300, "mm", "image_label"))
+    result = normalize_plan(check_plan(good_plan())["plan"], scene)
+    assert result["plan"]["validation"]["expect_bbox_diameter_mm"] == 300
+    assert step_of(result["plan"], "s3")["arguments"]["expect_bbox_diameter_mm"] == 300
+    assert any("外径期望：未写 -> 300" in n for n in result["notes"])
+
+
+def test_non_fan_diameter_is_removed_without_a_confirmed_dimension():
+    estimated = dim("assembly", "overall_diameter", 420, "mm", "estimated", 0.4)
+    for scene in (
+        outer_diameter_scene("retractable_drain"),
+        outer_diameter_scene("retractable_drain", estimated),
+        outer_diameter_scene("retractable_drain", dim("Housing", "outer_diameter", 420, "mm")),
+    ):
+        result = normalize_plan(plan_with_diameter(424), scene)
+        assert "expect_bbox_diameter_mm" not in result["plan"]["validation"]
+        assert "expect_bbox_diameter_mm" not in step_of(result["plan"], "s3")["arguments"]
+        assert any("去掉外径期望 424 mm" in n for n in result["notes"])
+
+
+def test_non_fan_diameter_without_model_value_or_confirmed_dimension_adds_no_note():
+    result = normalize_plan(check_plan(good_plan())["plan"], outer_diameter_scene("retractable_drain"))
+    assert "expect_bbox_diameter_mm" not in result["plan"]["validation"]
+    assert not any("外径" in n for n in result["notes"])
+
+
+def test_unknown_dimension_does_not_count_as_confirmed():
+    unknown = dim("assembly", "overall_diameter", 0, "mm", "unknown", 0)
+    result = normalize_plan(plan_with_diameter(424), outer_diameter_scene("retractable_drain", unknown))
+    assert "expect_bbox_diameter_mm" not in result["plan"]["validation"]
+
+
+def test_fan_rotor_keeps_the_model_diameter():
+    result = normalize_plan(plan_with_diameter(1800), good_scene())
+    assert result["plan"]["validation"]["expect_bbox_diameter_mm"] == 1800
+    assert step_of(result["plan"], "s3")["arguments"]["expect_bbox_diameter_mm"] == 1800
+    assert not any("外径" in n for n in result["notes"])
+
+
+def test_diameter_is_left_alone_when_no_scene_is_given():
+    result = normalize_plan(plan_with_diameter(424), None)
+    assert result["plan"]["validation"]["expect_bbox_diameter_mm"] == 424
+    assert not any("外径" in n for n in result["notes"])
+
+
+def test_non_fan_diameter_does_not_mutate_the_input_plan():
+    plan = plan_with_diameter(424)
+    before = copy.deepcopy(plan)
+    normalize_plan(plan, outer_diameter_scene("retractable_drain"))
+    assert plan == before
+
+
+def test_non_fan_diameter_is_stable_when_normalized_twice():
+    scene = outer_diameter_scene("retractable_drain", dim("assembly", "overall_diameter", 420, "mm"))
+    once = normalize_plan(plan_with_diameter(424), scene)["plan"]
+    again = normalize_plan(once, scene)
+    assert again["plan"]["validation"]["expect_bbox_diameter_mm"] == 420
+    assert not any("外径" in n for n in again["notes"])
+
+
 # ---------------------------------------------------------------- JS quirks and edge cases
 
 

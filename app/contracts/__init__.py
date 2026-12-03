@@ -18,6 +18,7 @@ from app.contracts.checks import (
     pending_confirmations,
     plan_facts,
 )
+from app.contracts.layout import layout_conflicts
 from app.contracts.schema import CAD_TOOLS, validate
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "component_names_by_id",
     "diff_plans",
     "expected_solids",
+    "layout_conflicts",
     "normalize_plan",
     "pending_confirmations",
     "plan_facts",

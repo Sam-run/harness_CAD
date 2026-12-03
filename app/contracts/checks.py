@@ -7,6 +7,10 @@ keyword arguments: `failed_step` and `document`.
 
 Each place where the JS code depends on a language quirk has a comment starting with
 "JS quirk:". Those quirks are part of the legacy behaviour and are kept on purpose.
+
+One deliberate difference from the JS code: normalize_plan sets the outer diameter expectation of a
+machine other than an axial fan rotor from the scene (see OUTER_DIAMETER_NAMES). lib/contracts.js
+keeps the value the model wrote.
 """
 
 from __future__ import annotations
@@ -58,6 +62,15 @@ VALIDATION_FIELDS = [
     ("expect_length_mm", "总长期望（mm）"),
     ("bbox_tolerance_ratio", "容差比例"),
 ]
+
+# 非风扇机型的外径期望取自 assembly 上的这些尺寸，按优先级排列。
+OUTER_DIAMETER_NAMES = (
+    "overall_diameter",
+    "max_outer_diameter",
+    "maximum_outer_diameter",
+    "max_casing_diameter",
+    "outer_diameter",
+)
 
 # Repair arguments the model may change on its own. Any other change needs user confirmation.
 TUNABLE_ARGUMENTS = frozenset({"sections", "overlap_into_hub", "thickness_ratio", "root_chord", "tip_chord", "mode"})
@@ -247,6 +260,21 @@ def apply_confirmations(scene: dict[str, Any], confirmations: list[Any] | tuple[
 # ---------------------------------------------------------------- plan
 
 
+def _confirmed_outer_diameter(scene: dict[str, Any]) -> dict[str, Any] | None:
+    """Scene 里用户已确认的整机外径（assembly 上、单位 mm、来源不是估算或未知）。没有返回 None。"""
+    dimensions = coalesce(scene.get("dimensions"), [])
+    for name in OUTER_DIAMETER_NAMES:
+        for dim in dimensions:
+            if (
+                dim["component_id"] == ASSEMBLY_ID
+                and dim["name"] == name
+                and dim["unit"] == "mm"
+                and dim["source"] not in NEEDS_CONFIRMATION
+            ):
+                return dim
+    return None
+
+
 def check_plan(raw: Any) -> dict[str, Any]:
     """Check a CADPlan: schema, step references, dependency order, and the first and last steps.
 
@@ -369,12 +397,15 @@ def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) ->
 
     Returns {"plan", "notes"}. `notes` lists each change in plain text for people to read.
       1. Overall length from the scene's assembly.overall_length.
-      2. The `contains` relation becomes an expect_within check.
-      3. Expectations at plan level are copied onto the validation step, so it carries them.
-      4. Preview moves before validation, and validation depends on it. A preview is added when
+      2. Outer diameter of a machine other than an axial fan rotor: taken from the confirmed
+         assembly dimension (OUTER_DIAMETER_NAMES). The value the model wrote is replaced, and
+         removed when the scene has no confirmed one. Only applies when a scene is given.
+      3. The `contains` relation becomes an expect_within check.
+      4. Expectations at plan level are copied onto the validation step, so it carries them.
+      5. Preview moves before validation, and validation depends on it. A preview is added when
          none exists.
-      5. Expected solid count is derived from the steps (see expected_solids).
-      6. GLB is appended to the exports. GLB is for the viewer, not a deliverable.
+      6. Expected solid count is derived from the steps (see expected_solids).
+      7. GLB is appended to the exports. GLB is for the viewer, not a deliverable.
     """
     nxt = copy.deepcopy(plan)
     notes: list[str] = []
@@ -403,6 +434,25 @@ def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) ->
         validation["expect_length_mm"] = overall["value"]
         validate_step["arguments"]["expect_length_mm"] = overall["value"]
         notes.append(f"补充总长校验：{js_str(overall['value'])} mm")
+
+    # 非风扇机型的外径期望不采用规划模型自己写的值：它是模型按自己的步骤推算的，等于自己核对自己。
+    if scene is not None and scene.get("machine_type") != "axial_fan_rotor":
+        field = "expect_bbox_diameter_mm"
+        diameter = _confirmed_outer_diameter(scene)
+        expected = None if diameter is None else diameter["value"]
+        targets = [validation] if validate_step is None else [validate_step["arguments"], validation]
+        written = next((target[field] for target in targets if field in target), None)
+        for target in targets:
+            if expected is None:
+                target.pop(field, None)
+            else:
+                target[field] = expected
+        if expected is None and written is not None:
+            notes.append(f"去掉外径期望 {js_str(written)} mm：Scene 里没有已确认的整机外径，不按规划自行推算的值校验")
+        elif expected is not None and not strict_equal(written, expected):
+            notes.append(
+                f"外径期望：{js_str(coalesce(written, '未写'))} -> {js_str(expected)} mm（取已确认的 assembly.{diameter['name']}）"
+            )
 
     # Each container collects the component ids it contains.
     containers: dict[str, list[str]] = {}

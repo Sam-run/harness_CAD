@@ -3,7 +3,8 @@
 流程：
 1. POST /api/sessions/{id}/plan：用最近一次分析结果调用 create_plan，经 check_plan 校验，后台运行。
 2. POST /api/sessions/{id}/build：把最近一次通过校验的规划按顺序提交到 FreeCAD 节点，后台轮询直到结束。
-3. GET  /api/sessions/{id}/build/{task_id}：返回任务状态；规划任务返回 plan，建模任务返回每一步的结果。
+3. GET  /api/sessions/{id}/build/{task_id}：返回任务状态；规划任务返回 plan 和 layout_warnings（布局预检，
+   只提示，不拦截建模），建模任务返回每一步的结果。
 
 状态只保存在进程内（app.state.analysis_tasks），重启后丢失，和分析任务的限制一致。
 """
@@ -20,13 +21,19 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import SessionId, SessionRepo, SettingsDep, require_active_session
 from app.config import Settings
-from app.contracts import check_plan, normalize_plan, pending_confirmations
+from app.contracts import (
+    check_plan,
+    layout_conflicts,
+    normalize_plan,
+    pending_confirmations,
+)
 from app.llm.agents import create_plan
 from app.llm.errors import LLMError
 from app.sandbox.client import SandboxError
 from app.sandbox.ssh import NodeTarget, SshSandboxClient
 from app.services import node_jobs, repair_flow
 from app.services.analysis_jobs import COMPLETED, FAILED, AnalysisTaskRegistry
+from app.services.build_failure import describe_failure
 from app.services.node_review import MAX_REPAIRS, load_preview_images, review_gate
 from app.services.plan_fallbacks import (
     fill_scene_defaults,
@@ -68,7 +75,9 @@ class BuildTaskStatus(BaseModel):
     task_id: str
     status: str
     plan: dict[str, Any] | None = None
+    layout_warnings: list[dict[str, Any]] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)
+    failure: dict[str, Any] | None = None
     ok: bool | None = None
     error: str | None = None
 
@@ -161,6 +170,7 @@ async def start_plan_for_session(request: Request, repo: Any, session_id: str, s
         raise HTTPException(status_code=409, detail=_PENDING_DIMENSIONS_MESSAGE)
     request_text = _latest_user_text(messages)
     registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    holder: dict[str, Any] = {}
 
     async def work() -> dict[str, Any]:
         # 代码兜底 1：Scene 里不可用的尺寸补成估算的正值，避免模型把 0 原样写进工具参数。
@@ -173,9 +183,13 @@ async def start_plan_for_session(request: Request, repo: Any, session_id: str, s
             raise _PlanInvalid()
         # check_plan 只校验，不改写。normalize_plan 按计划的阵列展开推算实体数期望值，
         # 并补上包含检查。跳过它会让模型写的错误期望原样进入节点。
-        return normalize_plan(checked["plan"], filled_scene)["plan"]
+        plan = normalize_plan(checked["plan"], filled_scene)["plan"]
+        # 布局预检只提示，不拦截建模，也不改计划。在任务标为完成前写入记录，轮询到完成时一定能读到。
+        holder["record"].layout_warnings = layout_conflicts(plan)
+        return plan
 
     record = registry.start(session_id, work, _plan_fail_message, kind="plan")
+    holder["record"] = record
     # 把生成规划时用的需求和 Scene 存在规划记录上，建模与自评沿用这一份，不再重新从会话里取。
     record.request = request_text
     record.scene = scene
@@ -268,15 +282,18 @@ async def get_build_task(
             "task_id": record.task_id,
             "status": record.status,
             "plan": record.result if done else None,
+            "layout_warnings": record.layout_warnings if done else [],
             "error": record.error,
         }
     if record.kind == "build":
         if done and isinstance(record.result, dict):
+            steps = record.result.get("steps", [])
             return {
                 "task_id": record.task_id,
                 "status": record.status,
                 "plan": record.plan,
-                "steps": record.result.get("steps", []),
+                "steps": steps,
+                "failure": describe_failure(steps, record.plan),
                 "ok": record.result.get("ok"),
                 "error": None,
             }
