@@ -21,9 +21,6 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "llm_base_url",
     "llm_model",
     "llm_api_key",
-    "e2b_domain",
-    "e2b_api_key",
-    "sandbox_tool",
     "database_url",
     "cos_bucket",
     "cos_region",
@@ -71,6 +68,8 @@ class Settings(BaseSettings):
     freecad_node_host: str = ""
     freecad_node_key_path: str = ""
     freecad_node_known_hosts: str = ""
+    # SSH 登录用户。生产节点用 root；本机替身用运行 sshd 的 Mac 用户名。
+    freecad_node_user: str = Field(default="root", min_length=1)
 
     # PostgreSQL connection string. It contains a password, so it is masked too.
     database_url: SecretStr = SecretStr("")

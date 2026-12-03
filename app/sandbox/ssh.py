@@ -205,4 +205,5 @@ def node_target_from_settings() -> NodeTarget:
         host=s.freecad_node_host,
         key_path=s.freecad_node_key_path,
         known_hosts=s.freecad_node_known_hosts,
+        user=s.freecad_node_user,
     )
