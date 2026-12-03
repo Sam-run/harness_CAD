@@ -92,19 +92,27 @@ flowchart LR
 
 ### 6.1 API
 
+接口按会话和异步任务 ID（`task_id`）组织，不按 `job_id`。理由：当前代码里的分析、规划、建模都是 HTTP 异步调用，状态由 `async_tasks` 表保存（见 6.5）；`job_id`（`jobs` 表）是 CAD 任务的完整记录，与一次异步调用不是一一对应的。页面和对话都只需要知道“这次调用的结果”，因此沿用 `task_id`。这一做法是 2026-12-03 用户提出并采纳的，待用户复核。
+
 | 方法与路径 | 作用 |
 |---|---|
-| `POST /api/sessions` | 创建会话，同时创建沙箱。返回会话与沙箱状态 |
-| `GET /api/sessions` | 会话列表（用于切换） |
-| `GET /api/sessions/{id}` | 会话详情：沙箱状态、任务列表 |
-| `DELETE /api/sessions/{id}` | 导出文件到 COS，销毁沙箱，标记会话删除 |
-| `POST /api/sessions/{id}/messages` | 发送用户消息，SSE 返回回复和工具调用过程 |
-| `POST /api/attachments` | 上传图片，返回 `sha256:` 形式的附件 ID |
-| `GET /api/jobs/{job_id}` | 任务状态（同 `cad_job_status`） |
-| `POST /api/jobs/{job_id}/dimensions` | 写回用户确认的尺寸。网页可直接写回，不再需要复制粘贴 |
-| `POST /api/jobs/{job_id}/review-decision` | 用户对预览自评的决定（`accepted` 或 `skipped`） |
-| `GET /api/jobs/{job_id}/result` | 右侧结果页的清单 JSON |
-| `GET /api/jobs/{job_id}/files/{name}` | 返回 COS 预签名地址（FCStd、STEP、STL、GLB、PNG） |
+| `POST /api/sessions` | 新建会话 |
+| `GET /api/sessions` | 未删除的会话列表（用于切换） |
+| `GET /api/sessions/{id}` | 会话详情：对话记录 |
+| `DELETE /api/sessions/{id}` | 软删除会话（沙箱销毁与 COS 导出待沙箱功能） |
+| `POST /api/sessions/{id}/attachments` | 上传图片，返回 `sha256:` 形式的附件 ID |
+| `POST /api/sessions/{id}/analyze` | 提交看图分析，返回 `ana-` 开头的任务 ID |
+| `GET /api/sessions/{id}/analyze/{task_id}` | 分析结果（MechanicalScene） |
+| `POST /api/sessions/{id}/analyze/{task_id}/dimensions` | 页面写回确认的尺寸；待确认项清零时自动开始规划 |
+| `POST /api/sessions/{id}/plan` | 手动规划。有待确认尺寸时返回 409 |
+| `POST /api/sessions/{id}/build` | 提交建模，返回 `build-` 开头的任务 ID |
+| `GET /api/sessions/{id}/build/{task_id}` | 规划或建模的状态、步骤和结果 |
+| `GET /api/sessions/{id}/build/{task_id}/files/{fmt}` | 读取建模导出的文件（`GLB`、`STL`、`STEP`、`FCStd`、`PNG`）。路径不由调用方给出，只能读本次导出清单里的文件 |
+| `POST /api/sessions/{id}/build/{task_id}/repair` | 对失败步骤生成修复方案 |
+| `POST /api/sessions/{id}/build/{task_id}/review` | 预览自评 |
+| `POST /api/sessions/{id}/build/{task_id}/review-decision` | 用户对预览自评的决定（`accepted` 或 `skipped`） |
+| `POST /api/sessions/{id}/chat` | 发送一条对话消息，返回 `waiting`（有澄清问题）或 `done` |
+| `POST /api/sessions/{id}/chat/answers` | 提交澄清答案（采用候选值 或 跳过），续跑本轮 |
 
 ### 6.2 Agent 设计
 
@@ -179,6 +187,8 @@ COMPLETED / EXPORTING / REVIEWING -> MODELING, VALIDATING   （模型被改后�
 | `job_history` | `job_id`、`from_state`、`to_state`、`at`、`note` | 状态转换记录 |
 | `attachments` | `id`（`sha256:...`）、`cos_key`、`media_type`、`size` | 图片去重 |
 | `artifacts` | `job_id`、`kind`、`cos_key`、`sha256`、`created_at` | 导出文件与预览图的位置 |
+| `async_tasks` | `task_id`、`session_id`、`kind`（analysis、plan、build）、`status`、`data`（jsonb）、`finished_at` | 异步调用的状态。`data` 保存分析结果、规划、Scene、修复与自评记录。尺寸写回后同步到这里，服务重启后恢复 |
+| `chat_states` | `session_id`、`history`（jsonb）、`waiting_call_ids`、`waiting_questions` | 对话的消息历史。有未作答的澄清问题时 `waiting_call_ids` 非空 |
 
 ### 6.6 对象存储（COS）
 
@@ -293,9 +303,9 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 ## 8. 前端设计
 
 - 页面结构：左侧会话列表（可切换、新建、删除）；中间对话；右侧结果页。
-- 右侧结果页沿用 `client-src/` 的 three.js 查看器，文件地址来自 `GET /api/jobs/{id}/files/{name}`。
-- 结果页的清单改为 API 返回。现在的“复制确认内容”流程删除：网页直接调用 `POST /api/jobs/{id}/dimensions` 写回。
-- 构建保留 esbuild，产物由 FastAPI 静态托管。
+- 3D 结果查看器复用 `client-src/viewer.js`（three.js 0.187），由 `web/src/viewer-entry.js` 打包成 `web/static/viewer.js`，挂到 `window.AiCadViewer`，不依赖 DSH 的模块加载器。建模完成后，页面调用 `GET /api/sessions/{id}/build/{task_id}/files/GLB` 取得 GLB 字节，交给查看器（`load(bytes, 'glb')`）。视角、线框、重置按钮已接入；部件选择、隐藏、爆炸视图尚未接入。
+- 尺寸确认改为页面直接写回：`POST /api/sessions/{id}/analyze/{task_id}/dimensions`。现在的“复制确认内容”流程已删除。
+- 构建保留 esbuild，产物由 FastAPI 静态托管（`/static`）。
 
 ## 9. 配置
 
@@ -369,7 +379,7 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 ## 14. 未决问题
 
 1. 自定义镜像是否必须设置启动命令或服务端口。
-2. 沙箱端口访问方式与鉴权（决定 6.3 选 A 还是 B）。
+2. 沙箱端口访问方式与鉴权（决定 6.3 选 A 还是 B）。（当前建模走 FreeCAD 节点的文件队列，尚未使用沙箱，本项暂缓。）
 3. 单文件大小上限。
 4. 闲置自动暂停的时长，以及暂停恢复的耗时。
 5. 暂停中的实例是否计入 50 个实例上限。
@@ -409,6 +419,7 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
 4. Kimi k3.1 Pro 的图片输入能力。需要用一张真实图片调用一次确认。
 5. P0 所需的具体验证：自定义镜像的启动命令和端口、文件大小上限、暂停与恢复的耗时、暂停实例是否计入 50 个配额。
 6. PostgreSQL `aicad-pg` 是否开启 SSL。`DATABASE_URL` 使用 `sslmode=require`，服务端拒绝 SSL 升级。需要在控制台确认 SSL 设置，或确认是否允许在 VPC 内改用其他 sslmode。
+   - 已解决（用户确认，2026-12-03）。
 
 ### 实测结果（2026-12-02）
 
@@ -421,3 +432,11 @@ P0 的结果决定 6.3 的方式选择和 7.4 的规格。P0 之前不要开始 
   - 部署目标 CVM（`10.10.1.6`，位于 `aicad-vpc` 内）可以 TCP 连接 `10.10.1.17:5432`。
   - 使用 `DATABASE_URL`（`sslmode=require`）从 CVM 连接时，服务端拒绝 SSL 升级，报错 `rejected SSL upgrade`。未完成登录、建表和读写验证。
   - 结论：网络层已通，TLS 层未通。`tests/live/test_db_live.py` 尚未在腾讯云实例上运行。
+
+### 状态更新（2026-12-03）
+
+- 生产部署：已解决（用户确认）。
+- PostgreSQL TLS：已解决（用户确认）。上面的 `rejected SSL upgrade` 记录是 2026-12-02 的结果，不再代表当前状态。
+- 本地验证：`127.0.0.1:8000` 使用本机 PostgreSQL 16 与 FreeCAD 节点替身，不代表生产环境。
+- 3D 结果查看器：已接入（建模完成后加载 GLB）。
+- 提问顺序：有候选值的尺寸先问，无候选值的尺寸放在最后（`ask_user` 工具校验，并用提示词约束）。
