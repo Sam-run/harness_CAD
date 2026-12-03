@@ -83,6 +83,11 @@ async def read_result(client: SshSandboxClient, data_root: str, job_id: str) -> 
     return json.loads(data.decode("utf-8"))
 
 
+async def read_file(client: SshSandboxClient, path: str) -> bytes:
+    """读取节点上的文件。调用方必须先用 node_review.preview_path_ok 核对路径。"""
+    return await client.read(NODE_REF, path)
+
+
 async def read_log_tail(client: SshSandboxClient, data_root: str, job_id: str, max_chars: int = 1500) -> str:
     """任务日志末尾。读取失败或没有日志时返回空字符串。"""
     if not FC_JOB_ID_PATTERN.fullmatch(job_id):

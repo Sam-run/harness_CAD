@@ -41,4 +41,7 @@ def test_only_agreed_routes_are_registered() -> None:
         ("POST", "/api/sessions/{session_id}/plan"),
         ("POST", "/api/sessions/{session_id}/build"),
         ("GET", "/api/sessions/{session_id}/build/{task_id}"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/repair"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/review"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/review-decision"),
     }

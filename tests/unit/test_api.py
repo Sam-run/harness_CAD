@@ -332,6 +332,9 @@ def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
         ("POST", "/api/sessions/{session_id}/plan"),
         ("POST", "/api/sessions/{session_id}/build"),
         ("GET", "/api/sessions/{session_id}/build/{task_id}"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/repair"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/review"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/review-decision"),
     }
 
 
@@ -998,3 +1001,125 @@ def test_plan_task_applies_fallbacks_for_invalid_model_output(harness: Harness, 
 
     assert status["status"] == "completed", status
     assert "assembly_constraints" not in status["plan"]
+
+
+# ---------------------------------------------------------------- 修复与预览自评路由
+
+
+def _build_task(harness: Harness, sid: str, *, status: str, steps: list[dict[str, Any]], plan: dict[str, Any]) -> str:
+    """直接放入一条建模任务记录。add_completed 只支持 plan 与 analysis，所以这里手动构造。
+
+    finished_at 必须是当前时间：_gc 会清理结束超过一小时的记录，设成 0 会被立即清掉。
+    """
+    import time
+
+    from app.services.analysis_jobs import AnalysisTask
+
+    registry = harness.app.state.analysis_tasks
+    task_id = "build-0123456789ab"
+    record = AnalysisTask(
+        task_id=task_id,
+        session_id=sid,
+        kind="build",
+        status=status,
+        result={"ok": status == COMPLETED_STATUS, "steps": steps} if status == COMPLETED_STATUS else None,
+        finished_at=time.time(),
+    )
+    record.plan = plan
+    registry._tasks[task_id] = record
+    return task_id
+
+
+COMPLETED_STATUS = "completed"
+FAILED_STATUS = "failed"
+
+
+def test_修复路由只接受失败的建模任务(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=[{"index": 0, "tool": "cad_create_document", "state": "COMPLETED"}], plan=PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build/{task_id}/repair")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "只有失败的建模任务才需要修复"}
+
+
+def test_自评路由在建模未完成时返回409(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    task_id = _build_task(harness, sid, status="running", steps=[], plan=PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build/{task_id}/review")
+
+    assert response.status_code == 409
+
+
+def test_修复和自评路由不能跨会话访问(harness: Harness) -> None:
+    owner = create_session(harness.client)
+    other = create_session(harness.client, title="别人的会话")
+    task_id = _build_task(harness, owner, status=FAILED_STATUS, steps=[], plan=PLAN_FIXTURE)
+
+    repair = harness.client.post(f"/api/sessions/{other}/build/{task_id}/repair")
+    review = harness.client.post(f"/api/sessions/{other}/build/{task_id}/review")
+
+    assert repair.status_code == 404
+    assert review.status_code == 404
+
+
+def test_自评决定路由记录用户选择并返回闸门状态(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=[], plan=PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build/{task_id}/review-decision", json={"decision": "accepted"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["gate"] == "not_reviewed"
+    assert harness.app.state.analysis_tasks.get(task_id, sid).review_decision == "accepted"
+
+
+def test_自评决定只接受accepted或skipped(harness: Harness) -> None:
+    sid = create_session(harness.client)
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=[], plan=PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build/{task_id}/review-decision", json={"decision": "passed"})
+
+    assert response.status_code == 422
+
+
+def test_建模任务沿用规划时的需求和scene而不是建模后的新消息(harness: Harness) -> None:
+    """回归：修复和自评读的需求与 Scene 必须是生成规划时的，建模后用户新发的消息不能替换它们。"""
+    import time
+
+    from app.services.analysis_jobs import AnalysisTask
+
+    sid = create_session(harness.client)
+    registry = harness.app.state.analysis_tasks
+    planned = AnalysisTask(task_id="plan-0123456789ab", session_id=sid, kind="plan", status=COMPLETED_STATUS, result=PLAN_FIXTURE, finished_at=time.time())
+    planned.request = "原始需求"
+    planned.scene = {"machine_type": "原始类型", "components": [], "dimensions": []}
+    registry._tasks[planned.task_id] = planned
+
+    # 建模后用户又发了一条消息，会话里最近的用户消息已经变了
+    harness.db.messages.append({"id": 9, "session_id": sid, "role": "user", "content": "后来的新需求", "tool_calls": None, "created_at": "2026-12-03T00:00:00Z"})
+
+    latest = registry.latest_plan_record(sid)
+    assert latest is not None
+    assert latest.request == "原始需求"
+    assert latest.scene["machine_type"] == "原始类型"
+
+
+def test_建模完成但某步失败时修复路由可以进入流程(harness: Harness) -> None:
+    """回归：节点上某一步失败时任务状态仍是 COMPLETED，修复必须按步骤结果判断，不能因为状态不是 FAILED 就拒绝。
+
+    节点未配置时流程会在读取节点前返回 503，说明已通过了状态判断。
+    """
+    sid = create_session(harness.client)
+    steps = [
+        {"index": 0, "tool": "cad_create_document", "state": "COMPLETED", "error": None, "job_id": "fc-000000000001"},
+        {"index": 1, "tool": "cad_create_primitive", "state": "FAILED", "error": "boom", "job_id": "fc-000000000002"},
+    ]
+    task_id = _build_task(harness, sid, status=COMPLETED_STATUS, steps=steps, plan=PLAN_FIXTURE)
+
+    response = harness.client.post(f"/api/sessions/{sid}/build/{task_id}/repair")
+
+    assert response.status_code == 503

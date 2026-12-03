@@ -13,7 +13,7 @@ import asyncio
 import secrets
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 RUNNING = "running"
@@ -36,6 +36,16 @@ class AnalysisTask:
     error: str | None = None
     finished_at: float | None = None
     plan: dict[str, Any] | None = None
+    # 建模任务的需求原文和 Scene，修复与预览自评使用。
+    request: str = ""
+    scene: dict[str, Any] | None = None
+    # 建模任务的修复次数和修复记录，修复上限见 app/services/node_review.py 的 MAX_REPAIRS。
+    repairs: int = 0
+    repair_log: list[dict[str, Any]] = field(default_factory=list)
+    # 预览自评记录，最多保留最近 10 条。
+    reviews: list[dict[str, Any]] = field(default_factory=list)
+    # 用户对预览自评的决定（accepted 或 skipped），None 表示还没有决定。
+    review_decision: str | None = None
 
 
 class AnalysisTaskRegistry:
@@ -109,6 +119,11 @@ class AnalysisTaskRegistry:
 
     def latest_plan(self, session_id: str) -> dict[str, Any] | None:
         """本会话最近一次完成的规划（check_plan 通过的 plan）。没有时返回 None。"""
+        record = self.latest_plan_record(session_id)
+        return None if record is None else record.result
+
+    def latest_plan_record(self, session_id: str) -> AnalysisTask | None:
+        """本会话最近一次完成的规划任务整条记录，包含需求与 Scene。没有时返回 None。"""
         self._gc()
         plans = [
             t for t in self._tasks.values()
@@ -116,8 +131,7 @@ class AnalysisTaskRegistry:
         ]
         if not plans:
             return None
-        newest = max(plans, key=lambda t: t.finished_at or 0.0)
-        return newest.result
+        return max(plans, key=lambda t: t.finished_at or 0.0)
 
     def get(self, task_id: str, session_id: str) -> AnalysisTask | None:
         """只返回属于该会话的任务。其他会话的任务视为不存在。"""

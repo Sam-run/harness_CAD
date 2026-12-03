@@ -61,6 +61,16 @@
       <tbody></tbody>
     </table>
   </section>
+
+  <section>
+    <h2>4. 修复与预览自评</h2>
+    <div class="row">
+      <button id="btnRepair" disabled>请求修复方案</button>
+      <button id="btnReview" disabled>预览自评</button>
+    </div>
+    <div class="status" id="reviewStatus"></div>
+    <pre id="reviewResult" hidden></pre>
+  </section>
 </main>
 
 <script>
@@ -72,6 +82,7 @@
   let sessionId = null;
   let lastScene = null;
   let lastPlan = null;
+  let buildTaskId = null;
 
   async function api(method, path, body, isForm) {
     const opts = { method, headers: {} };
@@ -202,6 +213,9 @@
     try {
       setStatus($('buildStatus'), '正在提交建模…');
       const sub = await api('POST', `/api/sessions/${sessionId}/build`);
+      buildTaskId = sub.task_id;
+      $('btnRepair').disabled = true;
+      $('btnReview').disabled = true;
       const done = await pollUntilDone(
         () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
         (r) => {
@@ -217,10 +231,53 @@
         setStatus($('buildStatus'), '建模失败：' + done.error, 'error');
       }
       if (done.steps) renderSteps(done.steps);
+      // 修复只在建模完成且有失败步骤时可用；自评只要建模完成就可用（后端会再检查是否渲染过预览）
+      const hasFailed = (done.steps || []).some((s) => s.state === 'FAILED');
+      $('btnRepair').disabled = !(done.status === 'completed' && hasFailed);
+      $('btnReview').disabled = done.status !== 'completed';
     } catch (e) {
       setStatus($('buildStatus'), '出错：' + e.message, 'error');
     } finally {
       $('btnBuild').disabled = false;
+    }
+  });
+
+  function showReview(value, tone) {
+    setStatus($('reviewStatus'), value.msg, tone);
+    if (value.data !== undefined) showJson($('reviewResult'), value.data);
+  }
+
+  $('btnRepair').addEventListener('click', async () => {
+    $('btnRepair').disabled = true;
+    try {
+      setStatus($('reviewStatus'), '正在请求修复方案…');
+      const out = await api('POST', `/api/sessions/${sessionId}/build/${buildTaskId}/repair`);
+      if (out.ok) {
+        showReview({ msg: `修复方案已生成，剩余修复次数 ${out.repairs_left}`, data: out.repair }, 'ok');
+      } else {
+        showReview({ msg: '修复未生成：' + (out.error || '未知原因'), data: out }, 'error');
+      }
+    } catch (e) {
+      setStatus($('reviewStatus'), '出错：' + e.message, 'error');
+    } finally {
+      $('btnRepair').disabled = false;
+    }
+  });
+
+  $('btnReview').addEventListener('click', async () => {
+    $('btnReview').disabled = true;
+    try {
+      setStatus($('reviewStatus'), '正在做预览自评…');
+      const out = await api('POST', `/api/sessions/${sessionId}/build/${buildTaskId}/review`);
+      if (out.ok) {
+        showReview({ msg: `自评完成，导出闸门：${out.gate}`, data: out.review }, out.review.matches ? 'ok' : 'error');
+      } else {
+        showReview({ msg: '自评未完成：' + (out.error || '未知原因'), data: out }, 'error');
+      }
+    } catch (e) {
+      setStatus($('reviewStatus'), '出错：' + e.message, 'error');
+    } finally {
+      $('btnReview').disabled = false;
     }
   });
 
