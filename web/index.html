@@ -5,74 +5,156 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI CAD</title>
 <style>
-  body { font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; margin: 0; background: #f6f7f9; color: #1d2129; }
-  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { font-size: 22px; margin: 0 0 16px; }
-  section { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
-  h2 { font-size: 15px; margin: 0 0 10px; }
-  textarea { width: 100%; min-height: 64px; box-sizing: border-box; padding: 8px; font: inherit; border: 1px solid #c9ced6; border-radius: 6px; }
-  button { font: inherit; padding: 8px 14px; border: 0; border-radius: 6px; background: #1677ff; color: #fff; cursor: pointer; margin-top: 8px; }
-  button:disabled { background: #9ab8ea; cursor: default; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .muted { color: #86909c; font-size: 13px; }
-  .status { font-size: 14px; margin-top: 8px; white-space: pre-wrap; }
-  .error { color: #cf1322; }
-  .ok { color: #389e0d; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
-  th, td { text-align: left; border-bottom: 1px solid #eef0f3; padding: 6px 4px; vertical-align: top; }
-  pre { background: #f2f3f5; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 280px; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    color: #1f2328; background: #f6f7f9; font-size: 14px;
+  }
+  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr) minmax(360px, 1.1fr); height: 100vh; }
+  .pane { overflow: auto; border-right: 1px solid #e3e6ea; background: #fff; }
+  .pane:last-child { border-right: none; }
+  .pane-head { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #eef0f3; padding: 12px 14px; font-weight: 600; z-index: 1; }
+  .pane-body { padding: 14px; }
+  .muted { color: #6e7781; }
+  .error { color: #cf222e; }
+  .ok { color: #1a7f37; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; }
+  button:hover:not(:disabled) { background: #eef1f4; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: #0969da; border-color: #0969da; color: #fff; }
+  textarea, input[type=text] { font: inherit; width: 100%; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
+  textarea { min-height: 96px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+
+  /* 会话列表 */
+  .session-item { display: block; width: 100%; text-align: left; padding: 8px 10px; border: none; border-radius: 6px; background: none; margin-bottom: 2px; }
+  .session-item[aria-current="true"] { background: #ddf4ff; }
+  .session-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-time { font-size: 12px; color: #6e7781; }
+
+  /* 对话 */
+  .msg { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: #f6f8fa; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background: #ddf4ff; }
+  .msg.system { background: #fff8c5; font-size: 13px; }
+  .msg-role { font-size: 12px; color: #6e7781; margin-bottom: 4px; }
+  pre { background: #f6f8fa; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 260px; }
+
+  /* 结果面板 */
+  .card { border: 1px solid #e3e6ea; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  .dim-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .dim-table th, .dim-table td { text-align: left; border-bottom: 1px solid #eef0f3; padding: 6px 4px; vertical-align: middle; }
+  .dim-table input[type=number] { width: 110px; padding: 4px 6px; border: 1px solid #d0d7de; border-radius: 4px; }
+  .badge { display: inline-block; padding: 1px 6px; border-radius: 10px; font-size: 12px; background: #eaeef2; }
+  .badge.estimated { background: #fff8c5; }
+  .badge.unknown { background: #ffebe9; color: #cf222e; }
+  .badge.user { background: #dafbe1; color: #1a7f37; }
+  .steps { font-size: 13px; }
+  .steps li { margin: 2px 0; }
+  .steps .FAILED { color: #cf222e; }
+  .steps .COMPLETED { color: #1a7f37; }
+  .viewer-host { position: relative; width: 100%; height: 340px; background: #eef1f5; border-radius: 6px; overflow: hidden; }
+  .viewer-host canvas { width: 100%; height: 100%; display: block; }
+  .viewer-note { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #6e7781; pointer-events: none; }
+  .viewer-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+  .viewer-tools button { padding: 4px 8px; font-size: 12px; }
 </style>
 </head>
 <body>
-<main>
-  <h1>AI CAD</h1>
+<div class="layout">
 
-  <section>
-    <h2>1. 上传图片并描述需求</h2>
-    <div class="row">
-      <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+  <!-- 左：会话列表 -->
+  <aside class="pane" id="paneSessions">
+    <div class="pane-head">会话</div>
+    <div class="pane-body">
+      <button id="btnNewSession" class="primary" style="width:100%">新建会话</button>
+      <div id="sessionList" style="margin-top:10px"></div>
     </div>
-    <textarea id="text" placeholder="例如：根据这张图建一个涡扇发动机剖切模型"></textarea>
-    <div class="row">
-      <button id="btnAnalyze" disabled>提交分析</button>
-      <span class="muted" id="sessionInfo">正在创建会话…</span>
+  </aside>
+
+  <!-- 中：对话与输入 -->
+  <main class="pane" id="paneChat">
+    <div class="pane-head" id="chatTitle">对话</div>
+    <div class="pane-body">
+      <div id="messages"></div>
+
+      <div class="card" id="inputCard">
+        <h3>1. 提交需求</h3>
+        <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+        <textarea id="text" placeholder="例如：根据这段文字建一个涡扇发动机展示模型"></textarea>
+        <div class="row">
+          <button id="btnAnalyze" class="primary" disabled>提交分析</button>
+          <span class="muted" id="sessionInfo">正在创建会话…</span>
+        </div>
+        <div class="status" id="analyzeStatus"></div>
+      </div>
     </div>
-    <div class="status" id="analyzeStatus"></div>
-    <pre id="analyzeResult" hidden></pre>
+  </main>
+
+  <!-- 右：结果面板 -->
+  <section class="pane" id="paneResult">
+    <div class="pane-head">结果</div>
+    <div class="pane-body">
+
+      <div class="card" id="dimCard" hidden>
+        <h3>2. 确认尺寸</h3>
+        <div class="muted" style="margin-bottom:8px">候选值可直接采用，也可修改数值。确认后自动开始规划。</div>
+        <table class="dim-table" id="dimTable">
+          <thead><tr><th>组件</th><th>尺寸</th><th>来源</th><th>数值（mm）</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="row">
+          <button id="btnAdoptAll">全部采用候选值</button>
+          <button id="btnAdoptHigh">只采用置信度 ≥ 0.8</button>
+          <button id="btnConfirm" class="primary">确认并规划</button>
+        </div>
+        <div class="status" id="dimStatus"></div>
+      </div>
+
+      <div class="card" id="planCard" hidden>
+        <h3>3. 规划</h3>
+        <div class="status" id="planStatus"></div>
+      </div>
+
+      <div class="card" id="buildCard" hidden>
+        <h3>4. 建模</h3>
+        <div class="row"><button id="btnBuild" class="primary" disabled>开始建模</button></div>
+        <div class="status" id="buildStatus"></div>
+        <ol class="steps" id="stepsList"></ol>
+      </div>
+
+      <div class="card" id="viewCard" hidden>
+        <h3>结果</h3>
+        <div class="viewer-tools">
+          <button id="btnViewIso" type="button">等轴测</button>
+          <button id="btnViewFront" type="button">正视</button>
+          <button id="btnViewSide" type="button">侧视</button>
+          <button id="btnViewTop" type="button">俯视</button>
+          <button id="btnWire" type="button">线框</button>
+          <button id="btnReset" type="button">重置视角</button>
+        </div>
+        <div class="viewer-host" id="viewerHost"><div class="viewer-note" id="viewerNote">正在加载模型…</div></div>
+        <div class="status" id="viewStatus"></div>
+      </div>
+
+      <div class="card" id="reviewCard" hidden>
+        <h3>5. 预览自评</h3>
+        <div class="row">
+          <button id="btnRepair" disabled>请求修复方案</button>
+          <button id="btnReview" disabled>预览自评</button>
+        </div>
+        <div class="status" id="reviewStatus"></div>
+        <pre id="reviewResult" hidden></pre>
+      </div>
+
+      <div class="muted" id="resultEmpty">提交需求后，这里显示尺寸、规划和建模进度。</div>
+    </div>
   </section>
 
-  <section>
-    <h2>2. 生成规划</h2>
-    <div class="row">
-      <button id="btnPlan" disabled>生成规划</button>
-    </div>
-    <div class="status" id="planStatus"></div>
-    <pre id="planResult" hidden></pre>
-  </section>
+</div>
 
-  <section>
-    <h2>3. 建模</h2>
-    <div class="row">
-      <button id="btnBuild" disabled>开始建模</button>
-    </div>
-    <div class="status" id="buildStatus"></div>
-    <table id="stepsTable" hidden>
-      <thead><tr><th>#</th><th>工具</th><th>状态</th><th>错误</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </section>
-
-  <section>
-    <h2>4. 修复与预览自评</h2>
-    <div class="row">
-      <button id="btnRepair" disabled>请求修复方案</button>
-      <button id="btnReview" disabled>预览自评</button>
-    </div>
-    <div class="status" id="reviewStatus"></div>
-    <pre id="reviewResult" hidden></pre>
-  </section>
-</main>
-
+<script src="/static/viewer.js"></script>
 <script>
 (() => {
   const POLL_MS = 2000;
@@ -80,9 +162,8 @@
   const $ = (id) => document.getElementById(id);
 
   let sessionId = null;
-  let lastScene = null;
-  let lastPlan = null;
   let buildTaskId = null;
+  let analysisTaskId = null;
 
   async function api(method, path, body, isForm) {
     const opts = { method, headers: {} };
@@ -106,12 +187,12 @@
     el.className = 'status' + (tone ? ' ' + tone : '');
   }
 
-  function showJson(el, value) {
-    el.hidden = false;
-    el.textContent = JSON.stringify(value, null, 2);
+  function escapeText(value) {
+    const span = document.createElement('span');
+    span.textContent = value == null ? '' : String(value);
+    return span.innerHTML;
   }
 
-  // 轮询任务直到终态。poll 返回 {status, ...}。
   async function pollUntilDone(poll, onTick) {
     for (;;) {
       const r = await poll();
@@ -121,44 +202,100 @@
     }
   }
 
-  async function init() {
-    try {
-      const s = await api('POST', '/api/sessions', { title: '网页会话' });
-      sessionId = s.id;
-      $('sessionInfo').textContent = '会话已创建';
-      $('btnAnalyze').disabled = false;
-    } catch (e) {
-      $('sessionInfo').textContent = '创建会话失败：' + e.message;
-      $('sessionInfo').className = 'muted error';
+  // ───────────── 会话列表 ─────────────
+
+  async function loadSessions(selectId) {
+    const list = await api('GET', '/api/sessions');
+    const box = $('sessionList');
+    box.innerHTML = '';
+    for (const s of list) {
+      const btn = document.createElement('button');
+      btn.className = 'session-item';
+      btn.setAttribute('aria-current', String(s.id === (selectId || sessionId)));
+      btn.dataset.sessionId = s.id;
+      const title = s.title || '未命名会话';
+      btn.innerHTML = `<div class="session-title">${escapeText(title)}</div>` +
+        `<div class="session-time">${escapeText(new Date(s.created_at).toLocaleString('zh-CN'))}</div>`;
+      btn.addEventListener('click', () => switchSession(s.id));
+      box.appendChild(btn);
     }
   }
+
+  async function createSession() {
+    const s = await api('POST', '/api/sessions', { title: '' });
+    await switchSession(s.id);
+  }
+
+  async function switchSession(id) {
+    sessionId = id;
+    buildTaskId = null;
+    analysisTaskId = null;
+    $('btnAnalyze').disabled = false;
+    $('sessionInfo').textContent = '';
+    await loadSessions(id);
+    await renderMessages();
+  }
+
+  async function renderMessages() {
+    const detail = await api('GET', `/api/sessions/${sessionId}`);
+    $('chatTitle').textContent = detail.title || '对话';
+    const box = $('messages');
+    box.innerHTML = '';
+    for (const m of detail.messages) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + m.role;
+      const role = m.role === 'user' ? '你' : m.role === 'assistant' ? '助手' : '系统';
+      const body = m.role === 'assistant' ? summarizeScene(m.content) : m.content;
+      div.innerHTML = `<div class="msg-role">${role}</div>${escapeText(body)}`;
+      box.appendChild(div);
+    }
+  }
+
+  // 助手消息里存的是 Scene 的 JSON，对话里只显示一句摘要。
+  function summarizeScene(text) {
+    try {
+      const scene = JSON.parse(text);
+      const n = (scene.components || []).length;
+      const d = (scene.dimensions || []).length;
+      return `已完成分析：${n} 个组件，${d} 项尺寸。`;
+    } catch (_) {
+      return text;
+    }
+  }
+
+  // ───────────── 1. 提交需求 ─────────────
+
+  $('btnNewSession').addEventListener('click', () => createSession().catch((e) => alert(e.message)));
 
   $('btnAnalyze').addEventListener('click', async () => {
     const file = $('file').files[0];
     const text = $('text').value.trim();
-    if (!file) return setStatus($('analyzeStatus'), '请先选择图片', 'error');
     if (!text) return setStatus($('analyzeStatus'), '请填写需求', 'error');
     $('btnAnalyze').disabled = true;
     try {
-      setStatus($('analyzeStatus'), '正在上传图片…');
-      const att = await fetch(`/api/sessions/${sessionId}/attachments`, {
-        method: 'POST', headers: { 'Content-Type': file.type }, body: file,
-      }).then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || `上传失败（${res.status}）`);
-        return data;
-      });
-      const sub = await api('POST', `/api/sessions/${sessionId}/analyze`, { text, attachment_ids: [att.id] });
+      let attachmentIds = [];
+      if (file) {
+        setStatus($('analyzeStatus'), '正在上传图片…');
+        const att = await fetch(`/api/sessions/${sessionId}/attachments`, {
+          method: 'POST', headers: { 'Content-Type': file.type }, body: file,
+        }).then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || `上传失败（${res.status}）`);
+          return data;
+        });
+        attachmentIds = [att.id];
+      }
+      const sub = await api('POST', `/api/sessions/${sessionId}/analyze`, { text, attachment_ids: attachmentIds });
+      analysisTaskId = sub.task_id;
       setStatus($('analyzeStatus'), '分析中，通常需要几分钟…');
       const done = await pollUntilDone(
         () => api('GET', `/api/sessions/${sessionId}/analyze/${sub.task_id}`),
         (r) => setStatus($('analyzeStatus'), `分析中…（${r.status}）`),
       );
       if (done.status === 'completed') {
-        lastScene = done.result;
         setStatus($('analyzeStatus'), '分析完成', 'ok');
-        showJson($('analyzeResult'), done.result);
-        $('btnPlan').disabled = false;
+        showDimensions(done.result);
+        await renderMessages();
       } else {
         setStatus($('analyzeStatus'), '分析失败：' + done.error, 'error');
       }
@@ -169,53 +306,128 @@
     }
   });
 
-  $('btnPlan').addEventListener('click', async () => {
-    $('btnPlan').disabled = true;
+  // ───────────── 2. 尺寸确认 ─────────────
+  // 尺寸的来源字段 source 与 app/contracts/checks.py 一致：estimated、unknown 需要确认，写回后为 user_input。
+
+  let dimensions = [];
+
+  function sourceBadge(source) {
+    const label = { estimated: '估算', unknown: '未知', user_input: '用户', given: '给定' }[source] || source;
+    return `<span class="badge ${escapeText(source)}">${escapeText(label)}</span>`;
+  }
+
+  function showDimensions(scene) {
+    const pending = (scene.dimensions || []).filter((d) => d.source === 'estimated' || d.source === 'unknown');
+    dimensions = pending.map((d) => ({ ...d, value: d.value ?? '' }));
+    $('resultEmpty').hidden = true;
+    if (dimensions.length === 0) {
+      $('dimCard').hidden = true;
+      setStatus($('dimStatus'), '');
+      return;
+    }
+    $('dimCard').hidden = false;
+    const tbody = $('dimTable').querySelector('tbody');
+    tbody.innerHTML = '';
+    dimensions.forEach((d, i) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${escapeText(d.component_id)}</td>` +
+        `<td>${escapeText(d.name)}</td>` +
+        `<td>${sourceBadge(d.source)}</td>` +
+        `<td><input type="number" step="any" data-index="${i}" value="${escapeText(d.value)}"></td>`;
+      tbody.appendChild(tr);
+    });
+    setStatus($('dimStatus'), `待确认 ${dimensions.length} 项`, '');
+  }
+
+  function readDimensionInputs() {
+    const inputs = $('dimTable').querySelectorAll('input[type=number]');
+    return Array.from(inputs).map((input) => {
+      const d = dimensions[Number(input.dataset.index)];
+      return { component_id: d.component_id, name: d.name, value: input.value === '' ? null : Number(input.value) };
+    });
+  }
+
+  $('btnAdoptAll').addEventListener('click', () => {
+    $('dimTable').querySelectorAll('input[type=number]').forEach((input) => {
+      const d = dimensions[Number(input.dataset.index)];
+      input.value = d.candidate ?? d.value ?? '';
+    });
+  });
+
+  $('btnAdoptHigh').addEventListener('click', () => {
+    $('dimTable').querySelectorAll('input[type=number]').forEach((input) => {
+      const d = dimensions[Number(input.dataset.index)];
+      if ((d.confidence ?? 0) >= 0.8) input.value = d.candidate ?? d.value ?? '';
+    });
+  });
+
+  // 确认后自动规划：页面只写回数值，规划由后端在尺寸清零后启动（第 4 步接口）。
+  $('btnConfirm').addEventListener('click', async () => {
+    const values = readDimensionInputs().filter((c) => c.value !== null);
+    if (values.length === 0) return setStatus($('dimStatus'), '请至少填写一项数值', 'error');
+    $('btnConfirm').disabled = true;
     try {
-      setStatus($('planStatus'), '正在生成规划…');
-      const sub = await api('POST', `/api/sessions/${sessionId}/plan`);
-      const done = await pollUntilDone(
-        () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
-        (r) => setStatus($('planStatus'), `规划中…（${r.status}）`),
-      );
-      if (done.status === 'completed') {
-        lastPlan = done.plan;
-        setStatus($('planStatus'), `规划完成，共 ${done.plan.steps.length} 步`, 'ok');
-        showJson($('planResult'), done.plan);
-        $('btnBuild').disabled = false;
+      setStatus($('dimStatus'), '正在写回尺寸…');
+      const out = await api('POST', `/api/sessions/${sessionId}/analyze/${analysisTaskId}/dimensions`, { confirmations: values });
+      if (!out.ok) {
+        setStatus($('dimStatus'), '写回失败：' + out.errors.join('；'), 'error');
+        return;
+      }
+      await renderMessages();
+      if (out.planning) {
+        setStatus($('dimStatus'), '尺寸已确认，已自动开始规划', 'ok');
+        await trackPlan(out.task_id);
       } else {
-        setStatus($('planStatus'), '规划失败：' + done.error, 'error');
+        setStatus($('dimStatus'), `还有 ${out.pending} 项待确认`, '');
       }
     } catch (e) {
-      setStatus($('planStatus'), '出错：' + e.message, 'error');
+      setStatus($('dimStatus'), '出错：' + e.message, 'error');
     } finally {
-      $('btnPlan').disabled = false;
+      $('btnConfirm').disabled = false;
     }
   });
 
-  function renderSteps(steps) {
-    const tbody = $('stepsTable').querySelector('tbody');
-    tbody.innerHTML = '';
-    for (const s of steps) {
-      const tr = document.createElement('tr');
-      for (const v of [s.index + 1, s.tool, s.state, s.error || '']) {
-        const td = document.createElement('td');
-        td.textContent = v == null ? '' : String(v);
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
+  // ───────────── 3. 规划 ─────────────
+
+  let planTaskId = null;
+
+  async function trackPlan(taskId) {
+    planTaskId = taskId;
+    $('planCard').hidden = false;
+    $('buildCard').hidden = true;
+    const done = await pollUntilDone(
+      () => api('GET', `/api/sessions/${sessionId}/build/${taskId}`),
+      (r) => setStatus($('planStatus'), `规划中…（${r.status}）`),
+    );
+    if (done.status === 'completed' && done.plan) {
+      setStatus($('planStatus'), `规划完成，共 ${done.plan.steps.length} 步`, 'ok');
+      $('buildCard').hidden = false;
+      setStatus($('buildStatus'), '规划已就绪，可以开始建模');
+      $('btnBuild').disabled = false;
+    } else {
+      setStatus($('planStatus'), '规划失败：' + (done.error || '未知原因'), 'error');
     }
-    $('stepsTable').hidden = false;
   }
 
-  $('btnBuild').addEventListener('click', async () => {
+  // ───────────── 4. 建模 ─────────────
+
+  function renderSteps(steps) {
+    const list = $('stepsList');
+    list.innerHTML = '';
+    for (const s of steps) {
+      const li = document.createElement('li');
+      li.className = s.state;
+      li.textContent = `${s.tool} · ${s.state}${s.error ? '：' + s.error : ''}`;
+      list.appendChild(li);
+    }
+  }
+
+  async function startBuild() {
     $('btnBuild').disabled = true;
     try {
       setStatus($('buildStatus'), '正在提交建模…');
       const sub = await api('POST', `/api/sessions/${sessionId}/build`);
       buildTaskId = sub.task_id;
-      $('btnRepair').disabled = true;
-      $('btnReview').disabled = true;
       const done = await pollUntilDone(
         () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
         (r) => {
@@ -226,60 +438,94 @@
       if (done.status === 'completed' && done.ok) {
         setStatus($('buildStatus'), '建模完成', 'ok');
       } else if (done.status === 'completed') {
-        setStatus($('buildStatus'), '建模未全部成功，见下表', 'error');
+        setStatus($('buildStatus'), '建模未全部成功，见下方步骤', 'error');
       } else {
-        setStatus($('buildStatus'), '建模失败：' + done.error, 'error');
+        setStatus($('buildStatus'), '建模失败：' + (done.error || '未知原因'), 'error');
       }
       if (done.steps) renderSteps(done.steps);
-      // 修复只在建模完成且有失败步骤时可用；自评只要建模完成就可用（后端会再检查是否渲染过预览）
-      const hasFailed = (done.steps || []).some((s) => s.state === 'FAILED');
-      $('btnRepair').disabled = !(done.status === 'completed' && hasFailed);
-      $('btnReview').disabled = done.status !== 'completed';
+      $('reviewCard').hidden = done.status !== 'completed';
+      if (done.status === 'completed' && done.ok) {
+        await loadBuildModel(sub.task_id);
+      }
     } catch (e) {
       setStatus($('buildStatus'), '出错：' + e.message, 'error');
     } finally {
       $('btnBuild').disabled = false;
     }
-  });
-
-  function showReview(value, tone) {
-    setStatus($('reviewStatus'), value.msg, tone);
-    if (value.data !== undefined) showJson($('reviewResult'), value.data);
   }
 
-  $('btnRepair').addEventListener('click', async () => {
-    $('btnRepair').disabled = true;
-    try {
-      setStatus($('reviewStatus'), '正在请求修复方案…');
-      const out = await api('POST', `/api/sessions/${sessionId}/build/${buildTaskId}/repair`);
-      if (out.ok) {
-        showReview({ msg: `修复方案已生成，剩余修复次数 ${out.repairs_left}`, data: out.repair }, 'ok');
-      } else {
-        showReview({ msg: '修复未生成：' + (out.error || '未知原因'), data: out }, 'error');
-      }
-    } catch (e) {
-      setStatus($('reviewStatus'), '出错：' + e.message, 'error');
-    } finally {
-      $('btnRepair').disabled = false;
-    }
-  });
+  $('btnBuild').addEventListener('click', startBuild);
 
-  $('btnReview').addEventListener('click', async () => {
-    $('btnReview').disabled = true;
-    try {
-      setStatus($('reviewStatus'), '正在做预览自评…');
-      const out = await api('POST', `/api/sessions/${sessionId}/build/${buildTaskId}/review`);
-      if (out.ok) {
-        showReview({ msg: `自评完成，导出闸门：${out.gate}`, data: out.review }, out.review.matches ? 'ok' : 'error');
-      } else {
-        showReview({ msg: '自评未完成：' + (out.error || '未知原因'), data: out }, 'error');
-      }
-    } catch (e) {
-      setStatus($('reviewStatus'), '出错：' + e.message, 'error');
-    } finally {
-      $('btnReview').disabled = false;
+  // ───────────── 5. 3D 结果 ─────────────
+
+  let viewer = null;
+  let viewBuildTaskId = null;
+
+  function ensureViewer() {
+    if (viewer) return viewer;
+    if (!window.AiCadViewer) {
+      setStatus($('viewStatus'), '3D 查看器脚本未加载，只能看建模步骤', 'error');
+      return null;
     }
+    const host = $('viewerHost');
+    host.innerHTML = '';
+    viewer = window.AiCadViewer.createViewer(host, {
+      onState: (state) => {
+        if (state === 'failed' || state === 'invalid') setStatus($('viewStatus'), '模型读取失败', 'error');
+      },
+      onReady: () => setStatus($('viewStatus'), '模型已加载。拖动旋转，滚轮缩放，双击复位', 'ok'),
+      onSelect: () => {},
+      onHover: () => {},
+      onInteract: () => {},
+    });
+    return viewer;
+  }
+
+  // 从后端取 GLB 字节，交给查看器。文件路由只接受格式，不接受路径。
+  async function loadBuildModel(taskId) {
+    const v = ensureViewer();
+    if (!v) return;
+    $('viewCard').hidden = false;
+    setStatus($('viewStatus'), '正在下载模型…');
+    const res = await fetch(`/api/sessions/${sessionId}/build/${taskId}/files/GLB`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setStatus($('viewStatus'), '模型下载失败：' + (data.detail || res.status), 'error');
+      return;
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    viewBuildTaskId = taskId;
+    v.load(bytes, 'glb');
+  }
+
+  const VIEW_BUTTONS = { btnViewIso: 'iso', btnViewFront: 'front', btnViewSide: 'side', btnViewTop: 'top' };
+  for (const [id, view] of Object.entries(VIEW_BUTTONS)) {
+    $(id).addEventListener('click', () => viewer && viewer.setView(view));
+  }
+  let wireOn = false;
+  $('btnWire').addEventListener('click', () => {
+    if (!viewer) return;
+    wireOn = !wireOn;
+    viewer.setWireframe(wireOn);
   });
+  $('btnReset').addEventListener('click', () => viewer && viewer.reset());
+
+  // ───────────── 初始化 ─────────────
+
+  async function init() {
+    try {
+      const list = await api('GET', '/api/sessions');
+      if (list.length > 0) {
+        await switchSession(list[0].id);
+      } else {
+        await createSession();
+      }
+      $('sessionInfo').textContent = '';
+    } catch (e) {
+      $('sessionInfo').textContent = '创建会话失败：' + e.message;
+      $('sessionInfo').className = 'muted error';
+    }
+  }
 
   init();
 })();
