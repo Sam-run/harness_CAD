@@ -5,172 +5,319 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI CAD</title>
 <style>
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
-    color: #1f2328; background: #f6f7f9; font-size: 14px;
+  :root {
+    --accent: #3b73ec; --accent-strong: #2f62d6; --accent-soft: #edf3ff; --accent-line: #cfdcfa;
+    --ink: #1b2130; --ink-2: #556071; --ink-3: #778094;
+    --line: #e7eaf0; --line-soft: #f0f2f6; --stage: #f4f6fa; --surface: #fff;
+    --ok: #1d9a62; --ok-soft: #e3f6ec; --warn: #b9770e; --warn-soft: #fff3d9; --bad: #d13b3b; --bad-soft: #fdecec;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
   }
-  .layout { display: grid; grid-template-columns: 240px minmax(360px, 1fr) minmax(360px, 1.1fr); height: 100vh; }
-  .pane { overflow: auto; border-right: 1px solid #e3e6ea; background: #fff; }
-  .pane:last-child { border-right: none; }
-  .pane-head { position: sticky; top: 0; background: #fff; border-bottom: 1px solid #eef0f3; padding: 12px 14px; font-weight: 600; z-index: 1; }
-  .pane-body { padding: 14px; }
-  .muted { color: #6e7781; }
-  .error { color: #cf222e; }
-  .ok { color: #1a7f37; }
-  button { font: inherit; padding: 6px 12px; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; }
-  button:hover:not(:disabled) { background: #eef1f4; }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  button.primary { background: #0969da; border-color: #0969da; color: #fff; }
-  textarea, input[type=text] { font: inherit; width: 100%; padding: 8px; border: 1px solid #d0d7de; border-radius: 6px; }
-  textarea { min-height: 96px; resize: vertical; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; grid-template-rows: 56px minmax(0, 1fr); font: 14px/1.55 var(--font); color: var(--ink); background: var(--surface); -webkit-font-smoothing: antialiased; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ic { width: 1em; height: 1em; fill: currentColor; flex: none; }
+  .spin { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin, .bar-run::after { animation-duration: 3s; } }
 
-  /* 会话列表 */
-  .session-item { display: block; width: 100%; text-align: left; padding: 8px 10px; border: none; border-radius: 6px; background: none; margin-bottom: 2px; }
-  .session-item[aria-current="true"] { background: #ddf4ff; }
-  .session-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-time { font-size: 12px; color: #6e7781; }
+  /* 顶栏：品牌与会话、阶段条 */
+  .top { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--surface); position: relative; z-index: 20; }
+  .top-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
+  .brand .ic { font-size: 24px; color: var(--accent); }
+  .top-sep { width: 1px; height: 20px; background: var(--line); flex: none; }
+  .sess { position: relative; min-width: 0; }
+  .sess-btn { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); }
+  .sess-btn:hover, .sess-btn[aria-expanded="true"] { background: var(--line-soft); }
+  .sess-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+  .pop { position: absolute; top: calc(100% + 8px); left: 0; width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 32px rgba(27, 33, 48, .14); }
+  .pop-new { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+  .pop-item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
+  .pop-item:hover { background: var(--line-soft); }
+  .pop-item[aria-current="true"] { background: var(--accent-soft); }
+  .pop-item b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop-item small { color: var(--ink-3); }
+  .pop-empty { padding: 12px 10px; color: var(--ink-3); }
 
-  /* 对话 */
-  .msg { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: #f6f8fa; white-space: pre-wrap; word-break: break-word; }
-  .msg.user { background: #ddf4ff; }
-  .msg.system { background: #fff8c5; font-size: 13px; }
-  .msg-role { font-size: 12px; color: #6e7781; margin-bottom: 4px; }
-  pre { background: #f6f8fa; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; max-height: 260px; }
+  .rail { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; }
+  .rail li { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--ink-3); font-size: 14px; }
+  .rail li[data-state="done"] { color: var(--ink); }
+  .rail li[data-state="active"] { color: var(--accent); font-weight: 600; font-size: 15px; }
+  .rail li[data-state="error"] { color: var(--bad); font-weight: 600; }
+  .rail .ic { font-size: 18px; }
+  .rail li[data-state="done"] .ic { color: var(--ok); }
+  .rail li[data-state="error"] .ic { color: var(--bad); }
+  .rail li[data-state="active"] .ic { color: var(--accent); }
+  .rail-dot { width: 16px; height: 16px; border: 2px solid #c4cad6; border-radius: 50%; flex: none; }
+  .rail li[data-state="active"] .rail-dot { border-color: var(--accent); position: relative; }
+  .rail li[data-state="active"] .rail-dot::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
+  .rail-line { width: clamp(20px, 4.5vw, 84px); height: 2px; margin: 0 12px; background: var(--line); flex: none; }
+  .rail-line[data-done="true"] { background: var(--accent); }
 
-  /* 结果面板 */
-  .card { border: 1px solid #e3e6ea; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
-  .card h3 { margin: 0 0 8px; font-size: 14px; }
-  .dim-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .dim-table th, .dim-table td { text-align: left; border-bottom: 1px solid #eef0f3; padding: 6px 4px; vertical-align: middle; }
-  .dim-table input[type=number] { width: 110px; padding: 4px 6px; border: 1px solid #d0d7de; border-radius: 4px; }
-  .badge { display: inline-block; padding: 1px 6px; border-radius: 10px; font-size: 12px; background: #eaeef2; }
-  .badge.estimated { background: #fff8c5; }
-  .badge.unknown { background: #ffebe9; color: #cf222e; }
-  .badge.user { background: #dafbe1; color: #1a7f37; }
-  .steps { font-size: 13px; }
-  .steps li { margin: 2px 0; }
-  .steps .FAILED { color: #cf222e; }
-  .steps .COMPLETED { color: #1a7f37; }
-  .viewer-host { position: relative; width: 100%; height: 340px; background: #eef1f5; border-radius: 6px; overflow: hidden; }
+  /* 主体：左侧叙述与决策，右侧结果 */
+  .split { display: grid; grid-template-columns: minmax(380px, 40%) minmax(0, 1fr); min-height: 0; }
+  .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  .thread { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 8px; }
+  .thread-empty { margin: 18vh auto 0; max-width: 280px; text-align: center; color: var(--ink-3); }
+  .thread-empty .ic { font-size: 28px; color: #b5bccb; margin-bottom: 8px; }
+  .thread-empty b { display: block; margin-bottom: 4px; color: var(--ink-2); font-weight: 600; }
+
+  .quote { margin: 0 0 20px; }
+  .quote-label { margin-bottom: 6px; color: var(--ink-3); font-size: 13px; }
+  .quote-text { padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--ink); cursor: pointer; }
+  .quote-clamp { white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .quote-text[data-open="true"] .quote-clamp { display: block; -webkit-line-clamp: unset; }
+
+  .entry { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-top: 1px solid var(--line-soft); }
+  .entry:first-child, .quote + .entry { border-top: 0; }
+  .eicon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 16px; }
+  .entry.done .eicon { background: var(--ok-soft); color: var(--ok); }
+  .entry.warn .eicon { background: var(--warn-soft); color: var(--warn); }
+  .entry.error .eicon { background: var(--bad-soft); color: var(--bad); }
+  .ehead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .ehead h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .ehead time { flex: none; color: var(--ink-3); font-size: 12px; }
+  .entry p { margin: 2px 0 0; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+  .entry p:empty { display: none; }
+  .entry.note { grid-template-columns: minmax(0, 1fr); color: var(--ink-3); font-size: 13px; }
+
+  /* 决策面板：全页面唯一的浮起元素 */
+  .dock-wrap { padding: 8px 16px 0; }
+  .dock { border: 1px solid var(--accent-line); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgba(47, 98, 214, .10); overflow: hidden; }
+  .dock-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 12px; background: var(--accent-soft); }
+  .dock-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .dock-head p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
+  .dock-ic { font-size: 22px; color: var(--accent); margin-top: 1px; }
+  .dock.ok .dock-head { background: var(--ok-soft); } .dock.ok .dock-ic { color: var(--ok); }
+  .dock.bad .dock-head { background: var(--bad-soft); } .dock.bad .dock-ic { color: var(--bad); }
+  .dock.warn .dock-head { background: var(--warn-soft); } .dock.warn .dock-ic { color: var(--warn); }
+  .dock-body { padding: 4px 16px 6px; max-height: 32vh; overflow-y: auto; }
+  .dock-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 14px; }
+  .dock-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 13px; text-align: right; }
+  .dock-msg.error { color: var(--bad); }
+
+  .drow { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 118px 78px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+  .drow.dhead { border-top: 0; padding: 8px 0 4px; color: var(--ink-3); font-size: 12px; }
+  .dname b { font-weight: 600; margin-right: 6px; }
+  .dname span, .dcand em { color: var(--ink-3); font-style: normal; }
+  .dcand { white-space: nowrap; }
+  .dinput { display: flex; align-items: center; height: 34px; padding: 0 8px; border: 1px solid #d5dae4; border-radius: 8px; background: var(--surface); }
+  .dinput:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 115, 236, .15); }
+  .dinput input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; -moz-appearance: textfield; }
+  .dinput input::-webkit-outer-spin-button, .dinput input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .dinput span { color: var(--ink-3); font-size: 12px; margin-left: 4px; }
+  .chip-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 30px; border: 1px solid #d5dae4; border-radius: 15px; background: var(--surface); color: var(--ink-2); font-size: 13px; }
+  .chip-btn:hover:not(:disabled) { border-color: var(--ok); color: var(--ok); }
+  .chip-btn[aria-pressed="true"] { border-color: transparent; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+  .chip-btn:disabled { opacity: .45; }
+
+  .q { padding: 10px 0; border-top: 1px solid var(--line-soft); }
+  .q:first-child { border-top: 0; }
+  .q-text { font-weight: 600; }
+  .q-meta { margin: 2px 0 8px; color: var(--ink-3); font-size: 13px; }
+  .q-opts { display: flex; gap: 8px; }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0 4px; color: var(--ink-3); font-size: 13px; }
+  .links a { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink-2); text-decoration: none; }
+  .links a:hover { border-color: var(--accent); color: var(--accent); }
+  .bar { position: relative; height: 4px; margin: 14px 0 10px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
+  .bar-run::after { content: ""; position: absolute; inset: 0 auto 0 -35%; width: 35%; border-radius: 2px; background: var(--accent); animation: slide 1.4s ease-in-out infinite; }
+  @keyframes slide { to { left: 100%; } }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border: 1px solid #d5dae4; border-radius: 8px; background: var(--surface); color: var(--ink); white-space: nowrap; }
+  .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
+  .btn:disabled { opacity: .5; }
+  .btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+
+  /* 输入框 */
+  .composer { margin: 12px 16px 16px; padding: 8px 10px; border: 1px solid #dbe0ea; border-radius: 16px; background: var(--surface); box-shadow: 0 2px 8px rgba(27, 33, 48, .04); }
+  .composer:focus-within { border-color: var(--accent); }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .composer textarea { flex: 1; min-width: 0; max-height: 140px; padding: 8px 0; border: 0; outline: 0; resize: none; background: transparent; line-height: 1.5; }
+  .composer textarea::placeholder { color: #9aa2b2; }
+  .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: var(--ink-3); font-size: 20px; }
+  .icon-btn:hover:not(:disabled) { background: var(--line-soft); color: var(--ink); }
+  .icon-btn:disabled { opacity: .4; }
+  .send { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--accent); color: #fff; font-size: 18px; }
+  .send:disabled { background: #b9cdf7; }
+  .attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 2px 0 6px 4px; padding: 3px 4px 3px 10px; border-radius: 14px; background: var(--line-soft); color: var(--ink-2); font-size: 13px; }
+  .attach-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .attach-chip button { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--ink-3); }
+
+  /* 右侧：结果 */
+  .right { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 28px 32px; }
+  .rhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .rhead h1 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.3; word-break: break-word; }
+  .rhead p { max-width: 68ch; margin: 6px 0 0; color: var(--ink-2); }
+  .status { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 4px 12px; border-radius: 14px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; white-space: nowrap; }
+  .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .status[data-tone="ok"] { background: var(--ok-soft); color: var(--ok); }
+  .status[data-tone="bad"] { background: var(--bad-soft); color: var(--bad); }
+
+  .stage { position: relative; height: clamp(300px, 46vh, 520px); margin-top: 18px; border-radius: 16px; background: radial-gradient(120% 90% at 50% 35%, #fbfcfe 0%, var(--stage) 70%); overflow: hidden; }
+  .viewer-host { position: absolute; inset: 0; }
   .viewer-host canvas { width: 100%; height: 100%; display: block; }
-  .viewer-note { position: absolute; left: 8px; bottom: 6px; font-size: 12px; color: #6e7781; pointer-events: none; }
-  .viewer-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-  .viewer-tools button { padding: 4px 8px; font-size: 12px; }
+  .stage-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--ink-3); pointer-events: none; }
+  .stage-empty .ic { font-size: 40px; color: #b9c0cf; }
+  .stage-empty p { margin: 0; max-width: 30ch; }
+  .pill { position: absolute; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 12px; background: rgba(255, 255, 255, .86); box-shadow: 0 1px 6px rgba(27, 33, 48, .10); backdrop-filter: blur(6px); }
+  .pill button { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 14px; }
+  .pill button .ic { font-size: 18px; }
+  .pill button:hover { background: var(--line-soft); }
+  .pill button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgba(27, 33, 48, .10); font-weight: 600; }
+  .stage-tools { top: 14px; right: 14px; }
+  .stage-views { right: 14px; bottom: 14px; }
+  .stage-size { position: absolute; left: 18px; bottom: 20px; color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  .parts { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .parts-head { display: flex; align-items: baseline; justify-content: space-between; }
+  .parts-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .parts-head span { color: var(--ink-3); font-size: 13px; }
+  .parts ul { margin: 6px 0 0; padding: 0; list-style: none; }
+  .part { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
+  .part:hover, .part[data-hover="true"] { background: var(--line-soft); }
+  .part[data-selected="true"] { background: var(--accent-soft); }
+  .part[data-off="true"] .part-name, .part[data-off="true"] .part-count { color: #aab1c0; }
+  .part[data-static="true"] { cursor: default; }
+  .swatch { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+  .part-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .part-count { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .part-eye { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 18px; }
+  .part-eye:hover { background: #e4e8f0; }
+
+  @media (max-width: 1000px) {
+    body { display: block; height: auto; }
+    .top { height: 56px; padding: 0 16px; grid-template-columns: 1fr; }
+    .rail { display: none; }
+    .split { display: block; }
+    .left { min-height: 80vh; border-right: 0; border-bottom: 1px solid var(--line); }
+    .thread { min-height: 40vh; }
+    .right { overflow: visible; padding: 20px 16px 32px; }
+  }
 </style>
 </head>
 <body>
-<div class="layout">
 
-  <!-- 左：会话列表 -->
-  <aside class="pane" id="paneSessions">
-    <div class="pane-head">会话</div>
-    <div class="pane-body">
-      <button id="btnNewSession" class="primary" style="width:100%">新建会话</button>
-      <div id="sessionList" style="margin-top:10px"></div>
+<header class="top">
+  <div class="top-left">
+    <div class="brand"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-cube-fill"></use></svg><span>AI CAD</span></div>
+    <span class="top-sep"></span>
+    <div class="sess">
+      <button type="button" class="sess-btn" id="btnSessions" aria-haspopup="true" aria-expanded="false" title="历史会话">
+        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-clock-counter-clockwise"></use></svg>
+        <span id="sessTitle">新会话</span>
+        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-caret-down"></use></svg>
+      </button>
+      <div class="pop" id="sessPop" hidden></div>
     </div>
-  </aside>
+  </div>
+  <ol class="rail" id="rail" aria-label="建模阶段"></ol>
+  <div></div>
+</header>
 
-  <!-- 中：对话与输入 -->
-  <main class="pane" id="paneChat">
-    <div class="pane-head" id="chatTitle">对话</div>
-    <div class="pane-body">
-      <div id="messages"></div>
-
-      <div class="card" id="inputCard">
-        <h3>1. 提交需求</h3>
-        <input id="file" type="file" accept="image/png,image/jpeg,image/webp">
-        <textarea id="text" placeholder="例如：根据这段文字建一个涡扇发动机展示模型"></textarea>
-        <div class="row">
-          <button id="btnAnalyze" class="primary" disabled>提交分析</button>
-          <span class="muted" id="sessionInfo">正在创建会话…</span>
-        </div>
-        <div class="status" id="analyzeStatus"></div>
+<div class="split">
+  <section class="left" aria-label="对话">
+    <div class="thread" id="thread"></div>
+    <div class="dock-wrap" id="dockWrap"></div>
+    <form class="composer" id="composer" autocomplete="off">
+      <div class="attach-chip" id="attachChip" hidden>
+        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-image"></use></svg>
+        <span id="attachName"></span>
+        <button type="button" id="btnAttachClear" aria-label="移除图片"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-x"></use></svg></button>
       </div>
-    </div>
-  </main>
-
-  <!-- 右：结果面板 -->
-  <section class="pane" id="paneResult">
-    <div class="pane-head">结果</div>
-    <div class="pane-body">
-
-      <div class="card" id="dimCard" hidden>
-        <h3>2. 确认尺寸</h3>
-        <div class="muted" style="margin-bottom:8px">候选值可直接采用，也可修改数值。确认后自动开始规划。</div>
-        <table class="dim-table" id="dimTable">
-          <thead><tr><th>组件</th><th>尺寸</th><th>来源</th><th>数值（mm）</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <div class="row">
-          <button id="btnAdoptAll">全部采用候选值</button>
-          <button id="btnAdoptHigh">只采用置信度 ≥ 0.8</button>
-          <button id="btnConfirm" class="primary">确认并规划</button>
-        </div>
-        <div class="status" id="dimStatus"></div>
+      <div class="composer-row">
+        <button type="button" class="icon-btn" id="btnAttach" aria-label="上传机械图" title="上传机械图"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-paperclip"></use></svg></button>
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <textarea id="text" rows="1" aria-label="消息"></textarea>
+        <button type="submit" class="send" id="btnSend" aria-label="发送" disabled><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrow-up"></use></svg></button>
       </div>
-
-      <div class="card" id="planCard" hidden>
-        <h3>3. 规划</h3>
-        <div class="status" id="planStatus"></div>
-      </div>
-
-      <div class="card" id="buildCard" hidden>
-        <h3>4. 建模</h3>
-        <div class="row"><button id="btnBuild" class="primary" disabled>开始建模</button></div>
-        <div class="status" id="buildStatus"></div>
-        <ol class="steps" id="stepsList"></ol>
-      </div>
-
-      <div class="card" id="viewCard" hidden>
-        <h3>结果</h3>
-        <div class="viewer-tools">
-          <button id="btnViewIso" type="button">等轴测</button>
-          <button id="btnViewFront" type="button">正视</button>
-          <button id="btnViewSide" type="button">侧视</button>
-          <button id="btnViewTop" type="button">俯视</button>
-          <button id="btnWire" type="button">线框</button>
-          <button id="btnReset" type="button">重置视角</button>
-        </div>
-        <div class="viewer-host" id="viewerHost"><div class="viewer-note" id="viewerNote">正在加载模型…</div></div>
-        <div class="status" id="viewStatus"></div>
-      </div>
-
-      <div class="card" id="reviewCard" hidden>
-        <h3>5. 预览自评</h3>
-        <div class="row">
-          <button id="btnRepair" disabled>请求修复方案</button>
-          <button id="btnReview" disabled>预览自评</button>
-        </div>
-        <div class="status" id="reviewStatus"></div>
-        <pre id="reviewResult" hidden></pre>
-      </div>
-
-      <div class="muted" id="resultEmpty">提交需求后，这里显示尺寸、规划和建模进度。</div>
-    </div>
+    </form>
   </section>
 
+  <section class="right" aria-label="结果">
+    <div class="rhead">
+      <div>
+        <h1 id="rTitle">新会话</h1>
+        <p id="rDesc"></p>
+      </div>
+      <span class="status" id="rStatus" hidden></span>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="viewer-host" id="viewerHost"></div>
+      <div class="stage-empty" id="stageEmpty">
+        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-cube-transparent"></use></svg>
+        <p id="stageEmptyText"></p>
+      </div>
+      <div class="pill stage-tools" id="stageTools" role="toolbar" aria-label="查看选项" hidden>
+        <button type="button" data-tool="wire" aria-pressed="false" title="线框" aria-label="线框"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-cube-transparent"></use></svg></button>
+        <button type="button" data-tool="outline" aria-pressed="true" title="轮廓线" aria-label="轮廓线"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-bounding-box"></use></svg></button>
+        <button type="button" data-tool="explode" aria-pressed="false" title="爆炸视图" aria-label="爆炸视图"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrows-out-cardinal"></use></svg></button>
+        <button type="button" data-tool="rotate" aria-pressed="false" title="自动旋转" aria-label="自动旋转"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrows-clockwise"></use></svg></button>
+        <button type="button" data-tool="reset" title="重置视角" aria-label="重置视角"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrow-counter-clockwise"></use></svg></button>
+      </div>
+      <div class="stage-size" id="stageSize" hidden></div>
+      <div class="pill stage-views" id="stageViews" role="toolbar" aria-label="视角" hidden>
+        <button type="button" data-view="iso" aria-pressed="true">等轴测</button>
+        <button type="button" data-view="front" aria-pressed="false">正视</button>
+        <button type="button" data-view="side" aria-pressed="false">侧视</button>
+        <button type="button" data-view="top" aria-pressed="false">俯视</button>
+      </div>
+    </div>
+
+    <div class="parts">
+      <div class="parts-head"><h2>组成部分</h2><span id="partsCount"></span></div>
+      <ul id="partsList"></ul>
+    </div>
+  </section>
 </div>
 
 <script src="/static/viewer.js"></script>
 <script>
 (() => {
+  'use strict';
   const POLL_MS = 2000;
-  const TERMINAL = ['completed', 'failed'];
   const $ = (id) => document.getElementById(id);
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="/static/icons.svg#i-${name}"></use></svg>`;
 
-  let sessionId = null;
-  let buildTaskId = null;
-  let analysisTaskId = null;
+  // 尺寸名与工具名的中文说明。未收录的名字原样显示。
+  const DIM_LABELS = {
+    length: '长度', axial_length: '轴向长度', total_axial_length: '总轴向长度', overall_length: '总长',
+    diameter: '直径', outer_diameter: '外径', inner_diameter: '内径', base_diameter: '底部直径', hub_diameter: '轮毂直径',
+    fan_diameter: '风扇外径', overall_diameter: '总外径', maximum_outer_diameter: '最大外径', max_casing_diameter: '机匣最大外径',
+    wall_thickness: '壁厚', thickness: '厚度', height: '厚度', radius: '半径', window_angle: '窗口角度',
+    twist_angle: '扭转角', root_chord: '根部弦长', tip_chord: '梢部弦长', count: '数量', blade_count: '叶片数',
+    segment_count: '段数', stage_spacing: '级间距', spacing: '间距',
+  };
+  const UNIT_LABELS = { mm: 'mm', deg: '°', count: '个' };
+  const TOOL_LABELS = {
+    cad_create_document: '创建文档', cad_create_primitive: '创建基本体', cad_create_blade: '创建叶片',
+    cad_create_pattern: '圆周阵列', cad_create_linear_pattern: '线性阵列', cad_assemble: '装配',
+    cad_modify_component: '修改参数', cad_move_component: '移动部件', cad_validate: '校验',
+    cad_export: '导出', cad_render_preview: '渲染预览',
+  };
+  const STAGES = ['需求', '尺寸', '规划', '建模', '自评'];
 
-  async function api(method, path, body, isForm) {
+  // 页面状态。epoch 在切换会话时加一，旧会话里还在跑的轮询据此自行退出。
+  const S = {
+    epoch: 0, sessionId: null, sessions: [], messages: [], scenes: [],
+    analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
+    waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
+    plan: null, build: null, buildTaskId: null, review: null, gate: null, attach: null,
+    viewer: null, modelState: '',
+  };
+
+  // ───────────── 基础工具 ─────────────
+
+  async function api(method, path, body) {
     const opts = { method, headers: {} };
-    if (body !== undefined) {
-      if (isForm) opts.body = body;
-      else { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-    }
+    if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
     const res = await fetch(path, opts);
     const text = await res.text();
     let data = null;
@@ -182,351 +329,966 @@
     return data;
   }
 
-  function setStatus(el, msg, tone) {
-    el.textContent = msg;
-    el.className = 'status' + (tone ? ' ' + tone : '');
-  }
-
-  function escapeText(value) {
-    const span = document.createElement('span');
-    span.textContent = value == null ? '' : String(value);
-    return span.innerHTML;
-  }
-
-  async function pollUntilDone(poll, onTick) {
+  async function pollUntilDone(poll, epoch) {
     for (;;) {
-      const r = await poll();
-      if (onTick) onTick(r);
-      if (TERMINAL.includes(r.status)) return r;
+      const result = await poll();
+      if (epoch !== S.epoch) return null;
+      if (result.status === 'completed' || result.status === 'failed') return result;
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      if (epoch !== S.epoch) return null;
     }
   }
 
-  // ───────────── 会话列表 ─────────────
-
-  async function loadSessions(selectId) {
-    const list = await api('GET', '/api/sessions');
-    const box = $('sessionList');
-    box.innerHTML = '';
-    for (const s of list) {
-      const btn = document.createElement('button');
-      btn.className = 'session-item';
-      btn.setAttribute('aria-current', String(s.id === (selectId || sessionId)));
-      btn.dataset.sessionId = s.id;
-      const title = s.title || '未命名会话';
-      btn.innerHTML = `<div class="session-title">${escapeText(title)}</div>` +
-        `<div class="session-time">${escapeText(new Date(s.created_at).toLocaleString('zh-CN'))}</div>`;
-      btn.addEventListener('click', () => switchSession(s.id));
-      box.appendChild(btn);
-    }
+  function toTime(iso) {
+    return new Date(String(iso).replace(/(\.\d{3})\d+/, '$1')).getTime();
   }
 
-  async function createSession() {
-    const s = await api('POST', '/api/sessions', { title: '' });
-    await switchSession(s.id);
+  function fmtTime(ms) {
+    const date = new Date(ms);
+    const hm = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    if (date.toDateString() === new Date().toDateString()) return hm;
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
   }
 
-  async function switchSession(id) {
-    sessionId = id;
-    buildTaskId = null;
-    analysisTaskId = null;
-    $('btnAnalyze').disabled = false;
-    $('sessionInfo').textContent = '';
-    await loadSessions(id);
-    await renderMessages();
+  function fmtElapsed(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
   }
 
-  async function renderMessages() {
-    const detail = await api('GET', `/api/sessions/${sessionId}`);
-    $('chatTitle').textContent = detail.title || '对话';
-    const box = $('messages');
-    box.innerHTML = '';
-    for (const m of detail.messages) {
-      const div = document.createElement('div');
-      div.className = 'msg ' + m.role;
-      const role = m.role === 'user' ? '你' : m.role === 'assistant' ? '助手' : '系统';
-      const body = m.role === 'assistant' ? summarizeScene(m.content) : m.content;
-      div.innerHTML = `<div class="msg-role">${role}</div>${escapeText(body)}`;
-      box.appendChild(div);
-    }
-  }
+  const isPending = (dim) => dim.source === 'estimated' || dim.source === 'unknown';
+  const dimKey = (dim) => `${dim.component_id}.${dim.name}`;
+  const currentScene = () => (S.scenes.length ? S.scenes[S.scenes.length - 1] : null);
+  const pendingOf = (scene) => (scene ? scene.dimensions.filter(isPending) : []);
+  const anyBusy = () => Object.values(S.busy).some(Boolean);
 
-  // 助手消息里存的是 Scene 的 JSON，对话里只显示一句摘要。
-  function summarizeScene(text) {
+  function componentLabel(scene, id) {
+    if (id === 'assembly') return '整机';
+    const comp = scene && scene.components.find((c) => c.id === id);
+    return comp ? comp.name : id;
+  }
+  const dimLabel = (dim) => DIM_LABELS[dim.name] || dim.name;
+  const unitOf = (dim) => UNIT_LABELS[dim.unit] || dim.unit || '';
+  const valueText = (dim, value) => `${Number(value)}${dim.unit === 'deg' ? '°' : ` ${unitOf(dim)}`}`.trim();
+
+  function parseScene(content) {
     try {
-      const scene = JSON.parse(text);
-      const n = (scene.components || []).length;
-      const d = (scene.dimensions || []).length;
-      return `已完成分析：${n} 个组件，${d} 项尺寸。`;
-    } catch (_) {
-      return text;
+      const value = JSON.parse(content);
+      if (value && Array.isArray(value.components) && Array.isArray(value.dimensions)) return value;
+    } catch (_) { /* 不是 Scene 的消息按普通文字处理 */ }
+    return null;
+  }
+
+  function documentName() {
+    const plan = (S.build && S.build.plan) || S.plan;
+    const step = plan && plan.steps.find((s) => s.tool === 'cad_create_document');
+    const name = step && step.arguments && step.arguments.document;
+    if (name) return String(name).replace(/_[0-9a-f]{8}$/, '');
+    // 规划之前还没有文档名，从需求或分析摘要里找用户给的名字。
+    const scene = currentScene();
+    const firstUser = S.messages.find((m) => m.role === 'user');
+    const found = (firstUser && firstUser.content.match(/文档名[\s:：]*([A-Za-z][A-Za-z0-9_]{0,63})/))
+      || (scene && scene.summary && scene.summary.match(/名为\s*([A-Za-z][A-Za-z0-9_]{0,63})/));
+    return found ? found[1] : '';
+  }
+
+  function addEvent(kind, title, text) {
+    S.events.push({ kind, title, text: text || '', at: Date.now(), after: S.messages.length });
+  }
+
+  function setActivity(label, detail) {
+    S.activity = { label, detail: detail || '', start: Date.now() };
+  }
+
+  // ───────────── 阶段推导 ─────────────
+
+  const gateOpen = () => ['passed', 'accepted', 'skipped'].includes(S.gate);
+
+  function phaseOf() {
+    if (S.busy.analyze) return 'analyzing';
+    if (!S.scenes.length) return 'idle';
+    if (S.busy.build) return 'building';
+    if (S.build) return S.build.status === 'completed' && S.build.ok ? 'built' : 'build-failed';
+    if (S.busy.plan) return 'planning';
+    if (S.plan) return 'ready-build';
+    if (pendingOf(currentScene()).length > 0) return S.waiting ? 'ask' : 'confirm';
+    return 'ready-plan';
+  }
+
+  function stageIndexOf(phase) {
+    switch (phase) {
+      case 'idle': case 'analyzing': return 0;
+      case 'confirm': case 'ask': return 1;
+      case 'ready-plan': case 'planning': return 2;
+      case 'ready-build': case 'building': case 'build-failed': return 3;
+      case 'built': return gateOpen() ? 5 : 4;
+      default: return 0;
     }
   }
 
-  // ───────────── 1. 提交需求 ─────────────
+  const STATUS_OF = {
+    analyzing: ['分析中', ''], confirm: ['等待你确认', ''], ask: ['等待你确认', ''],
+    'ready-plan': ['待规划', ''], planning: ['规划中', ''], 'ready-build': ['待建模', ''],
+    building: ['建模中', ''], 'build-failed': ['建模未完成', 'bad'], built: ['已完成', 'ok'],
+  };
 
-  $('btnNewSession').addEventListener('click', () => createSession().catch((e) => alert(e.message)));
+  // ───────────── 渲染：阶段条与会话 ─────────────
 
-  $('btnAnalyze').addEventListener('click', async () => {
-    const file = $('file').files[0];
-    const text = $('text').value.trim();
-    if (!text) return setStatus($('analyzeStatus'), '请填写需求', 'error');
-    $('btnAnalyze').disabled = true;
+  function renderRail(phase) {
+    const current = stageIndexOf(phase);
+    const firstPending = S.scenes.length ? pendingOf(S.scenes[0]).length : 0;
+    const left = pendingOf(currentScene()).length;
+    const working = ['analyzing', 'planning', 'building'].includes(phase);
+    const failed = phase === 'build-failed';
+    const parts = [];
+    STAGES.forEach((name, index) => {
+      let state = index < current ? 'done' : index === current ? 'active' : 'todo';
+      if (failed && index === current) state = 'error';
+      let marker = '<span class="rail-dot"></span>';
+      if (state === 'done') marker = ic('check-circle-fill');
+      else if (state === 'error') marker = ic('warning-circle-fill');
+      else if (state === 'active' && working) marker = ic('circle-notch', 'spin');
+      let label = name;
+      if (index === 1 && state === 'active' && firstPending > 0) label = `${name} (${firstPending - left}/${firstPending})`;
+      if (index > 0) parts.push(`<li class="rail-line" role="presentation" data-done="${index <= current}"></li>`);
+      parts.push(`<li data-state="${state}"${state === 'active' ? ' aria-current="step"' : ''}>${marker}<span>${esc(label)}</span></li>`);
+    });
+    $('rail').innerHTML = parts.join('');
+  }
+
+  function renderSessions() {
+    const current = S.sessions.find((s) => s.id === S.sessionId);
+    $('sessTitle').textContent = (current && current.title) || '新会话';
+    const items = S.sessions.map((s) => `<button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
+      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small></button>`);
+    $('sessPop').innerHTML = `<button type="button" class="pop-new" data-new="1">${ic('plus')}新建会话</button>` +
+      (items.length ? items.join('') : '<div class="pop-empty">还没有历史会话</div>');
+  }
+
+  // ───────────── 渲染：左侧叙述 ─────────────
+
+  function sceneEntries(scene, previous, at) {
+    if (!previous) {
+      return [{ kind: 'done', title: `已分析：识别 ${scene.components.length} 个部件、${scene.dimensions.length} 项尺寸`, text: scene.summary || '', at }];
+    }
+    const changed = scene.dimensions.filter((dim) => {
+      const before = previous.dimensions.find((x) => dimKey(x) === dimKey(dim));
+      return before && isPending(before) && !isPending(dim);
+    });
+    if (!changed.length) return [{ kind: 'done', title: '已更新分析结果', text: '', at }];
+    const label = (dim) => `${componentLabel(scene, dim.component_id)} ${dimLabel(dim)} ${valueText(dim, dim.value)}`;
+    return [{
+      kind: 'done',
+      title: changed.length === 1 ? `已确认：${label(changed[0])}` : `已确认 ${changed.length} 项尺寸`,
+      text: changed.length === 1 ? '' : changed.map(label).join('；'),
+      at,
+    }];
+  }
+
+  function threadEntries(phase) {
+    const out = [];
+    const byAfter = new Map();
+    for (const event of S.events) {
+      if (!byAfter.has(event.after)) byAfter.set(event.after, []);
+      byAfter.get(event.after).push(event);
+    }
+    out.push(...(byAfter.get(0) || []));
+    let previousScene = null;
+    let firstUser = true;
+    S.messages.forEach((message, index) => {
+      const at = toTime(message.created_at);
+      if (message.role === 'user') {
+        out.push({ kind: 'quote', title: firstUser ? '用户需求' : '补充', text: message.content, at });
+        firstUser = false;
+      } else if (message.role === 'assistant') {
+        const scene = parseScene(message.content);
+        if (scene) { out.push(...sceneEntries(scene, previousScene, at)); previousScene = scene; }
+        else out.push({ kind: 'agent', title: '', text: message.content, at });
+      } else if (!/^用户在页面确认了/.test(message.content)) {
+        out.push({ kind: 'note', title: '', text: message.content, at });
+      }
+      out.push(...(byAfter.get(index + 1) || []));
+    });
+    if (S.localUser) out.push({ kind: 'quote', title: S.scenes.length ? '补充' : '用户需求', text: S.localUser.text, at: S.localUser.at });
+    if (phase === 'confirm' || phase === 'ask') {
+      const scene = currentScene();
+      const pending = pendingOf(scene);
+      const first = S.scenes.length ? pendingOf(S.scenes[0]).length : pending.length;
+      out.push({
+        kind: 'ask',
+        title: `我需要你确认${pending.length < first ? '剩下 ' : ' '}${pending.length} 项尺寸`,
+        text: `这些尺寸是估算值，或需求里没有给出：${pending.map((d) => `${componentLabel(scene, d.component_id)} ${dimLabel(d)}`).join('、')}。`,
+        at: Date.now(),
+      });
+    }
+    return out;
+  }
+
+  const ENTRY_ICONS = { agent: 'sparkle-fill', done: 'check-circle-fill', warn: 'warning-circle-fill', error: 'warning-circle-fill', ask: 'question-fill' };
+
+  function renderThread(phase) {
+    const box = $('thread');
+    const nearBottom = S.stickBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const entries = threadEntries(phase);
+    const html = [];
+    entries.forEach((entry, index) => {
+      if (entry.kind === 'quote') {
+        const key = `q${index}`;
+        html.push(`<div class="quote"><div class="quote-label">${esc(entry.title)}</div>` +
+          `<div class="quote-text" data-key="${key}" data-open="${S.expanded.has(key)}" title="点击展开或收起"><div class="quote-clamp">${esc(entry.text)}</div></div></div>`);
+      } else if (entry.kind === 'note') {
+        html.push(`<div class="entry note">${esc(entry.text)}</div>`);
+      } else {
+        html.push(`<article class="entry ${entry.kind}"><span class="eicon">${ic(ENTRY_ICONS[entry.kind] || 'sparkle-fill')}</span>` +
+          `<div><div class="ehead"><h3>${esc(entry.title || 'Agent')}</h3><time>${esc(fmtTime(entry.at))}</time></div>` +
+          `<p>${esc(entry.text)}</p></div></article>`);
+      }
+    });
+    if (S.activity) {
+      html.push(`<article class="entry"><span class="eicon">${ic('circle-notch', 'spin')}</span><div>` +
+        `<div class="ehead"><h3>${esc(S.activity.label)}</h3></div>` +
+        `<p>已用 <span data-elapsed>${fmtElapsed(Date.now() - S.activity.start)}</span>${S.activity.detail ? ` · ${esc(S.activity.detail)}` : ''}</p></div></article>`);
+    }
+    if (!html.length) {
+      html.push(`<div class="thread-empty">${ic('sparkle')}<b>描述你要建的模型</b>` +
+        '用文字说明零件和尺寸，或上传一张机械图。尺寸不确定的地方，我会在这里和你确认。</div>');
+    }
+    box.innerHTML = html.join('');
+    S.followThread = nearBottom || !!S.activity;
+  }
+
+  // ───────────── 渲染：决策面板 ─────────────
+
+  function dockShell({ icon, title, sub, body, foot, tone }) {
+    return `<section class="dock ${tone || ''}" aria-live="polite"><header class="dock-head">${ic(icon, 'dock-ic')}` +
+      `<div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div></header>` +
+      (body ? `<div class="dock-body">${body}</div>` : '') + (foot ? `<footer class="dock-foot">${foot}</footer>` : '') + '</section>';
+  }
+
+  function dockMsgHtml() {
+    return `<span class="dock-msg${S.dockMsg && S.dockMsg.error ? ' error' : ''}" id="dockMsg">${S.dockMsg ? esc(S.dockMsg.text) : ''}</span>`;
+  }
+
+  function confirmTable(pending, scene) {
+    const rows = pending.map((dim) => {
+      const key = dimKey(dim);
+      const candidate = dim.source === 'estimated'
+        ? `${esc(valueText(dim, dim.value))} <em>(${Number(dim.confidence).toFixed(2)})</em>` : '<em>未给出</em>';
+      const draft = S.dimDraft[key] ?? '';
+      const adopted = S.adopted.has(key);
+      return `<div class="drow" data-key="${esc(key)}">` +
+        `<div class="dname" title="${esc(key)}"><b>${esc(componentLabel(scene, dim.component_id))}</b><span>${esc(dimLabel(dim))}</span></div>` +
+        `<div class="dcand">${candidate}</div>` +
+        `<label class="dinput"><input type="number" step="any" inputmode="decimal" value="${esc(draft)}" placeholder="填写" aria-label="${esc(componentLabel(scene, dim.component_id) + ' ' + dimLabel(dim))}"><span>${esc(unitOf(dim))}</span></label>` +
+        `<button type="button" class="chip-btn" data-act="adopt" aria-pressed="${adopted}" ${draft === '' ? 'disabled' : ''}>${adopted ? ic('check') + '已采用' : '采用'}</button></div>`;
+    });
+    return '<div class="drow dhead"><span>参数</span><span>候选值（置信度）</span><span>你的值</span><span></span></div>' + rows.join('');
+  }
+
+  function confirmLabel(count, total) {
+    return count === total || count === 0 ? '确认并开始规划' : `确认已采用的 ${count} 项`;
+  }
+
+  function renderDock(phase) {
+    const scene = currentScene();
+    const wrap = $('dockWrap');
+    const sid = S.sessionId;
+    let html = '';
+    if (phase === 'confirm') {
+      const pending = pendingOf(scene);
+      if (S.analysisTaskId) {
+        const count = pending.filter((d) => S.adopted.has(dimKey(d))).length;
+        html = dockShell({
+          icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
+          sub: '核对候选值，也可以直接修改。确认后我会进入「规划」阶段。',
+          body: confirmTable(pending, scene),
+          foot: `<button type="button" class="btn" data-act="adopt-all">全部采用候选值</button>${dockMsgHtml()}` +
+            `<button type="button" class="btn primary" data-act="confirm" ${count ? '' : 'disabled'}>${confirmLabel(count, pending.length)}</button>`,
+        });
+      } else {
+        const list = pending.map((d) => `<div class="q"><span class="q-text">${esc(componentLabel(scene, d.component_id))} ${esc(dimLabel(d))}</span>` +
+          `<div class="q-meta">${d.source === 'estimated' ? `候选值 ${esc(valueText(d, d.value))} · 置信度 ${Number(d.confidence).toFixed(2)}` : '需求里没有给出'}</div></div>`).join('');
+        html = dockShell({
+          icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
+          sub: '这是之前的会话，请让 Agent 在对话里逐项向你确认。',
+          body: list, foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="chat-confirm">让 Agent 逐项确认</button>`,
+        });
+      }
+    } else if (phase === 'ask') {
+      const pending = pendingOf(scene);
+      const body = S.waiting.map((q) => {
+        const dim = pending.find((d) => d.component_id === q.component_id && d.name === q.name);
+        const meta = dim ? (dim.source === 'estimated' ? `候选值 ${valueText(dim, dim.value)} · 置信度 ${Number(dim.confidence).toFixed(2)}` : '需求里没有给出，选择「跳过」不会写入数值') : '';
+        const choice = S.choices[q.call_id];
+        const opts = (q.options || ['采用候选值', '跳过']).map((o) => `<button type="button" class="btn ${choice === o ? 'primary' : ''}" data-act="answer" data-call="${esc(q.call_id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('');
+        return `<div class="q"><div class="q-text">${esc(q.question)}</div><div class="q-meta">${esc(meta)}</div><div class="q-opts">${opts}</div></div>`;
+      }).join('');
+      html = dockShell({ icon: 'question-fill', title: `Agent 在问 · 还有 ${pending.length} 项待确认`, sub: '回答后我会继续确认下一项。', body, foot: dockMsgHtml() });
+    } else if (phase === 'ready-plan') {
+      html = dockShell({ icon: 'check-circle-fill', tone: 'ok', title: '尺寸已全部确认', sub: '下一步生成建模规划，通常需要几分钟。', foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="plan">开始规划</button>` });
+    } else if (phase === 'ready-build') {
+      html = dockShell({ icon: 'check-circle-fill', tone: 'ok', title: `规划已就绪 · 共 ${S.plan.steps.length} 步`, sub: '确认后把这些步骤提交到 FreeCAD 节点建模。', foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="build">开始建模</button>` });
+    } else if (phase === 'building') {
+      const total = (S.plan && S.plan.steps.length) || 0;
+      html = dockShell({ icon: 'circle-notch', title: '建模中', sub: `${total ? `共 ${total} 步 · ` : ''}已用 <span data-elapsed>${fmtElapsed(Date.now() - (S.activity ? S.activity.start : Date.now()))}</span>`, body: '<div class="bar bar-run"></div>' });
+    } else if (phase === 'build-failed') {
+      const steps = (S.build && S.build.steps) || [];
+      const failed = steps.find((s) => s.state === 'FAILED');
+      const reason = failed ? `${TOOL_LABELS[failed.tool] || failed.tool}失败：${errorText(failed.error)}` : errorText(S.build && S.build.error);
+      html = dockShell({
+        icon: 'warning-circle-fill', tone: 'bad', title: '建模没有全部完成', sub: esc(reason),
+        foot: `${dockMsgHtml()}${S.buildTaskId && failed ? '<button type="button" class="btn" data-act="repair">请求修复方案</button>' : ''}<button type="button" class="btn primary" data-act="build">重新建模</button>`,
+      });
+    } else if (phase === 'built') {
+      const exportStep = ((S.build && S.build.steps) || []).find((s) => s.tool === 'cad_export' && s.state === 'COMPLETED');
+      const formats = ((exportStep && exportStep.result && exportStep.result.files) || []).map((f) => f.format).filter((f, i, all) => all.indexOf(f) === i);
+      const links = formats.length ? `<div class="links">${ic('download-simple')}导出文件` +
+        formats.map((f) => `<a href="/api/sessions/${esc(sid)}/build/${esc(S.buildTaskId)}/files/${esc(f)}" download>${esc(f)}</a>`).join('') + '</div>' : '';
+      let title = '建模完成'; let sub = '预览自评可以帮你检查模型和需求是否一致。'; let tone = 'ok'; let foot = `${dockMsgHtml()}<button type="button" class="btn primary" data-act="review">预览自评</button>`;
+      if (S.gate === 'passed') { title = '建模完成 · 自评通过'; sub = '模型与需求一致，可以导出。'; foot = ''; }
+      else if (S.gate === 'accepted' || S.gate === 'skipped') { title = '建模完成'; sub = S.gate === 'accepted' ? '已接受当前结果。' : '已跳过预览检查。'; foot = ''; }
+      else if (S.gate === 'blocked') {
+        title = '自评发现问题'; sub = '可以接受现状或跳过检查，也可以重新建模。'; tone = 'warn';
+        foot = `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查</button>` +
+          '<button type="button" class="btn" data-act="build">重新建模</button><button type="button" class="btn primary" data-act="decide" data-decision="accepted">接受现状</button>';
+      }
+      html = dockShell({ icon: tone === 'warn' ? 'warning-circle-fill' : 'check-circle-fill', tone, title, sub, body: links, foot });
+    }
+    wrap.innerHTML = html;
+    wrap.hidden = !html;
+  }
+
+  function errorText(error) {
+    if (!error) return '未知原因';
+    const text = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  }
+
+  // ───────────── 渲染：右侧结果 ─────────────
+
+  const STAGE_HINTS = {
+    idle: '提交需求后，这里会显示建模结果。', analyzing: '正在分析需求…',
+    confirm: '确认尺寸并完成建模后，3D 模型会显示在这里。', ask: '确认尺寸并完成建模后，3D 模型会显示在这里。',
+    'ready-plan': '规划和建模完成后，3D 模型会显示在这里。', planning: '正在生成规划…',
+    'ready-build': '开始建模后，3D 模型会显示在这里。', building: '正在 FreeCAD 节点上建模…',
+    'build-failed': '建模没有完成，暂时没有可查看的模型。', built: '正在加载模型…',
+  };
+
+  function renderRight(phase) {
+    const scene = currentScene();
+    const current = S.sessions.find((s) => s.id === S.sessionId);
+    $('rTitle').textContent = documentName() || (current && current.title) || '新会话';
+    $('rDesc').textContent = scene ? (scene.summary || '') : '描述需求或上传机械图，Agent 会先和你确认尺寸，再开始建模。';
+    const status = STATUS_OF[phase];
+    $('rStatus').hidden = !status;
+    if (status) { $('rStatus').textContent = status[0]; $('rStatus').dataset.tone = status[1]; }
+
+    const ready = S.modelState === 'ready';
+    $('stageEmpty').hidden = ready;
+    let hint = STAGE_HINTS[phase] || '';
+    if (phase === 'built' && S.modelState === 'failed') hint = '模型读取失败。';
+    if (phase === 'built' && S.modelState === 'invalid') hint = '模型文件不是有效的 GLB。';
+    $('stageEmptyText').textContent = hint;
+    $('stageTools').hidden = !ready;
+    $('stageViews').hidden = !ready;
+    $('stageSize').hidden = !ready;
+    renderParts();
+  }
+
+  function renderParts() {
+    const list = $('partsList');
+    const viewer = S.viewer;
+    if (viewer && S.modelState === 'ready') {
+      const shown = viewer.parts.filter((p) => !viewer.hidden.has(p.index)).length;
+      $('partsCount').textContent = `显示 ${shown} / ${viewer.parts.length} 个部件`;
+      list.innerHTML = viewer.parts.map((part) => `<li class="part" data-index="${part.index}" data-off="${viewer.hidden.has(part.index)}" data-selected="${viewer.selected.has(part.index)}">` +
+        `<span class="swatch" style="background:${esc(part.color)}"></span><span class="part-name" title="${esc(part.name)}">${esc(part.label)}</span>` +
+        `${part.solids > 1 ? `<span class="part-count">×${part.solids}</span>` : ''}` +
+        `<button type="button" class="part-eye" data-eye="${part.index}" aria-label="${viewer.hidden.has(part.index) ? '显示' : '隐藏'} ${esc(part.label)}">${ic(viewer.hidden.has(part.index) ? 'eye-slash' : 'eye')}</button></li>`).join('');
+      return;
+    }
+    const comps = (currentScene() && currentScene().components) || [];
+    $('partsCount').textContent = comps.length ? `共 ${comps.length} 个部件` : '';
+    list.innerHTML = comps.map((comp) => `<li class="part" data-static="true"><span class="swatch" style="background:#d3d8e3"></span>` +
+      `<span class="part-name" title="${esc(comp.id)}">${esc(comp.name)}</span>${comp.count > 1 ? `<span class="part-count">×${comp.count}</span>` : ''}</li>`).join('');
+  }
+
+  function renderComposer(phase) {
+    const blocked = anyBusy() || phase === 'ask';
+    const hasScene = S.scenes.length > 0;
+    const text = $('text');
+    text.disabled = blocked;
+    text.placeholder = phase === 'ask' ? '请先回答上面的问题' : hasScene ? '补充需求，或直接告诉我要调整什么…' : '描述要建的零件，或上传一张机械图…';
+    $('btnAttach').disabled = blocked || hasScene;
+    $('btnAttach').title = hasScene ? '分析完成后只能发送文字' : '上传机械图';
+    $('btnSend').disabled = blocked || !text.value.trim();
+    $('attachChip').hidden = !S.attach;
+    if (S.attach) $('attachName').textContent = S.attach.name;
+  }
+
+  function renderAll() {
+    const phase = phaseOf();
+    renderSessions();
+    renderRail(phase);
+    renderThread(phase);
+    renderDock(phase);
+    renderRight(phase);
+    renderComposer(phase);
+    // 决策面板的高度会改变叙述区的可视高度，所以滚动要等整页渲染完再做。
+    if (S.followThread) $('thread').scrollTop = $('thread').scrollHeight;
+    S.stickBottom = false;
+  }
+
+  setInterval(() => {
+    if (!S.activity) return;
+    const text = fmtElapsed(Date.now() - S.activity.start);
+    document.querySelectorAll('[data-elapsed]').forEach((node) => { node.textContent = text; });
+  }, 1000);
+
+  // ───────────── 会话 ─────────────
+
+  async function loadSessions() {
+    S.sessions = await api('GET', '/api/sessions');
+  }
+
+  async function refreshMessages() {
+    const detail = await api('GET', `/api/sessions/${S.sessionId}`);
+    S.messages = detail.messages;
+    S.scenes = detail.messages.map((m) => (m.role === 'assistant' ? parseScene(m.content) : null)).filter(Boolean);
+    syncDraft();
+  }
+
+  // 待确认尺寸变化后，保留仍然有效的草稿，新增的估算项预填候选值。
+  function syncDraft() {
+    const keys = new Set(pendingOf(currentScene()).map(dimKey));
+    for (const dim of pendingOf(currentScene())) {
+      const key = dimKey(dim);
+      if (!(key in S.dimDraft)) S.dimDraft[key] = dim.source === 'estimated' ? String(dim.value) : '';
+    }
+    for (const key of Object.keys(S.dimDraft)) if (!keys.has(key)) delete S.dimDraft[key];
+    for (const key of [...S.adopted]) if (!keys.has(key)) S.adopted.delete(key);
+  }
+
+  function resetSession() {
+    S.epoch += 1;
+    Object.assign(S, {
+      sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
+      waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
+      plan: null, build: null, buildTaskId: null, review: null, gate: null, attach: null, modelState: '',
+    });
+    disposeViewer();
+    $('text').value = '';
+    $('file').value = '';
+  }
+
+  async function openSession(id) {
+    resetSession();
+    S.sessionId = id;
+    try { await refreshMessages(); } catch (error) { addEvent('error', '读取会话失败', error.message); }
+    S.stickBottom = true;
+    renderAll();
+  }
+
+  function newSession() {
+    resetSession();
+    renderAll();
+    $('text').focus();
+  }
+
+  // ───────────── 动作：分析、对话 ─────────────
+
+  async function uploadImage(sessionId, file) {
+    const res = await fetch(`/api/sessions/${sessionId}/attachments`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `上传失败（${res.status}）`);
+    return data;
+  }
+
+  async function runAnalyze(text, file) {
+    const epoch = S.epoch;
+    S.busy.analyze = true;
+    S.localUser = { text, at: Date.now() };
+    setActivity('正在分析需求', '通常需要几分钟');
+    renderAll();
+    let failed = false;
     try {
+      if (!S.sessionId) {
+        const title = text.length > 24 ? `${text.slice(0, 24)}…` : text;
+        const created = await api('POST', '/api/sessions', { title });
+        S.sessionId = created.id;
+      }
+      const sid = S.sessionId;
       let attachmentIds = [];
       if (file) {
-        setStatus($('analyzeStatus'), '正在上传图片…');
-        const att = await fetch(`/api/sessions/${sessionId}/attachments`, {
-          method: 'POST', headers: { 'Content-Type': file.type }, body: file,
-        }).then(async (res) => {
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.detail || `上传失败（${res.status}）`);
-          return data;
-        });
-        attachmentIds = [att.id];
+        setActivity('正在上传图片');
+        renderThread(phaseOf());
+        attachmentIds = [(await uploadImage(sid, file)).id];
+        setActivity('正在分析需求', '通常需要几分钟');
       }
-      const sub = await api('POST', `/api/sessions/${sessionId}/analyze`, { text, attachment_ids: attachmentIds });
-      analysisTaskId = sub.task_id;
-      setStatus($('analyzeStatus'), '分析中，通常需要几分钟…');
-      const done = await pollUntilDone(
-        () => api('GET', `/api/sessions/${sessionId}/analyze/${sub.task_id}`),
-        (r) => setStatus($('analyzeStatus'), `分析中…（${r.status}）`),
-      );
+      const sub = await api('POST', `/api/sessions/${sid}/analyze`, { text, attachment_ids: attachmentIds });
+      S.analysisTaskId = sub.task_id;
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/analyze/${sub.task_id}`), epoch);
+      if (!done) return;
       if (done.status === 'completed') {
-        setStatus($('analyzeStatus'), '分析完成', 'ok');
-        showDimensions(done.result);
-        await renderMessages();
+        await refreshMessages();
       } else {
-        setStatus($('analyzeStatus'), '分析失败：' + done.error, 'error');
+        failed = true;
+        addEvent('error', '分析失败', done.error || '未知原因');
       }
-    } catch (e) {
-      setStatus($('analyzeStatus'), '出错：' + e.message, 'error');
+    } catch (error) {
+      failed = true;
+      if (epoch === S.epoch) addEvent('error', '分析出错', error.message);
     } finally {
-      $('btnAnalyze').disabled = false;
-    }
-  });
-
-  // ───────────── 2. 尺寸确认 ─────────────
-  // 尺寸的来源字段 source 与 app/contracts/checks.py 一致：estimated、unknown 需要确认，写回后为 user_input。
-
-  let dimensions = [];
-
-  function sourceBadge(source) {
-    const label = { estimated: '估算', unknown: '未知', user_input: '用户', given: '给定' }[source] || source;
-    return `<span class="badge ${escapeText(source)}">${escapeText(label)}</span>`;
-  }
-
-  function showDimensions(scene) {
-    const pending = (scene.dimensions || []).filter((d) => d.source === 'estimated' || d.source === 'unknown');
-    dimensions = pending.map((d) => ({ ...d, value: d.value ?? '' }));
-    $('resultEmpty').hidden = true;
-    if (dimensions.length === 0) {
-      $('dimCard').hidden = true;
-      setStatus($('dimStatus'), '');
-      return;
-    }
-    $('dimCard').hidden = false;
-    const tbody = $('dimTable').querySelector('tbody');
-    tbody.innerHTML = '';
-    dimensions.forEach((d, i) => {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${escapeText(d.component_id)}</td>` +
-        `<td>${escapeText(d.name)}</td>` +
-        `<td>${sourceBadge(d.source)}</td>` +
-        `<td><input type="number" step="any" data-index="${i}" value="${escapeText(d.value)}"></td>`;
-      tbody.appendChild(tr);
-    });
-    setStatus($('dimStatus'), `待确认 ${dimensions.length} 项`, '');
-  }
-
-  function readDimensionInputs() {
-    const inputs = $('dimTable').querySelectorAll('input[type=number]');
-    return Array.from(inputs).map((input) => {
-      const d = dimensions[Number(input.dataset.index)];
-      return { component_id: d.component_id, name: d.name, value: input.value === '' ? null : Number(input.value) };
-    });
-  }
-
-  $('btnAdoptAll').addEventListener('click', () => {
-    $('dimTable').querySelectorAll('input[type=number]').forEach((input) => {
-      const d = dimensions[Number(input.dataset.index)];
-      input.value = d.candidate ?? d.value ?? '';
-    });
-  });
-
-  $('btnAdoptHigh').addEventListener('click', () => {
-    $('dimTable').querySelectorAll('input[type=number]').forEach((input) => {
-      const d = dimensions[Number(input.dataset.index)];
-      if ((d.confidence ?? 0) >= 0.8) input.value = d.candidate ?? d.value ?? '';
-    });
-  });
-
-  // 确认后自动规划：页面只写回数值，规划由后端在尺寸清零后启动（第 4 步接口）。
-  $('btnConfirm').addEventListener('click', async () => {
-    const values = readDimensionInputs().filter((c) => c.value !== null);
-    if (values.length === 0) return setStatus($('dimStatus'), '请至少填写一项数值', 'error');
-    $('btnConfirm').disabled = true;
-    try {
-      setStatus($('dimStatus'), '正在写回尺寸…');
-      const out = await api('POST', `/api/sessions/${sessionId}/analyze/${analysisTaskId}/dimensions`, { confirmations: values });
-      if (!out.ok) {
-        setStatus($('dimStatus'), '写回失败：' + out.errors.join('；'), 'error');
-        return;
+      if (epoch === S.epoch) {
+        S.busy.analyze = false; S.localUser = null; S.activity = null;
+        if (failed && !S.scenes.length) { $('text').value = text; S.attach = file ? { file, name: file.name } : null; }
+        try { await loadSessions(); } catch (_) { /* 列表刷新失败不影响当前页面 */ }
+        renderAll();
       }
-      await renderMessages();
-      if (out.planning) {
-        setStatus($('dimStatus'), '尺寸已确认，已自动开始规划', 'ok');
-        await trackPlan(out.task_id);
+    }
+  }
+
+  async function runChat(text) {
+    const epoch = S.epoch;
+    S.busy.chat = true;
+    S.localUser = { text, at: Date.now() };
+    setActivity('Agent 正在思考');
+    renderAll();
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/chat`, { text });
+      if (epoch !== S.epoch) return;
+      await applyChatOutcome(out);
+    } catch (error) {
+      if (epoch === S.epoch) addEvent('error', '对话出错', error.message);
+    } finally {
+      if (epoch === S.epoch) { S.busy.chat = false; S.localUser = null; S.activity = null; renderAll(); }
+    }
+  }
+
+  async function applyChatOutcome(out) {
+    S.waiting = out.status === 'waiting' ? out.questions : null;
+    S.choices = {};
+    S.dockMsg = null;
+    await refreshMessages();
+  }
+
+  async function submitAnswers() {
+    const epoch = S.epoch;
+    const answers = S.waiting.map((q) => ({ call_id: q.call_id, answer: S.choices[q.call_id] }));
+    S.busy.chat = true;
+    setActivity('Agent 正在继续确认');
+    renderAll();
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/chat/answers`, { answers });
+      if (epoch !== S.epoch) return;
+      await applyChatOutcome(out);
+    } catch (error) {
+      if (epoch === S.epoch) { S.dockMsg = { text: error.message, error: true }; S.choices = {}; }
+    } finally {
+      if (epoch === S.epoch) { S.busy.chat = false; S.activity = null; renderAll(); }
+    }
+  }
+
+  // ───────────── 动作：尺寸、规划、建模 ─────────────
+
+  async function confirmDimensions() {
+    const pending = pendingOf(currentScene());
+    const confirmations = pending
+      .filter((d) => S.adopted.has(dimKey(d)) && S.dimDraft[dimKey(d)] !== '' && Number.isFinite(Number(S.dimDraft[dimKey(d)])))
+      .map((d) => ({ component_id: d.component_id, name: d.name, value: Number(S.dimDraft[dimKey(d)]) }));
+    if (!confirmations.length) return;
+    const epoch = S.epoch;
+    S.busy.confirm = true;
+    S.dockMsg = { text: '正在写回尺寸…' };
+    renderDockControls();
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/analyze/${S.analysisTaskId}/dimensions`, { confirmations });
+      if (epoch !== S.epoch) return;
+      if (!out.ok) { S.dockMsg = { text: `写回失败：${out.errors.join('；')}`, error: true }; return; }
+      S.dockMsg = null;
+      await refreshMessages();
+      if (out.planning) { S.busy.confirm = false; renderAll(); await runPlan(out.task_id); }
+    } catch (error) {
+      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
+    } finally {
+      if (epoch === S.epoch) { S.busy.confirm = false; renderAll(); }
+    }
+  }
+
+  async function runPlan(startedTaskId) {
+    const epoch = S.epoch;
+    S.busy.plan = true; S.plan = null; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
+    disposeViewer(); S.modelState = '';
+    setActivity('正在生成规划', '通常需要几分钟');
+    renderAll();
+    try {
+      const sid = S.sessionId;
+      let taskId = startedTaskId;
+      if (!taskId) taskId = (await api('POST', `/api/sessions/${sid}/plan`)).task_id;
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${taskId}`), epoch);
+      if (!done) return;
+      if (done.status === 'completed' && done.plan) {
+        S.plan = done.plan;
+        addEvent('done', `规划完成 · 共 ${done.plan.steps.length} 步`, planSummary(done.plan));
       } else {
-        setStatus($('dimStatus'), `还有 ${out.pending} 项待确认`, '');
+        addEvent('error', '规划失败', done.error || '未知原因');
       }
-    } catch (e) {
-      setStatus($('dimStatus'), '出错：' + e.message, 'error');
+    } catch (error) {
+      if (epoch === S.epoch) addEvent('error', '规划出错', error.message);
     } finally {
-      $('btnConfirm').disabled = false;
-    }
-  });
-
-  // ───────────── 3. 规划 ─────────────
-
-  let planTaskId = null;
-
-  async function trackPlan(taskId) {
-    planTaskId = taskId;
-    $('planCard').hidden = false;
-    $('buildCard').hidden = true;
-    const done = await pollUntilDone(
-      () => api('GET', `/api/sessions/${sessionId}/build/${taskId}`),
-      (r) => setStatus($('planStatus'), `规划中…（${r.status}）`),
-    );
-    if (done.status === 'completed' && done.plan) {
-      setStatus($('planStatus'), `规划完成，共 ${done.plan.steps.length} 步`, 'ok');
-      $('buildCard').hidden = false;
-      setStatus($('buildStatus'), '规划已就绪，可以开始建模');
-      $('btnBuild').disabled = false;
-    } else {
-      setStatus($('planStatus'), '规划失败：' + (done.error || '未知原因'), 'error');
+      if (epoch === S.epoch) { S.busy.plan = false; S.activity = null; renderAll(); }
     }
   }
 
-  // ───────────── 4. 建模 ─────────────
-
-  function renderSteps(steps) {
-    const list = $('stepsList');
-    list.innerHTML = '';
-    for (const s of steps) {
-      const li = document.createElement('li');
-      li.className = s.state;
-      li.textContent = `${s.tool} · ${s.state}${s.error ? '：' + s.error : ''}`;
-      list.appendChild(li);
-    }
+  function planSummary(plan) {
+    const solids = plan.steps.filter((s) => ['cad_create_primitive', 'cad_create_blade'].includes(s.tool)).length;
+    const patterns = plan.steps.filter((s) => ['cad_create_pattern', 'cad_create_linear_pattern'].includes(s.tool)).length;
+    const exports = (plan.exports || []).join('、');
+    return `创建 ${solids} 个部件、${patterns} 个阵列，装配并校验${exports ? `，导出 ${exports}` : ''}。`;
   }
 
-  async function startBuild() {
-    $('btnBuild').disabled = true;
+  async function runBuild() {
+    const epoch = S.epoch;
+    S.busy.build = true; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
+    disposeViewer(); S.modelState = '';
+    setActivity('正在建模');
+    renderAll();
     try {
-      setStatus($('buildStatus'), '正在提交建模…');
-      const sub = await api('POST', `/api/sessions/${sessionId}/build`);
-      buildTaskId = sub.task_id;
-      const done = await pollUntilDone(
-        () => api('GET', `/api/sessions/${sessionId}/build/${sub.task_id}`),
-        (r) => {
-          setStatus($('buildStatus'), `建模中…（${r.status}）`);
-          if (r.steps && r.steps.length) renderSteps(r.steps);
+      const sid = S.sessionId;
+      const sub = await api('POST', `/api/sessions/${sid}/build`);
+      S.buildTaskId = sub.task_id;
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${sub.task_id}`), epoch);
+      if (!done) return;
+      S.build = done;
+      if (done.status === 'completed' && done.ok) {
+        addEvent('done', '建模完成', `${done.steps.length} 步全部成功。`);
+      } else {
+        const failed = (done.steps || []).find((s) => s.state === 'FAILED');
+        addEvent('error', '建模未全部成功', failed ? `${TOOL_LABELS[failed.tool] || failed.tool}：${errorText(failed.error)}` : errorText(done.error));
+      }
+    } catch (error) {
+      if (epoch === S.epoch) addEvent('error', '建模出错', error.message);
+    } finally {
+      if (epoch === S.epoch) {
+        S.busy.build = false; S.activity = null; renderAll();
+        if (S.build && S.build.status === 'completed' && S.build.ok) await loadModel(S.buildTaskId, epoch);
+      }
+    }
+  }
+
+  async function runReview() {
+    const epoch = S.epoch;
+    S.busy.review = true; S.dockMsg = null;
+    setActivity('正在检查预览图');
+    renderAll();
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review`);
+      if (epoch !== S.epoch) return;
+      S.gate = out.gate;
+      if (!out.ok) { addEvent('error', '预览自评没有完成', out.error || '未知原因'); return; }
+      S.review = out.review;
+      const issues = (out.review.issues || []).map((i) => `${i.severity === 'major' ? '[主要]' : '[次要]'} ${i.description}`);
+      const lines = [...(out.review.observations || []), ...issues, out.review.suggestion || ''].filter(Boolean);
+      addEvent(out.gate === 'passed' ? 'done' : 'warn', out.gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题', lines.join('\n'));
+    } catch (error) {
+      if (epoch === S.epoch) addEvent('error', '预览自评出错', error.message);
+    } finally {
+      if (epoch === S.epoch) { S.busy.review = false; S.activity = null; renderAll(); }
+    }
+  }
+
+  async function decideReview(decision) {
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review-decision`, { decision });
+      S.gate = out.gate;
+    } catch (error) {
+      S.dockMsg = { text: error.message, error: true };
+    }
+    renderAll();
+  }
+
+  async function runRepair() {
+    const epoch = S.epoch;
+    S.busy.repair = true; S.dockMsg = null;
+    setActivity('正在分析失败原因');
+    renderAll();
+    try {
+      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/repair`);
+      if (epoch !== S.epoch) return;
+      if (!out.ok) { addEvent('error', '没有生成修复方案', out.error || '未知原因'); return; }
+      const repair = out.repair;
+      const lines = [repair.diagnosis, repair.needs_user && repair.user_question ? `需要你确认：${repair.user_question}` : '', `剩余修复次数 ${out.repairs_left}。方案只做诊断，页面暂不自动重做步骤。`];
+      addEvent('agent', '修复方案', lines.filter(Boolean).join('\n'));
+    } catch (error) {
+      if (epoch === S.epoch) addEvent('error', '请求修复方案出错', error.message);
+    } finally {
+      if (epoch === S.epoch) { S.busy.repair = false; S.activity = null; renderAll(); }
+    }
+  }
+
+  // ───────────── 3D 查看器 ─────────────
+
+  function disposeViewer() {
+    if (S.viewer && S.viewer.instance) S.viewer.instance.dispose();
+    S.viewer = null;
+    $('viewerHost').innerHTML = '';
+    $('stageSize').textContent = '';
+  }
+
+  // 查看器里的部件名是 FreeCAD 对象名；用规划把它对回场景里的中文部件名。
+  // 一个阵列可能覆盖场景里的多个组件（例如三段机匣只建了一个阵列），此时列出这些组件的名字。
+  function partLabelOf(name, solids) {
+    const plan = (S.build && S.build.plan) || S.plan;
+    const scene = currentScene();
+    if (!scene) return name;
+    const steps = plan ? plan.steps : [];
+    const byId = (id) => scene.components.find((c) => c.id === id);
+    const stepOf = (n) => steps.find((s) => s.arguments && s.arguments.component_name === n);
+    const resolve = (n, depth) => {
+      const step = stepOf(n);
+      if (!step) return null;
+      if (step.component_id) return step.component_id;
+      const source = step.arguments.source_component;
+      return source && depth < 3 ? resolve(source, depth + 1) : null;
+    };
+    const comp = byId(resolve(name, 0)) || byId(name);
+    if (!comp) return name;
+    if (solids <= 1 || (comp.count || 1) === solids) return comp.name;
+    const referenced = new Set(steps.flatMap((s) => [s.component_id, s.arguments && s.arguments.component_name]).filter(Boolean));
+    const group = [comp, ...scene.components.filter((c) => c !== comp && !referenced.has(c.id))];
+    return group.length === solids ? group.map((c) => c.name).join('、') : comp.name;
+  }
+
+  async function loadModel(taskId, epoch) {
+    const lib = window.AiCadViewer;
+    S.modelState = 'loading';
+    renderRight(phaseOf());
+    if (!lib) { S.modelState = 'failed'; renderRight(phaseOf()); return; }
+    try {
+      const res = await fetch(`/api/sessions/${S.sessionId}/build/${taskId}/files/GLB`);
+      if (!res.ok) throw new Error(String(res.status));
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (epoch !== S.epoch) return;
+      const parsed = lib.parseGlb(bytes);
+      const solidsOf = (index) => (parsed.ok && parsed.parts[index] && parsed.parts[index].extras && parsed.parts[index].extras.solids) || 1;
+      const state = { instance: null, parts: [], hidden: new Set(), selected: new Set(), toggles: { wire: false, outline: true, explode: false, rotate: false }, view: 'iso' };
+      S.viewer = state;
+      $('viewerHost').innerHTML = '';
+      state.instance = lib.createViewer($('viewerHost'), {
+        onState: (value) => {
+          S.modelState = value;
+          if (value !== 'ready') renderRight(phaseOf());
         },
-      );
-      if (done.status === 'completed' && done.ok) {
-        setStatus($('buildStatus'), '建模完成', 'ok');
-      } else if (done.status === 'completed') {
-        setStatus($('buildStatus'), '建模未全部成功，见下方步骤', 'error');
-      } else {
-        setStatus($('buildStatus'), '建模失败：' + (done.error || '未知原因'), 'error');
-      }
-      if (done.steps) renderSteps(done.steps);
-      $('reviewCard').hidden = done.status !== 'completed';
-      if (done.status === 'completed' && done.ok) {
-        await loadBuildModel(sub.task_id);
-      }
-    } catch (e) {
-      setStatus($('buildStatus'), '出错：' + e.message, 'error');
-    } finally {
-      $('btnBuild').disabled = false;
+        onReady: (info) => {
+          const colors = lib.colorsByIndex(lib.groupParts(info.parts));
+          state.instance.setColors(colors);
+          state.parts = info.parts.map((part, index) => {
+            const solids = solidsOf(index);
+            return { index, name: part.name, solids, label: partLabelOf(part.name, solids), color: colors[index] };
+          });
+          S.modelState = 'ready';
+          $('stageSize').textContent = `${lib.formatBbox({ x: info.size[0], y: info.size[1], z: info.size[2] })} · ${lib.formatInt(info.facets)} 个面片`;
+          renderRight(phaseOf());
+        },
+        onSelect: (index, options) => {
+          if (index === null) state.selected.clear();
+          else if (options && options.additive) { if (state.selected.has(index)) state.selected.delete(index); else state.selected.add(index); }
+          else state.selected = new Set([index]);
+          state.instance.setSelection([...state.selected]);
+          renderParts();
+        },
+        onHover: (index) => markHover(index),
+        onInteract: () => {},
+      });
+      state.instance.load(bytes, 'glb');
+    } catch (_) {
+      if (epoch === S.epoch) { S.modelState = 'failed'; renderRight(phaseOf()); }
     }
   }
 
-  $('btnBuild').addEventListener('click', startBuild);
-
-  // ───────────── 5. 3D 结果 ─────────────
-
-  let viewer = null;
-  let viewBuildTaskId = null;
-
-  function ensureViewer() {
-    if (viewer) return viewer;
-    if (!window.AiCadViewer) {
-      setStatus($('viewStatus'), '3D 查看器脚本未加载，只能看建模步骤', 'error');
-      return null;
-    }
-    const host = $('viewerHost');
-    host.innerHTML = '';
-    viewer = window.AiCadViewer.createViewer(host, {
-      onState: (state) => {
-        if (state === 'failed' || state === 'invalid') setStatus($('viewStatus'), '模型读取失败', 'error');
-      },
-      onReady: () => setStatus($('viewStatus'), '模型已加载。拖动旋转，滚轮缩放，双击复位', 'ok'),
-      onSelect: () => {},
-      onHover: () => {},
-      onInteract: () => {},
+  function markHover(index) {
+    document.querySelectorAll('#partsList .part').forEach((row) => {
+      row.dataset.hover = String(index !== null && Number(row.dataset.index) === index);
     });
-    return viewer;
   }
 
-  // 从后端取 GLB 字节，交给查看器。文件路由只接受格式，不接受路径。
-  async function loadBuildModel(taskId) {
-    const v = ensureViewer();
-    if (!v) return;
-    $('viewCard').hidden = false;
-    setStatus($('viewStatus'), '正在下载模型…');
-    const res = await fetch(`/api/sessions/${sessionId}/build/${taskId}/files/GLB`);
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setStatus($('viewStatus'), '模型下载失败：' + (data.detail || res.status), 'error');
-      return;
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    viewBuildTaskId = taskId;
-    v.load(bytes, 'glb');
+  // ───────────── 事件 ─────────────
+
+  function renderDockControls() {
+    const phase = phaseOf();
+    renderDock(phase);
   }
 
-  const VIEW_BUTTONS = { btnViewIso: 'iso', btnViewFront: 'front', btnViewSide: 'side', btnViewTop: 'top' };
-  for (const [id, view] of Object.entries(VIEW_BUTTONS)) {
-    $(id).addEventListener('click', () => viewer && viewer.setView(view));
-  }
-  let wireOn = false;
-  $('btnWire').addEventListener('click', () => {
-    if (!viewer) return;
-    wireOn = !wireOn;
-    viewer.setWireframe(wireOn);
+  $('btnSessions').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = $('sessPop').hidden;
+    $('sessPop').hidden = !open;
+    $('btnSessions').setAttribute('aria-expanded', String(open));
+    if (open) loadSessions().then(renderSessions).catch(() => {});
   });
-  $('btnReset').addEventListener('click', () => viewer && viewer.reset());
+  document.addEventListener('click', (event) => {
+    if (!$('sessPop').hidden && !event.target.closest('.sess')) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('sessPop').hidden) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+  });
+  $('sessPop').addEventListener('click', (event) => {
+    const item = event.target.closest('[data-session], [data-new]');
+    if (!item) return;
+    $('sessPop').hidden = true;
+    $('btnSessions').setAttribute('aria-expanded', 'false');
+    if (item.dataset.new) newSession();
+    else if (item.dataset.session !== S.sessionId) openSession(item.dataset.session);
+  });
+
+  $('thread').addEventListener('click', (event) => {
+    const quote = event.target.closest('.quote-text');
+    if (!quote) return;
+    const key = quote.dataset.key;
+    if (S.expanded.has(key)) S.expanded.delete(key); else S.expanded.add(key);
+    quote.dataset.open = String(S.expanded.has(key));
+  });
+
+  $('dockWrap').addEventListener('input', (event) => {
+    const row = event.target.closest('.drow[data-key]');
+    if (!row || !event.target.matches('input')) return;
+    const key = row.dataset.key;
+    const value = event.target.value;
+    S.dimDraft[key] = value;
+    if (value === '') S.adopted.delete(key); else S.adopted.add(key);
+    const chip = row.querySelector('.chip-btn');
+    chip.disabled = value === '';
+    chip.setAttribute('aria-pressed', String(S.adopted.has(key)));
+    chip.innerHTML = S.adopted.has(key) ? `${ic('check')}已采用` : '采用';
+    refreshConfirmButton();
+  });
+
+  function refreshConfirmButton() {
+    const button = $('dockWrap').querySelector('[data-act="confirm"]');
+    if (!button) return;
+    const pending = pendingOf(currentScene());
+    const count = pending.filter((d) => S.adopted.has(dimKey(d))).length;
+    button.disabled = count === 0 || !!S.busy.confirm;
+    button.textContent = confirmLabel(count, pending.length);
+  }
+
+  $('dockWrap').addEventListener('click', (event) => {
+    const target = event.target.closest('[data-act]');
+    if (!target || target.disabled) return;
+    const act = target.dataset.act;
+    if (act === 'adopt') {
+      const key = target.closest('.drow').dataset.key;
+      if (S.adopted.has(key)) S.adopted.delete(key); else if (S.dimDraft[key] !== '') S.adopted.add(key);
+      renderDock(phaseOf());
+    } else if (act === 'adopt-all') {
+      for (const dim of pendingOf(currentScene())) {
+        if (dim.source === 'estimated') { S.dimDraft[dimKey(dim)] = String(dim.value); S.adopted.add(dimKey(dim)); }
+      }
+      renderDock(phaseOf());
+    } else if (act === 'confirm') confirmDimensions();
+    else if (act === 'chat-confirm') runChat('请逐项确认待确认的尺寸。');
+    else if (act === 'answer') {
+      S.choices[target.dataset.call] = target.dataset.answer;
+      if (S.waiting.every((q) => S.choices[q.call_id])) submitAnswers(); else renderDock(phaseOf());
+    } else if (act === 'plan') runPlan(null);
+    else if (act === 'build') runBuild();
+    else if (act === 'review') runReview();
+    else if (act === 'repair') runRepair();
+    else if (act === 'decide') decideReview(target.dataset.decision);
+  });
+
+  $('stageTools').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-tool]');
+    const state = S.viewer;
+    if (!button || !state || !state.instance) return;
+    const tool = button.dataset.tool;
+    if (tool === 'reset') { state.instance.reset(); setView('iso'); return; }
+    state.toggles[tool] = !state.toggles[tool];
+    button.setAttribute('aria-pressed', String(state.toggles[tool]));
+    if (tool === 'wire') state.instance.setWireframe(state.toggles.wire);
+    if (tool === 'outline') state.instance.setOutline(state.toggles.outline);
+    if (tool === 'explode') state.instance.setExplode(state.toggles.explode ? 0.6 : 0);
+    if (tool === 'rotate') state.instance.setAutoRotate(state.toggles.rotate);
+  });
+
+  function setView(view) {
+    if (!S.viewer || !S.viewer.instance) return;
+    S.viewer.view = view;
+    S.viewer.instance.setView(view);
+    $('stageViews').querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+  }
+  $('stageViews').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-view]');
+    if (button) setView(button.dataset.view);
+  });
+
+  $('partsList').addEventListener('click', (event) => {
+    const state = S.viewer;
+    if (!state || !state.instance) return;
+    const eye = event.target.closest('[data-eye]');
+    const row = event.target.closest('.part[data-index]');
+    if (eye) {
+      const index = Number(eye.dataset.eye);
+      if (state.hidden.has(index)) state.hidden.delete(index); else state.hidden.add(index);
+      state.instance.setHidden([...state.hidden]);
+    } else if (row) {
+      const index = Number(row.dataset.index);
+      state.selected = state.selected.has(index) && state.selected.size === 1 ? new Set() : new Set([index]);
+      state.instance.setSelection([...state.selected]);
+      if (state.selected.size) state.instance.focusParts([index]);
+    }
+    renderParts();
+  });
+  $('partsList').addEventListener('mouseover', (event) => {
+    const row = event.target.closest('.part[data-index]');
+    if (!row || !S.viewer || !S.viewer.instance) return;
+    S.viewer.instance.setHover(Number(row.dataset.index));
+    markHover(Number(row.dataset.index));
+  });
+  $('partsList').addEventListener('mouseleave', () => {
+    if (S.viewer && S.viewer.instance) S.viewer.instance.setHover(null);
+    markHover(null);
+  });
+
+  // 输入框
+  const textBox = $('text');
+  function autosize() {
+    textBox.style.height = 'auto';
+    textBox.style.height = `${Math.min(textBox.scrollHeight, 140)}px`;
+  }
+  textBox.addEventListener('input', () => { autosize(); renderComposer(phaseOf()); });
+  textBox.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composer').requestSubmit(); }
+  });
+  $('btnAttach').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', () => {
+    const file = $('file').files[0];
+    S.attach = file ? { file, name: file.name } : null;
+    renderComposer(phaseOf());
+  });
+  $('btnAttachClear').addEventListener('click', () => { S.attach = null; $('file').value = ''; renderComposer(phaseOf()); });
+  $('composer').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = textBox.value.trim();
+    if (!text || anyBusy() || S.waiting) return;
+    const attach = S.attach;
+    textBox.value = ''; autosize();
+    S.attach = null; $('file').value = '';
+    if (S.scenes.length) runChat(text); else runAnalyze(text, attach ? attach.file : null);
+  });
 
   // ───────────── 初始化 ─────────────
 
   async function init() {
+    renderAll();
     try {
-      const list = await api('GET', '/api/sessions');
-      if (list.length > 0) {
-        await switchSession(list[0].id);
-      } else {
-        await createSession();
-      }
-      $('sessionInfo').textContent = '';
-    } catch (e) {
-      $('sessionInfo').textContent = '创建会话失败：' + e.message;
-      $('sessionInfo').className = 'muted error';
+      await loadSessions();
+      if (S.sessions.length) await openSession(S.sessions[0].id);
+      else renderAll();
+    } catch (error) {
+      addEvent('error', '读取会话列表失败', error.message);
+      renderAll();
     }
   }
-
   init();
 })();
 </script>

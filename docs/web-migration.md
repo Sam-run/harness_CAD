@@ -302,8 +302,10 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 
 ## 8. 前端设计
 
-- 页面结构：左侧会话列表（可切换、新建、删除）；中间对话；右侧结果页。
-- 3D 结果查看器复用 `client-src/viewer.js`（three.js 0.187），由 `web/src/viewer-entry.js` 打包成 `web/static/viewer.js`，挂到 `window.AiCadViewer`，不依赖 DSH 的模块加载器。建模完成后，页面调用 `GET /api/sessions/{id}/build/{task_id}/files/GLB` 取得 GLB 字节，交给查看器（`load(bytes, 'glb')`）。视角、线框、重置按钮已接入；部件选择、隐藏、爆炸视图尚未接入。
+- 页面结构（2026-12-03 改版，设计稿为「阶段条 + 决策面板」方案）：顶部是品牌、历史会话入口和五阶段进度条（需求、尺寸、规划、建模、自评）；左栏是 Agent 叙述流，底部固定一块决策面板，当前阶段需要用户做的事都放在这里（确认尺寸、回答提问、开始规划、开始建模、预览自评），下面是输入框；右栏是 3D 模型和部件列表。会话列表收进顶部的历史入口，不再占一栏。
+- 决策面板按阶段切换：本页发起的分析显示尺寸确认表（可改数值，逐项或全部采用候选值），对应 `POST .../analyze/{task_id}/dimensions`；尺寸全部确认后自动规划。分析不是本页发起的会话（刷新或切换后没有分析任务 ID）改走对话：点“让 Agent 逐项确认”，面板里显示 Agent 的提问和“采用候选值 / 跳过”两个选项，对应 `POST .../chat` 和 `.../chat/answers`。
+- 3D 结果查看器复用 `client-src/viewer.js`（three.js 0.187），由 `web/src/viewer-entry.js` 打包成 `web/static/viewer.js`，挂到 `window.AiCadViewer`，不依赖 DSH 的模块加载器。建模完成后，页面调用 `GET /api/sessions/{id}/build/{task_id}/files/GLB` 取得 GLB 字节，交给查看器（`load(bytes, 'glb')`）。视角、线框、轮廓线、爆炸视图、自动旋转、重置视角，以及部件列表的显示/隐藏、选中、悬停高亮、聚焦都已接入。
+- 图标来自 Phosphor Icons（MIT），打成 `web/static/icons.svg` 雪碧图，页面用 `<use href>` 引用，不手写 SVG。
 - 尺寸确认改为页面直接写回：`POST /api/sessions/{id}/analyze/{task_id}/dimensions`。现在的“复制确认内容”流程已删除。
 - 构建保留 esbuild，产物由 FastAPI 静态托管（`/static`）。
 
