@@ -6,5 +6,9 @@
 cad.agent2agent.chat {
 	encode zstd gzip
 
+	basic_auth {
+		{$GATE_USER} {$GATE_PASSWORD_HASH}
+	}
+
 	reverse_proxy 127.0.0.1:8000
 }
