@@ -38,9 +38,15 @@
   .sess-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
   .pop { position: absolute; top: calc(100% + 8px); left: 0; width: 320px; max-height: min(420px, 70vh); overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 32px rgba(27, 33, 48, .14); }
   .pop-new { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
-  .pop-item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
-  .pop-item:hover { background: var(--line-soft); }
+  .pop-row { position: relative; }
+  .pop-item { display: block; width: 100%; padding: 8px 40px 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
+  .pop-item:hover, .pop-row:focus-within .pop-item { background: var(--line-soft); }
   .pop-item[aria-current="true"] { background: var(--accent-soft); }
+  .pop-del { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); opacity: 0; }
+  .pop-row:hover .pop-del, .pop-del:focus-visible { opacity: 1; }
+  .pop-del:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
+  .pop-del:disabled { opacity: .5; }
+  @media (hover: none) { .pop-del { opacity: 1; } }
   .pop-item b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pop-item small { color: var(--ink-3); }
   .pop-empty { padding: 12px 10px; color: var(--ink-3); }
@@ -497,8 +503,9 @@
   function renderSessions() {
     const current = S.sessions.find((s) => s.id === S.sessionId);
     $('sessTitle').textContent = (current && current.title) || '新会话';
-    const items = S.sessions.map((s) => `<button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
-      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>`);
+    const items = S.sessions.map((s) => `<div class="pop-row"><button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
+      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>` +
+      `<button type="button" class="pop-del" data-del="${esc(s.id)}" title="删除会话" aria-label="删除会话">${ic('trash')}</button></div>`);
     $('sessPop').innerHTML = `<button type="button" class="pop-new" data-new="1">${ic('plus')}新建会话</button>` +
       (items.length ? items.join('') : '<div class="pop-empty">还没有历史会话</div>');
   }
@@ -1044,6 +1051,29 @@
     $('text').focus();
   }
 
+  // 软删除：后端只设置 deleted_at，列表不再返回该会话。删除当前会话后回到空白新会话。
+  async function deleteSession(id, button) {
+    const target = S.sessions.find((s) => s.id === id);
+    if (!window.confirm(`删除会话“${(target && target.title) || '未命名会话'}”？删除后不会再出现在历史会话中。`)) return;
+    button.disabled = true;
+    try {
+      await api('DELETE', `/api/sessions/${encodeURIComponent(id)}`);
+    } catch (error) {
+      button.disabled = false;
+      addEvent('error', '删除会话失败', error.message);
+      renderAll();
+      return;
+    }
+    S.sessions = S.sessions.filter((s) => s.id !== id);
+    if (id === S.sessionId) {
+      $('sessPop').hidden = true;
+      $('btnSessions').setAttribute('aria-expanded', 'false');
+      newSession();
+    } else {
+      renderSessions();
+    }
+  }
+
   // ───────────── 动作：分析、对话 ─────────────
 
   async function uploadImage(sessionId, file) {
@@ -1407,6 +1437,8 @@
     if (!$('idsPop').hidden) closeIds();
   });
   $('sessPop').addEventListener('click', (event) => {
+    const del = event.target.closest('[data-del]');
+    if (del) { deleteSession(del.dataset.del, del); return; }
     const item = event.target.closest('[data-session], [data-new]');
     if (!item) return;
     $('sessPop').hidden = true;
