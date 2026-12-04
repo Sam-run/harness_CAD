@@ -34,6 +34,7 @@ from app.config import Settings
 from app.db.pool import DbError, apply_schema, create_pool
 from app.db.tasks import PgTaskRepository
 from app.llm.errors import LLMError
+from app.observability import cls as cls_log
 from app.services.analysis_jobs import (
     INTERRUPTED_MESSAGE,
     AnalysisTask,
@@ -94,16 +95,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     数据库可用时：把上次进程遗留的 running 任务标为失败，再把全部异步任务恢复进内存注册表，
     之后每次状态变化都同步写回数据库。数据库不可用时，注册表保持纯内存模式。
+    配置了 CLS 时启动日志上报；未配置时不做任何事。
     """
     await _open_database(app, resolve_settings(app))
     _open_storage(app)
     if app.state.pool is not None:
         await _restore_tasks(app)
+    reporter = cls_log.configure(resolve_settings(app))
+    if reporter is not None:
+        cls_log.emit("service_start", version="0.1.0")
     try:
         yield
     finally:
         registry: AnalysisTaskRegistry = app.state.analysis_tasks
         await registry.drain()
+        if reporter is not None:
+            reporter.close()
         pool = app.state.pool
         if pool is not None:
             await pool.close()

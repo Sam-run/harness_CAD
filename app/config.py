@@ -34,6 +34,8 @@ SECRET_FIELDS: tuple[str, ...] = (
     "database_url",
     "cos_secret_id",
     "cos_secret_key",
+    "cls_secret_id",
+    "cls_secret_key",
 )
 
 # Environment variable that sets each required field whose name is not the field name in upper case.
@@ -96,6 +98,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return 600
         return value
+
+    # Tencent Cloud CLS log upload (app/observability/cls.py). All four must be set, or upload is off.
+    # cls_region is the region of the log topic, for example ap-beijing. Upload goes through the official
+    # UploadLog cloud API (cls.tencentcloudapi.com, TC3 signature). cls_topic_id is the log topic ID.
+    cls_region: str = ""
+    cls_topic_id: str = ""
+    cls_secret_id: SecretStr = SecretStr("")
+    cls_secret_key: SecretStr = SecretStr("")
 
     # Raw value of ai_cad_thinking. Only "enabled" turns thinking on (see thinking_enabled).
     ai_cad_thinking: str = ""

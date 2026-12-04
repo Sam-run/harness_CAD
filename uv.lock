@@ -827,6 +827,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "asyncpg" },
     { name = "cos-python-sdk-v5" },
+    { name = "tencentcloud-sdk-python-cls" },
     { name = "e2b-code-interpreter" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -848,6 +849,7 @@ dev = [
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "cos-python-sdk-v5", specifier = ">=1.9.46" },
+    { name = "tencentcloud-sdk-python-cls", specifier = "==3.1.207" },
     { name = "e2b-code-interpreter" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -2482,6 +2484,30 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/47/c6/ee486fd809e357697ee8a44d3d69222b344920433d3b6666ccd9b374630c/tenacity-9.1.4.tar.gz", hash = "sha256:adb31d4c263f2bd041081ab33b498309a57c77f9acf2db65aadf0898179cf93a", size = 49413, upload-time = "2026-02-07T10:45:33.841Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d7/c1/eb8f9debc45d3b7918a32ab756658a0904732f75e555402972246b0b8e71/tenacity-9.1.4-py3-none-any.whl", hash = "sha256:6095a360c919085f28c6527de529e76a06ad89b23659fa881ae0649b867a9d55", size = 28926, upload-time = "2026-02-07T10:45:32.24Z" },
+]
+
+[[package]]
+name = "tencentcloud-sdk-python-common"
+version = "3.1.221"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/33/35/3c925ba176ea50da781b766f8c05f7535b9c14ca167ed0913709e448102a/tencentcloud_sdk_python_common-3.1.221.tar.gz", hash = "sha256:7df8b2dade4327eaa8162150091579470aad56f6398f2c1806f7a19921d28c40", size = 22660, upload-time = "2026-12-03T19:33:53.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c0/f3/30484a723f212897f6b51ef42b6772fc861374aeecd3d51b78f0b1601f4d/tencentcloud_sdk_python_common-3.1.221-py2.py3-none-any.whl", hash = "sha256:f6c9d77bc43e3c028f8098bcfd7350f4095521fa7b89011704c5d40e69e9791e", size = 34278, upload-time = "2026-12-03T19:33:50.000Z" },
+]
+
+[[package]]
+name = "tencentcloud-sdk-python-cls"
+version = "3.1.207"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "tencentcloud-sdk-python-common" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/aa/4b/af3fb013ba5351c719d15c457cfafe026b2e3e4edadb66069a734f936488/tencentcloud_sdk_python_cls-3.1.207.tar.gz", hash = "sha256:eeea3202fff2d969bf77dfd3b205cfa35a3aaac5f29c6f7572399397d8d7573f", size = 287297, upload-time = "2026-11-17T19:35:25.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b2/0f/3d323150adfc0549be9a43ee5281bda9b6d952c4bf36eef927da9c71cd4a/tencentcloud_sdk_python_cls-3.1.207-py2.py3-none-any.whl", hash = "sha256:0d210ab3d68514904d2d3a591ee5722c594c5feee15cef9d89078263eb140ef7", size = 290636, upload-time = "2026-11-17T19:35:22.000Z" },
 ]
 
 [[package]]

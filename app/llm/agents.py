@@ -44,6 +44,7 @@ from app.llm.client import (
 )
 from app.llm.errors import LLMError
 from app.llm.extract import extract_json
+from app.observability import cls as cls_log
 
 # 提示词仍在仓库根目录的 prompts/ 下，与 lib/analysis.js 相同
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
@@ -130,7 +131,11 @@ def _image_parts(images: Sequence[ImageInput]) -> list[BinaryContent]:
 
 
 def _parse_output(text: str) -> dict[str, Any]:
-    """TextOutput 的解析函数：取出 JSON 对象。取不出来就让模型重试。"""
+    """TextOutput 的解析函数：取出 JSON 对象。取不出来就让模型重试。
+
+    每一轮的原始输出在这里记录到 CLS，成功和失败都记。校验失败时，原始文本是定位问题的主要依据。
+    """
+    cls_log.emit("kimi_raw_output", stage="parse", raw=text)
     try:
         return extract_json(text)
     except ValueError as exc:

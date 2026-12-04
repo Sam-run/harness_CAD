@@ -30,6 +30,7 @@ from app.contracts import (
 )
 from app.llm.agents import create_plan
 from app.llm.errors import LLMError
+from app.observability import cls as cls_log
 from app.sandbox.client import SandboxError
 from app.sandbox.ssh import NodeTarget, SshSandboxClient
 from app.services import node_jobs, repair_flow
@@ -294,6 +295,21 @@ async def _wait_for_jobs(
             if on_queue is not None:
                 on_queue(None)
             ok = all(s["state"] == "COMPLETED" for s in steps)
+            cls_log.emit(
+                "freecad_batch",
+                ok=ok,
+                steps=[
+                    {
+                        "index": s["index"],
+                        "tool": s["tool"],
+                        "job_id": s["job_id"],
+                        "state": s["state"],
+                        "error": s["error"],
+                        "log_tail": s.get("log", ""),
+                    }
+                    for s in steps
+                ],
+            )
             return {"ok": ok, "steps": steps}
         if time.monotonic() > deadline:
             raise TimeoutError("建模超时")

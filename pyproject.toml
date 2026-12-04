@@ -14,6 +14,7 @@ dependencies = [
     "e2b-code-interpreter",
     "asyncpg>=0.32.0",
     "cos-python-sdk-v5>=1.9.46",
+    "tencentcloud-sdk-python-cls==3.1.207",
     "mcp>=1.2,<2",
 ]
 

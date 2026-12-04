@@ -12,7 +12,8 @@ pydantic-ai 自带的 Kimi 提供方会把关闭思考写成 reasoning_effort，
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +40,7 @@ from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from app.config import Settings, get_settings
 from app.llm.errors import LLMError, brief_message
 from app.llm.transport import RetryingTransport
+from app.observability import cls as cls_log
 
 # 每类请求的长度上限和超时（秒），数值来自 lib/kimi.js
 VISION_MAX_TOKENS = 8000
@@ -175,6 +177,33 @@ def _to_llm_error(exc: Exception, *, secrets: tuple[str, ...], timeout_s: float)
     return LLMError("Kimi 服务调用失败")
 
 
+def _user_text(user: Sequence[Any]) -> str:
+    """用户消息里的文字部分（图片不记录，只记占位）。"""
+    parts = []
+    for item in user:
+        parts.append(item if isinstance(item, str) else "[图片]")
+    return "\n".join(parts)
+
+
+def _raw_responses(messages: Sequence[Any]) -> list[str]:
+    """每一轮模型的原始文字输出，按时间顺序。只取文本部分，工具调用不记录。"""
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    out: list[str] = []
+    for message in messages:
+        if isinstance(message, ModelResponse):
+            text = "".join(part.content for part in message.parts if isinstance(part, TextPart))
+            out.append(text)
+    return out
+
+
+def _raw_responses_from_exc(exc: Exception) -> list[str]:
+    """异常路径只能拿到 pydantic-ai 给的错误正文（不是每轮的原始输出，那些在 kimi_raw_output 里）。"""
+    body = getattr(exc, "body", None)
+    message = getattr(exc, "message", None)
+    return [str(x) for x in (message, body) if x]
+
+
 async def call_agent(
     agent: Agent[Any, Any],
     *,
@@ -196,6 +225,7 @@ async def call_agent(
     # 只用于脱敏错误信息：地址和密钥都不能出现在错误里
     secrets = (settings.llm_base_url.strip(), settings.llm_api_key.get_secret_value())
     failure: LLMError | None = None
+    started = time.monotonic()
     try:
         async with kimi_model(timeout_s=timeout_s, settings=settings) as model:
             result = await agent.run(
@@ -209,14 +239,37 @@ async def call_agent(
                     thinking=settings.thinking_enabled,
                 ),
             )
-    except LLMError:
+    except LLMError as exc:
+        cls_log.emit("kimi_call", ok=False, error=str(exc), elapsed_s=round(time.monotonic() - started, 2))
         raise
     except Exception as exc:  # noqa: BLE001 — SDK 与 pydantic-ai 的异常类型很多，统一在 _to_llm_error 里分类
         # 原始异常可能含有网关返回的内容（其中可能带着密钥或地址）。只保留转换后的中文错误，
         # 并在 except 块结束后抛出，这样原始异常不会成为新异常的 __context__。
         failure = _to_llm_error(exc, secrets=secrets, timeout_s=timeout_s)
+        # 上报用的错误原因与中文错误一致，不含原始异常内容。
+        # 校验失败的每一轮原始输出已在 agents._parse_output 中单独上报（kimi_raw_output）。
+        cls_log.emit(
+            "kimi_call",
+            ok=False,
+            error=str(failure),
+            error_type=type(exc).__name__,
+            elapsed_s=round(time.monotonic() - started, 2),
+            model=settings.llm_model,
+        )
     if failure is not None:
         raise failure from None
+
+    cls_log.emit(
+        "kimi_call",
+        ok=True,
+        elapsed_s=round(time.monotonic() - started, 2),
+        model=settings.llm_model,
+        input_tokens=result.usage.input_tokens,
+        output_tokens=result.usage.output_tokens,
+        instructions_chars=len(instructions),
+        user_prompt=_user_text(user),
+        raw_responses=_raw_responses(result.all_messages()),
+    )
 
     usage = result.usage
     return CallResult(
