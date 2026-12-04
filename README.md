@@ -121,6 +121,42 @@ npm test
 
 还有一环没有自动化覆盖：在 Harness 桌面应用里挂载 preset 并跑完整流程（`desktop` profile 只能由 Electron 应用管理，命令行无法启动）。前三步都通过但会话里工具不可用时，先查这一环。
 
+## 日志查询（腾讯云 CLS）
+
+服务通过 `app/observability/cls.py` 把事件上报到腾讯云 CLS，事件名包括 `service_start`、`kimi_call`（含失败的 `ok=False`）和 `kimi_raw_output`。查询用 `tccli`。
+
+| 项 | 值 |
+|---|---|
+| 地域 | `ap-beijing` |
+| 日志主题 | `cad-app`，TopicId `20918012-827c-46c9-85ca-1f3f08e91158` |
+| 所需 CAM 策略 | `QcloudCLSReadOnlyAccess` |
+
+密钥放在 `~/.tccli/default.credential`（JSON，字段 `secretId`、`secretKey`），文件权限设为 `600`。不要把密钥写进仓库。`tccli` 不读取 `default.configure` 里的 credential 段。
+
+```sh
+# 列出主题
+tccli cls DescribeTopics --region ap-beijing --Limit 100
+
+# 搜索最近 30 分钟内含某个关键字的日志（毫秒时间戳）
+FROM=$(( $(date -j -v-30M +%s) * 1000 )); TO=$(( $(date +%s) * 1000 ))
+tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
+  --From $FROM --To $TO --Query "kimi_call" --Limit 100
+```
+
+`--Query` 支持 `OR`，例如 `"kimi_call OR kimi_raw_output"`。时间参数是毫秒，按北京时间换算时要带 `+0800`。
+
+### 规划失败时的排查
+
+规划服务部署在 CVM `aicad-app-cvm`（43.143.216.99，北京1）上，服务的 CLS 配置写在 `/etc/harness_cad/app.env`。服务启动时会上报 `service_start`，之后每次 Kimi 调用上报 `kimi_call`，解析失败时上报 `kimi_raw_output`。规划任务的 ID 以 `plan-` 开头，按它搜索可以找到对应的请求。
+
+```sh
+FROM=$(( $(date -j -v-1H +%s) * 1000 )); TO=$(( $(date +%s) * 1000 ))
+tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
+  --From $FROM --To $TO --Query "plan- OR kimi_call" --Limit 100
+```
+
+如果一段时间内没有任何 `service_start` 或 `kimi_call`，先检查服务器上 `/etc/harness_cad/app.env` 里是否有四个 `CLS_*` 变量。`CLS_*` 缺任何一个时，上报会静默关闭，不会报错。
+
 ## 开发
 
 ```sh
