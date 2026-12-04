@@ -43,11 +43,9 @@
   .pop-item { display: block; width: 100%; padding: 8px 40px 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
   .pop-item:hover, .pop-row:focus-within .pop-item { background: var(--line-soft); }
   .pop-item[aria-current="true"] { background: var(--accent-soft); }
-  .pop-del { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); opacity: 0; }
-  .pop-row:hover .pop-del, .pop-del:focus-visible { opacity: 1; }
+  .pop-del { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-3); }
   .pop-del:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
   .pop-del:disabled { opacity: .5; }
-  @media (hover: none) { .pop-del { opacity: 1; } }
   .pop-item b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pop-item small { color: var(--ink-3); }
   .pop-empty { padding: 12px 10px; color: var(--ink-3); }
