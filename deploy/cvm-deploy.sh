@@ -54,8 +54,23 @@ if ! cmp -s "$BACKUP/uv.lock" "$REPO/uv.lock" || ! cmp -s "$BACKUP/pyproject.tom
 fi
 
 systemctl restart "$SERVICE" || rollback
-sleep 3
+
+# 轮询 /healthz，最多等 HEALTH_TIMEOUT 秒。服务启动时间不固定，固定 sleep 不可靠。
+# 每秒检查一次；服务进程退出时提前回滚，不必等满时限。
+HEALTH_TIMEOUT=60
+i=0
+until curl -fsS --max-time 3 http://127.0.0.1:8000/healthz >/dev/null 2>&1; do
+  if ! systemctl is-active --quiet "$SERVICE"; then
+    echo "服务已退出，未通过健康检查" >&2
+    rollback
+  fi
+  i=$((i + 1))
+  if [ "$i" -ge "$HEALTH_TIMEOUT" ]; then
+    echo "健康检查超时（${HEALTH_TIMEOUT} 秒）" >&2
+    rollback
+  fi
+  sleep 1
+done
 systemctl is-active --quiet "$SERVICE" || rollback
-curl -fsS --max-time 10 http://127.0.0.1:8000/healthz >/dev/null || rollback
 
 echo "部署完成: $STAMP"
