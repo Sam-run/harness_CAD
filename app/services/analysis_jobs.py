@@ -56,6 +56,9 @@ class AnalysisTask:
     # 发起任务的客户端地址，只给建模准入按客户端计数用。只存在内存里，不写入数据库；
     # 服务重启后运行中的任务本来就会被标为失败，所以不需要恢复。
     client: str = ""
+    # 建模任务在节点队列里排在最前面一步之前的步骤数，只是给页面的提示。None 表示还不知道
+    # （刚提交、读取失败）或已经没有在排队。同样只存在内存里，不写入数据库。
+    queue_ahead: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可存入 async_tasks.data 的字典。"""

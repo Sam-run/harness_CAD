@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request
@@ -32,7 +33,7 @@ from app.llm.errors import LLMError
 from app.sandbox.client import SandboxError
 from app.sandbox.ssh import NodeTarget, SshSandboxClient
 from app.services import node_jobs, repair_flow
-from app.services.analysis_jobs import COMPLETED, FAILED, AnalysisTaskRegistry
+from app.services.analysis_jobs import COMPLETED, FAILED, RUNNING, AnalysisTaskRegistry
 from app.services.build_admission import BuildRejected, check_build_admission
 from app.services.build_failure import describe_failure
 from app.services.node_review import MAX_REPAIRS, load_preview_images, review_gate
@@ -65,6 +66,13 @@ _BUILD_TIMEOUT_MESSAGE = "建模超时，节点可能仍在执行，请稍后查
 POLL_INTERVAL_S = 2.0
 # 整批建模的总等待上限。单步默认超时 600 秒，这里给一个宽松的上限。
 BUILD_MAX_WAIT_S = 60 * 60
+# 轮询建模时，每隔这么多轮顺便刷新一次排队位置。位置只是提示，不必每轮都读。
+QUEUE_REFRESH_EVERY_POLLS = 2
+# 读取节点结果时，连续这么多轮因为传输失败（ssh 连不上、超时）读不到，才判整批建模失败。
+# 节点上的步骤不受轮询影响，会继续执行；一次 ssh 抖动不应该让整批作废。成功读到一次就清零。
+POLL_MAX_TRANSIENT_FAILURES = 5
+# 只有这几类 SandboxError 可能是暂时的，值得下一轮再试。配置错误、拒绝执行等重试也不会好。
+_TRANSIENT_NODE_ERRORS = ("sandbox", "timeout")
 
 
 class BuildTaskOut(BaseModel):
@@ -81,6 +89,7 @@ class BuildTaskStatus(BaseModel):
     failure: dict[str, Any] | None = None
     ok: bool | None = None
     error: str | None = None
+    queue_ahead: int | None = None
 
 
 class _PlanInvalid(Exception):
@@ -235,9 +244,11 @@ async def start_build(
     async def work() -> dict[str, Any]:
         steps = [(step["tool"], step["arguments"]) for step in build_plan["steps"]]
         _, jobs = await node_jobs.submit_steps(client, data_root, steps)
-        return await _wait_for_jobs(client, data_root, jobs)
+        return await _wait_for_jobs(client, data_root, jobs, on_queue=lambda ahead: setattr(holder["record"], "queue_ahead", ahead))
 
+    holder: dict[str, Any] = {}
     record = registry.start(session_id, work, _build_fail_message, kind="build")
+    holder["record"] = record
     record.client = client_addr
     record.plan = build_plan
     record.document = document
@@ -252,31 +263,96 @@ async def _wait_for_jobs(
     client: SshSandboxClient,
     data_root: str,
     jobs: list[dict[str, Any]],
+    on_queue: Callable[[int | None], None] | None = None,
 ) -> dict[str, Any]:
-    """轮询直到整批每一步都进入终态（COMPLETED、FAILED 或 CANCELLED）。"""
+    """轮询直到整批每一步都进入终态（COMPLETED、FAILED 或 CANCELLED）。
+
+    已经进入终态的步骤不再读取：终态不会再变，每轮只读还没结束的步骤。
+    传输失败（见 POLL_MAX_TRANSIENT_FAILURES）会在下一轮重试，连续失败太多次才抛出 SandboxError。
+    on_queue 给出时，每隔 QUEUE_REFRESH_EVERY_POLLS 轮用它报告一次排队位置（见 _report_queue），结束时报告 None。
+    """
     deadline = time.monotonic() + BUILD_MAX_WAIT_S
+    finished: dict[int, dict[str, Any]] = {}
+    transient_failures = 0
+    polls = 0
     while True:
-        steps: list[dict[str, Any]] = []
-        for job in jobs:
-            raw = await node_jobs.read_result(client, data_root, job["job_id"])
-            state = "QUEUED" if raw is None else raw.get("state", "QUEUED")
-            step = {
-                "index": job["index"],
-                "tool": job["tool"],
-                "job_id": job["job_id"],
-                "state": state,
-                "error": None if raw is None else raw.get("error"),
-                # 结果里有渲染出的预览文件列表（cad_render_preview），自评要读它。
-                "result": None if raw is None else raw.get("result"),
-            }
-            if state == "FAILED":
-                step["log"] = await node_jobs.read_log_tail(client, data_root, job["job_id"])
-            steps.append(step)
+        if on_queue is not None and polls % QUEUE_REFRESH_EVERY_POLLS == 0:
+            await _report_queue(client, data_root, jobs, finished, on_queue)
+        polls += 1
+        try:
+            steps = await _read_steps(client, data_root, jobs, finished)
+            transient_failures = 0
+        except SandboxError as exc:
+            transient_failures += 1
+            if exc.kind not in _TRANSIENT_NODE_ERRORS or transient_failures >= POLL_MAX_TRANSIENT_FAILURES:
+                raise
+            if time.monotonic() > deadline:
+                raise TimeoutError("建模超时") from None
+            await asyncio.sleep(POLL_INTERVAL_S)
+            continue
         if all(s["state"] in node_jobs.TERMINAL_STATES for s in steps):
-            return {"ok": all(s["state"] == "COMPLETED" for s in steps), "steps": steps}
+            if on_queue is not None:
+                on_queue(None)
+            ok = all(s["state"] == "COMPLETED" for s in steps)
+            return {"ok": ok, "steps": steps}
         if time.monotonic() > deadline:
             raise TimeoutError("建模超时")
         await asyncio.sleep(POLL_INTERVAL_S)
+
+
+async def _read_steps(
+    client: SshSandboxClient,
+    data_root: str,
+    jobs: list[dict[str, Any]],
+    finished: dict[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """读一轮各步骤的状态，按步骤序号返回。进入终态的步骤记入 finished，之后直接取用。
+
+    一轮中途传输失败会抛出 SandboxError，这一轮已经读到的终态步骤仍然保留在 finished 里。
+    """
+    steps: list[dict[str, Any]] = []
+    for job in jobs:
+        cached = finished.get(job["index"])
+        if cached is not None:
+            steps.append(cached)
+            continue
+        raw = await node_jobs.read_result(client, data_root, job["job_id"])
+        state = "QUEUED" if raw is None else raw.get("state", "QUEUED")
+        step = {
+            "index": job["index"],
+            "tool": job["tool"],
+            "job_id": job["job_id"],
+            "state": state,
+            "error": None if raw is None else raw.get("error"),
+            # 结果里有渲染出的预览文件列表（cad_render_preview），自评要读它。
+            "result": None if raw is None else raw.get("result"),
+        }
+        if state == "FAILED":
+            step["log"] = await node_jobs.read_log_tail(client, data_root, job["job_id"])
+        if state in node_jobs.TERMINAL_STATES:
+            finished[job["index"]] = step
+        steps.append(step)
+    return steps
+
+
+async def _report_queue(
+    client: SshSandboxClient,
+    data_root: str,
+    jobs: list[dict[str, Any]],
+    finished: dict[int, dict[str, Any]],
+    on_queue: Callable[[int | None], None],
+) -> None:
+    """读队列并报告本批排在多少步之后。读取失败只忽略：排队位置是提示，不能让建模因此失败。
+
+    本批已经结束的步骤不会再出现在队列里，所以只拿还没结束的步骤去队列里找。
+    """
+    pending = [job["job_id"] for job in jobs if job["index"] not in finished]
+    if not pending:
+        return
+    try:
+        on_queue(await node_jobs.queue_ahead(client, data_root, pending))
+    except SandboxError:
+        return
 
 
 @router.get("/{session_id}/build/{task_id}", response_model=BuildTaskStatus)
@@ -320,6 +396,7 @@ async def get_build_task(
             "steps": [],
             "ok": False if record.status == FAILED else None,
             "error": record.error,
+            "queue_ahead": record.queue_ahead if record.status == RUNNING else None,
         }
     raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND_MESSAGE)
 

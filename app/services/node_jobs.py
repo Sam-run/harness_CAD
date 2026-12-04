@@ -12,6 +12,7 @@ import json
 import posixpath
 import re
 import secrets
+import shlex
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -98,3 +99,44 @@ async def read_log_tail(client: SshSandboxClient, data_root: str, job_id: str, m
         return ""
     text = data.decode("utf-8", errors="replace")
     return text if len(text) <= max_chars else "…" + text[-max_chars:]
+async def queue_ahead(client: SshSandboxClient, data_root: str, job_ids: Sequence[str]) -> int | None:
+    """队列里排在 job_ids 最靠前的一步之前的步骤数（别人的和同批前面还没领取的都算）。
+
+    只读 `jobs/queue/` 的目录列表，不读文件内容。排序用文件修改时间：每一步在提交时由 write 原子写入，
+    同一批按顺序写，所以修改时间顺序与提交顺序一致，与 worker 按 submitted_at 领取的顺序一致。
+    job_ids 里没有任何一步还在队列里（都已被领取或结束）时返回 None，表示没有在排队。
+    目录读取失败时抛出 SandboxError，由调用方决定要不要忽略：排队位置只是提示，不影响建模本身。
+    """
+    wanted = set(job_ids)
+    entries = await list_queue(client, data_root)
+    mine = [mtime for name, mtime in entries if name in wanted]
+    if not mine:
+        return None
+    first = min(mine)
+    return sum(1 for name, mtime in entries if name not in wanted and mtime < first)
+
+
+async def list_queue(client: SshSandboxClient, data_root: str) -> list[tuple[str, float]]:
+    """队列里每个任务的 (任务 ID, 修改时间秒)。目录不存在时返回空列表。"""
+    directory = posixpath.join(data_root, "jobs", "queue")
+    result = await client.run(
+        NODE_REF,
+        shlex.join(["find", directory, "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-printf", r"%s\t%T@\t%f\n"]),
+        timeout_s=30,
+    )
+    if result.exit_code != 0:
+        return []
+    entries: list[tuple[str, float]] = []
+    for line in result.stdout.split("\n"):
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        name = parts[2]
+        job_id = name[: -len(".json")] if name.endswith(".json") else ""
+        if not FC_JOB_ID_PATTERN.fullmatch(job_id):
+            continue
+        try:
+            entries.append((job_id, float(parts[1])))
+        except ValueError:
+            continue
+    return entries

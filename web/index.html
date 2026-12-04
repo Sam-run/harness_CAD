@@ -357,6 +357,7 @@
     plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null,
     viewer: null, modelState: '',
     layoutWarnings: [],
+    queueAhead: null,
   };
 
   // ───────────── 基础工具 ─────────────
@@ -375,11 +376,12 @@
     return data;
   }
 
-  async function pollUntilDone(poll, epoch) {
+  async function pollUntilDone(poll, epoch, onProgress) {
     for (;;) {
       const result = await poll();
       if (epoch !== S.epoch) return null;
       if (result.status === 'completed' || result.status === 'failed') return result;
+      if (onProgress) onProgress(result);
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       if (epoch !== S.epoch) return null;
     }
@@ -723,7 +725,9 @@
       });
     } else if (phase === 'building') {
       const total = (S.plan && S.plan.steps.length) || 0;
-      html = dockShell({ icon: 'circle-notch', title: '建模中', sub: `${total ? `共 ${total} 步 · ` : ''}已用 <span data-elapsed>${fmtElapsed(Date.now() - (S.activity ? S.activity.start : Date.now()))}</span>`, body: '<div class="bar bar-run"></div>' });
+      const waiting = Number.isInteger(S.queueAhead) && S.queueAhead > 0;
+      const queueNote = waiting ? ` · 前面还有 ${S.queueAhead} 步在排队` : '';
+      html = dockShell({ icon: 'circle-notch', title: waiting ? '排队中' : '建模中', sub: `${total ? `共 ${total} 步 · ` : ''}已用 <span data-elapsed>${fmtElapsed(Date.now() - (S.activity ? S.activity.start : Date.now()))}</span>${queueNote}`, body: '<div class="bar bar-run"></div>' });
     } else if (phase === 'build-failed') {
       const failure = failureOf(S.build) || { step_index: null, step_id: null, tool: null, headline: '', items: [], completed: null, cancelled: null, log: '' };
       const failed = ((S.build && S.build.steps) || []).find((s) => s.state === 'FAILED');
@@ -1031,7 +1035,7 @@
       sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
       waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
       plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null, modelState: '',
-      layoutWarnings: [],
+      layoutWarnings: [], queueAhead: null,
     });
     disposeViewer();
     $('text').value = '';
@@ -1249,7 +1253,7 @@
 
   async function runBuild() {
     const epoch = S.epoch;
-    S.busy.build = true; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
+    S.busy.build = true; S.build = null; S.gate = null; S.review = null; S.dockMsg = null; S.queueAhead = null;
     disposeViewer(); S.modelState = '';
     setActivity('正在建模');
     renderAll();
@@ -1257,7 +1261,12 @@
       const sid = S.sessionId;
       const sub = await api('POST', `/api/sessions/${sid}/build`);
       S.buildTaskId = sub.task_id;
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${sub.task_id}`), epoch);
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${sub.task_id}`), epoch, (progress) => {
+        const ahead = Number.isInteger(progress.queue_ahead) ? progress.queue_ahead : null;
+        if (ahead === S.queueAhead) return;
+        S.queueAhead = ahead;
+        renderAll();
+      });
       if (!done) return;
       S.build = done;
       if (done.status === 'completed' && done.ok) {
@@ -1270,7 +1279,7 @@
       if (epoch === S.epoch) addEvent('error', '建模出错', error.message);
     } finally {
       if (epoch === S.epoch) {
-        S.busy.build = false; S.activity = null; renderAll();
+        S.busy.build = false; S.activity = null; S.queueAhead = null; renderAll();
         if (S.build && S.build.status === 'completed' && S.build.ok) await loadModel(S.buildTaskId, epoch);
       }
     }
