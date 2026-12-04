@@ -33,6 +33,7 @@ from app.sandbox.client import SandboxError
 from app.sandbox.ssh import NodeTarget, SshSandboxClient
 from app.services import node_jobs, repair_flow
 from app.services.analysis_jobs import COMPLETED, FAILED, AnalysisTaskRegistry
+from app.services.build_admission import BuildRejected, check_build_admission
 from app.services.build_failure import describe_failure
 from app.services.node_review import MAX_REPAIRS, load_preview_images, review_gate
 from app.services.plan_fallbacks import (
@@ -214,6 +215,20 @@ async def start_build(
     client = SshSandboxClient(target)
     data_root = _node_data_root()
 
+    # 准入检查之后到 registry.start 之间不能有 await，否则并发请求可能同时通过检查。
+    client_addr = request.client.host if request.client else ""
+    try:
+        check_build_admission(
+            registry,
+            session_id=session_id,
+            client=client_addr,
+            max_active=settings.build_max_active,
+            max_per_client=settings.build_max_per_client,
+        )
+    except BuildRejected as rejected:
+        headers = {"Retry-After": str(rejected.retry_after_s)} if rejected.retry_after_s else None
+        raise HTTPException(status_code=rejected.status_code, detail=rejected.detail, headers=headers) from None
+
     # 每次建模使用新的文档名，避免覆盖节点上已有的 FCStd（cad_create_document 默认 overwrite=false）。
     build_plan, document = with_unique_document(plan)
 
@@ -223,6 +238,7 @@ async def start_build(
         return await _wait_for_jobs(client, data_root, jobs)
 
     record = registry.start(session_id, work, _build_fail_message, kind="build")
+    record.client = client_addr
     record.plan = build_plan
     record.document = document
     # 修复和预览自评需要的需求原文与 Scene，从生成规划时保存的记录上取，建模后用户新发的消息不影响。

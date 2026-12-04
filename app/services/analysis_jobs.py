@@ -53,6 +53,9 @@ class AnalysisTask:
     document: str | None = None
     # 规划任务的布局预检结果（规划完成时算一次，之后不重算）。预检只提示，不拦截建模。
     layout_warnings: list[dict[str, Any]] = field(default_factory=list)
+    # 发起任务的客户端地址，只给建模准入按客户端计数用。只存在内存里，不写入数据库；
+    # 服务重启后运行中的任务本来就会被标为失败，所以不需要恢复。
+    client: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可存入 async_tasks.data 的字典。"""
@@ -210,6 +213,17 @@ class AnalysisTaskRegistry:
         )
         self._tasks[task_id] = record
         return record
+
+    def count_running(self, kind: str, *, session_id: str | None = None, client: str | None = None) -> int:
+        """正在运行的任务数。给出 session_id 或 client 时只数对应的任务。建模准入用它判断并发。"""
+        return sum(
+            1
+            for t in self._tasks.values()
+            if t.kind == kind
+            and t.status == RUNNING
+            and (session_id is None or t.session_id == session_id)
+            and (client is None or t.client == client)
+        )
 
     def latest_analysis_record(self, session_id: str) -> AnalysisTask | None:
         """本会话最近一次完成的分析任务。对话按这条记录取 Scene 和待确认尺寸。没有时返回 None。"""

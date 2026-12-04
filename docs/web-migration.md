@@ -15,7 +15,7 @@
 
 **非目标（首版不做）**
 
-- 用户登录和多用户隔离。首版单用户，只在内网或本机运行。
+- 用户登录。没有账号体系；同时使用的人靠浏览器 cookie 区分，见 6.1 的“会话归属与建模准入”。
 - 沙箱调度、成本控制、配额告警。
 - 新增 CAD 能力。功能与现有版本对齐。
 
@@ -113,6 +113,15 @@ flowchart LR
 | `POST /api/sessions/{id}/build/{task_id}/review-decision` | 用户对预览自评的决定（`accepted` 或 `skipped`） |
 | `POST /api/sessions/{id}/chat` | 发送一条对话消息，返回 `waiting`（有澄清问题）或 `done` |
 | `POST /api/sessions/{id}/chat/answers` | 提交澄清答案（采用候选值 或 跳过），续跑本轮 |
+
+**会话归属与建模准入**（2026-12-04）
+
+没有登录，但多人会同时使用，所以加了两层保护。
+
+- 会话归属：首次请求时服务端下发 cookie `aicad_owner`（`own-` 加 32 位十六进制，HttpOnly、SameSite=Lax、保留一年，https 下加 Secure），`sessions.owner_id` 记录归属。会话的列表、读取、删除、分析、规划、建模、对话和文件读取都只认自己的会话，别人的会话返回 404。清掉 cookie 就看不到原来的会话。加这一列之前创建的会话 `owner_id` 为空，所有人都看不到，行和对话记录仍保留。
+- 建模准入：`POST /build` 在提交前检查正在运行的建模任务数（`app/services/build_admission.py`）。同一会话已有 1 个返回 409；同一客户端地址达到 `BUILD_MAX_PER_CLIENT` 返回 429；全局达到 `BUILD_MAX_ACTIVE` 返回 503。429 和 503 带 `Retry-After: 30`。任务结束（成功、失败、超时）后名额自动释放。
+
+限制：cookie 只区分使用者，不验证身份，拿到 cookie 的人就是这个使用者。计数只在当前进程内，与任务注册表一致。客户端地址取自 uvicorn 解析的 `X-Forwarded-For`（只信任本机反向代理），同一出口地址的人共用 `BUILD_MAX_PER_CLIENT` 个名额。准入只限制建模，分析、规划和对话仍不限流，会消耗模型额度。
 
 ### 6.2 Agent 设计
 
@@ -323,6 +332,8 @@ FCStd、STEP、GLB 的体积可能较大（现有 R4 的 STEP 约 25 MB）。SDK
 | `DATABASE_URL` | 是 | PostgreSQL 连接串 |
 | `COS_BUCKET`、`COS_REGION`、`COS_SECRET_ID`、`COS_SECRET_KEY` | 是 | 对象存储 |
 | `AICAD_JOB_TIMEOUT` | 否 | 单个 FreeCAD 任务超时，默认 600 秒 |
+| `BUILD_MAX_ACTIVE` | 否 | 同时运行的建模任务总数上限，默认 6。超过返回 503 |
+| `BUILD_MAX_PER_CLIENT` | 否 | 同一客户端地址同时运行的建模任务上限，默认 3。超过返回 429 |
 
 `ai_cad_thinking` 一项保留，映射到 Kimi 请求里的 `thinking` 参数。
 

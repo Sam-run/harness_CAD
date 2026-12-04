@@ -193,6 +193,8 @@ def make_settings(*, database: bool = True, llm: bool = True) -> Settings:
         llm_model="kimi-test-model" if llm else "",
         llm_api_key=SecretStr(FAKE_KEY if llm else ""),
         database_url=SecretStr(FAKE_DSN if database else ""),
+        build_max_active=6,
+        build_max_per_client=3,
     )
 
 

@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     # An empty value falls back to the default (see _blank_timeout_uses_default).
     aicad_job_timeout: float = Field(default=600, gt=0)
 
+    # Admission limits for POST /build (app/services/build_admission.py). Counted over running build
+    # tasks: build_max_active for the whole service, build_max_per_client for one client address.
+    build_max_active: int = Field(default=6, ge=1)
+    build_max_per_client: int = Field(default=3, ge=1)
+
     @field_validator("aicad_job_timeout", mode="before")
     @classmethod
     def _blank_timeout_uses_default(cls, value: object) -> object:
