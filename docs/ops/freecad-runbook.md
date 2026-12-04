@@ -202,7 +202,7 @@ FreeCAD 不再放在 AGS 沙箱里，改由 `81.70.186.83` 执行。web 应用�
 | `/opt/freecad` | FreeCAD 1.1.4 AppImage 解包目录，root 所有 |
 | `/usr/local/bin/freecadcmd` | 包装脚本，设置 UTF-8 locale，`exec /opt/freecad/AppRun freecadcmd` |
 | `/opt/freecad-node/data/freecad` | 数据根：`jobs/{queue,running,results,logs}`、`models/`、`instances/` |
-| systemd `freecad-node` | 常驻执行器：`deploy/worker.py`，`MemoryMax=1200M`，开机自启 |
+| systemd `freecad-node` | 常驻执行器：`deploy/worker.py`，`MemoryHigh=550M`、`MemoryMax=700M`，开机自启。单元文件见仓库 `deploy/freecad-node/freecad-node.service` |
 | `/root/.ssh/authorized_keys` 第 2 行 | web 应用的专用公钥，`command=` 指向 guard.py |
 | web 端 `/etc/harness_cad/freecad_node_key`、`/etc/harness_cad/known_hosts` | 私钥与固定的主机指纹（权限 600） |
 
@@ -226,3 +226,54 @@ FreeCAD 不再放在 AGS 沙箱里，改由 `81.70.186.83` 执行。web 应用�
 - 执行器的 FreeCAD 进程以 `freecad-node` 用户运行时崩溃：FreeCAD 安装目录不可写，并且要求可写的 HOME。服务改为 root 运行，数据根仍是唯一可写路径。这是 2026-12-02 确认的方案，`freecad-node` 用户保留但不再使用。
 - 执行器默认的 runner 路径按仓库布局计算，节点布局不同，因此 worker 显式传入 `runner`。
 - FreeCAD 的 `Application unexpectedly terminated` 在 `HOME` 不可写时出现，exit 码不明确，需要看 stderr 首行。
+
+### 8.5 定期清理与内存限制（2026-12-04，待部署）
+
+仓库里已有文件，生产节点上还没有安装。部署前节点仍是旧状态：没有清理任务，`MemoryMax=1200M`。
+
+**为什么要做**
+
+- 节点每个建模步骤都会留下 `jobs/results/<id>.json` 和 `jobs/logs/<id>.log`，FreeCAD 覆盖保存模型时还会留下 `.FCBak`。没有任何东西删除它们。
+- 磁盘并不紧张：40 GB 盘用了 13 GB，节点数据目录约 2 MB，每次建模约增加几十 KB。清理的目的是不让它无限增长，不是抢救空间。
+- 内存才是紧的：物理内存 940 MB，系统和面板进程常驻约 550 MB，可用约 390 MB。旧的 `MemoryMax=1200M` 大于物理内存，服务自己的限制永远触发不到。节点有 3 GB swap（当前用量 0），FreeCAD 内存涨上去时先挤占其他进程的页缓存、再进入 swap，整机变慢；耗尽后由系统 OOM 选进程杀，不一定杀 FreeCAD。限制调到物理内存以内，是为了让出问题的是 FreeCAD 任务本身。
+
+**清理规则**（`deploy/freecad-node/cleanup.py`，每天 03:30 左右由 `freecad-node-cleanup.timer` 触发）
+
+| 删除 | 保留期 | 原因 |
+|---|---|---|
+| `jobs/results/fc-*.json` | 7 天 | 只在一次建模的轮询期间读取，web 端最长等 1 小时 |
+| `jobs/logs/fc-*.log` | 7 天 | 同上。失败步骤的日志末尾已复制进 web 端任务记录；读不到按空日志处理，不报错 |
+| `models/*.<时间戳>.FCBak` | 3 天 | FreeCAD 自动生成的备份，没有读取方 |
+
+不会删除：`.FCStd` 模型、`models/previews/` 预览图、导出的 GLB/STEP/STL、`queue/` 和 `running/`、任何符号链接和目录。历史会话的结果页还要读模型和预览图，所以这些不删。代价是 `models/` 会一直增长，需要定期人工查看；节点磁盘用到 70% 以上时再决定怎么处理。
+
+保留天数不能小于 1 天，数据目录里没有 `jobs/results` 时拒绝执行，避免配置写错时删到别处。
+
+**内存限制**：`MemoryHigh=550M`（超过后内核限速并回收，进程变慢但不被杀），`MemoryMax=700M`（超过才终止）。已知 FreeCAD 单次运行峰值约 380 MB。风险：更大的模型（如涡扇）峰值可能超过 700 MB，那个任务会被杀并报失败，其他服务不受影响。部署后观察 `systemctl show freecad-node -p MemoryPeak`（systemd 255 以上显示峰值）或 `/sys/fs/cgroup/system.slice/freecad-node.service/memory.peak`，必要时调高 `MemoryMax`。
+
+**部署步骤**（在节点上以 root 执行；仓库文件先同步到 `/opt/freecad-node/deploy/freecad-node/`）
+
+```sh
+# 1. 先看清理会删什么（只统计，不删除）
+AICAD_DATA_DIR=/opt/freecad-node/data/freecad python3 /opt/freecad-node/deploy/freecad-node/cleanup.py --dry-run
+
+# 2. 安装清理任务
+cp /opt/freecad-node/deploy/freecad-node/freecad-node-cleanup.service /etc/systemd/system/
+cp /opt/freecad-node/deploy/freecad-node/freecad-node-cleanup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now freecad-node-cleanup.timer
+systemctl list-timers freecad-node-cleanup.timer      # 确认下次触发时间
+systemctl start freecad-node-cleanup.service          # 手动跑一次，确认退出码 0
+journalctl -u freecad-node-cleanup.service -n 5 --no-pager
+
+# 3. 更新内存限制。先确认没有正在执行的建模，否则这一步会中断它
+ls /opt/freecad-node/data/freecad/jobs/queue /opt/freecad-node/data/freecad/jobs/running   # 应当都是空的
+cp /etc/systemd/system/freecad-node.service /etc/systemd/system/freecad-node.service.bak-20261204
+cp /opt/freecad-node/deploy/freecad-node/freecad-node.service /etc/systemd/system/freecad-node.service
+systemctl daemon-reload
+systemctl restart freecad-node
+systemctl show freecad-node -p MemoryHigh -p MemoryMax   # 期望 576716800 和 734003200
+journalctl -u freecad-node -n 3 --no-pager               # 期望 "executor ready"
+```
+
+**回滚**：`cp /etc/systemd/system/freecad-node.service.bak-20261204 /etc/systemd/system/freecad-node.service && systemctl daemon-reload && systemctl restart freecad-node`；清理任务用 `systemctl disable --now freecad-node-cleanup.timer` 停用。已被删除的结果、日志和备份文件不可恢复，但它们不影响页面功能。

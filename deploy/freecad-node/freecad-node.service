@@ -1,0 +1,34 @@
+[Unit]
+Description=FreeCAD executor for AI CAD (queue worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/freecad-node
+Environment=AICAD_PROJECT=/opt/freecad-node
+Environment=AICAD_MCP_DIR=/opt/freecad-node/mcp/freecad-mcp
+Environment=AICAD_RUNNER=/opt/freecad-node/runtime/freecad/runner.py
+Environment=AICAD_DATA_DIR=/opt/freecad-node/data/freecad
+Environment=AICAD_FREECADCMD=/usr/local/bin/freecadcmd
+Environment=AICAD_JOB_TIMEOUT=600
+Environment=HOME=/opt/freecad-node/data/home
+Environment=XDG_CONFIG_HOME=/opt/freecad-node/data/home/.config
+Environment=XDG_DATA_HOME=/opt/freecad-node/data/home/.local/share
+ExecStart=/usr/bin/python3 /opt/freecad-node/deploy/freecad-node/worker.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/freecad-node/data
+# 节点物理内存约 940 MB，系统和面板进程常驻约 550 MB。超过 MemoryHigh 内核开始限速回收，
+# 超过 MemoryMax 才终止进程。旧值 1200M 大于物理内存，起不到限制作用。
+MemoryHigh=550M
+MemoryMax=700M
+
+[Install]
+WantedBy=multi-user.target

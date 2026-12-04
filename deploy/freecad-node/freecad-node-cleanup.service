@@ -1,0 +1,18 @@
+[Unit]
+Description=Clean old FreeCAD executor records and backups (AI CAD node)
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Environment=AICAD_DATA_DIR=/opt/freecad-node/data/freecad
+ExecStart=/usr/bin/python3 /opt/freecad-node/deploy/freecad-node/cleanup.py
+Nice=19
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/freecad-node/data
+MemoryMax=100M
+TimeoutStartSec=120
