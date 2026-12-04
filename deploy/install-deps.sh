@@ -8,11 +8,11 @@ PY=$REPO/.venv/bin/python
 MIRROR=https://mirrors.tencent.com/pypi/simple
 TMP=$(mktemp -d)
 chown harnesscad:harnesscad "$TMP"
-run() { runuser -u harnesscad -- env HOME="$TMP/home" UV_CACHE_DIR="$TMP/cache" "$@"; }
+run() { runuser -u harnesscad -- env HOME="$TMP/home" UV_CACHE_DIR="$TMP/cache" UV_HTTP_TIMEOUT=60 UV_HTTP_RETRIES=5 "$@"; }
 cd "$REPO"
 run uv lock --check
 run uv export --locked --no-dev --no-emit-project --no-header --no-annotate -o "$TMP/req.txt"
 run uv pip install --python "$PY" --no-deps --require-hashes -r "$TMP/req.txt" \
-  --index-url "$MIRROR" --timeout 60 --retries 5 --progress-bar off
+  --index-url "$MIRROR" --no-progress
 rm -rf "$TMP"
 echo "依赖安装完成"
