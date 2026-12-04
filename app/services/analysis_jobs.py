@@ -59,6 +59,12 @@ class AnalysisTask:
     # 建模任务在节点队列里排在最前面一步之前的步骤数，只是给页面的提示。None 表示还不知道
     # （刚提交、读取失败）或已经没有在排队。同样只存在内存里，不写入数据库。
     queue_ahead: int | None = None
+    # 分析任务运行中的阶段（model、validating、saving）和当前是第几次模型调用。
+    # 只给页面显示进度，同样只存在内存里，不写入数据库。
+    stage: str | None = None
+    attempt: int = 1
+    # 分析完成后的用时和用量（elapsed_s、attempts、input_tokens、output_tokens），只在内存里。
+    stats: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可存入 async_tasks.data 的字典。"""

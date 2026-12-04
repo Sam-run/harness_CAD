@@ -75,6 +75,9 @@ class RunState:
     """一次调用内共享的依赖对象。校验器把提示（例如尺寸被降级）写在这里，调用结束后取出。"""
 
     warnings: list[str] = field(default_factory=list)
+    # 进度回调：校验开始时传 "validating"，校验未通过、模型要重新生成时传 "retry"。
+    # 回调不能抛异常，也不能阻塞，只用来更新页面上的阶段提示。
+    progress: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -158,7 +161,15 @@ def _build_agent(
 
     @agent.output_validator
     def _validate(ctx: RunContext[RunState], value: dict[str, Any]) -> dict[str, Any]:
-        return check(value, ctx.deps)
+        state = ctx.deps
+        if state.progress is not None:
+            state.progress("validating")
+        try:
+            return check(value, state)
+        except ModelRetry:
+            if state.progress is not None:
+                state.progress("retry")
+            raise
 
     return agent
 
@@ -195,9 +206,10 @@ async def _call(
     max_tokens: int,
     timeout_s: float,
     settings: Settings | None,
+    progress: Callable[[str], None] | None = None,
 ) -> AgentResult:
-    """运行 Agent，并把结果整理成 AgentResult。"""
-    state = RunState()
+    """运行 Agent，并把结果整理成 AgentResult。progress 见 RunState.progress。"""
+    state = RunState(progress=progress)
     result: CallResult = await call_agent(
         agent,
         user=user,
@@ -221,8 +233,12 @@ async def analyze_scene(
     request: str,
     images: Sequence[ImageInput] = (),
     settings: Settings | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> AgentResult:
-    """看图和文字需求，生成 MechanicalScene。对应 lib/analysis.js 的 analyzeScene。"""
+    """看图和文字需求，生成 MechanicalScene。对应 lib/analysis.js 的 analyzeScene。
+
+    progress 可选，用于把校验和重试的进度告诉调用方（页面显示阶段用）。
+    """
     summary = f"附带 {len(images)} 张图片。" if images else "没有图片，只依据文字。"
     user: list[Any] = [f"用户需求原文：\n{request}\n\n{summary}", *_image_parts(images)]
     agent = _build_agent(_contract_check(check_scene, "scene", with_warnings=True, request=request))
@@ -233,6 +249,7 @@ async def analyze_scene(
         max_tokens=VISION_MAX_TOKENS,
         timeout_s=VISION_TIMEOUT_S,
         settings=settings,
+        progress=progress,
     )
 
 
