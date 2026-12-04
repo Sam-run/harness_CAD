@@ -173,8 +173,14 @@
   .btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 
   /* 输入框 */
-  .composer { margin: 12px 16px 16px; padding: 8px 10px; border: 1px solid #dbe0ea; border-radius: 16px; background: var(--surface); box-shadow: 0 2px 8px rgba(27, 33, 48, .04); }
+  .composer { position: relative; margin: 12px 16px 16px; padding: 8px 10px; border: 1px solid #dbe0ea; border-radius: 16px; background: var(--surface); box-shadow: 0 2px 8px rgba(27, 33, 48, .04); }
   .composer:focus-within { border-color: var(--accent); }
+  .composer > :not(.meteors):not(.meteor-rim) { position: relative; z-index: 1; }
+  .meteors { position: absolute; inset: 0; z-index: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+  .meteor { position: absolute; height: 2px; border-radius: 2px; transform-origin: 0 50%; opacity: 0; background: linear-gradient(90deg, var(--accent) 0%, rgba(59, 115, 236, .35) 40%, rgba(59, 115, 236, 0) 100%); }
+  .meteor::before { content: ""; position: absolute; left: -1px; top: -1px; width: 4px; height: 4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(59, 115, 236, .55), 0 0 8px 2px rgba(59, 115, 236, .5); }
+  .meteor-rim { position: absolute; inset: -1px; z-index: 2; padding: 2px; border-radius: inherit; overflow: hidden; pointer-events: none; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; }
+  .meteor-glow { position: absolute; width: 88px; height: 88px; border-radius: 50%; opacity: 0; background: radial-gradient(circle, rgba(59, 115, 236, .95) 0%, rgba(59, 115, 236, .45) 35%, rgba(59, 115, 236, 0) 70%); }
   .composer-row { display: flex; align-items: flex-end; gap: 8px; }
   .composer textarea { flex: 1; min-width: 0; max-height: 140px; padding: 8px 0; border: 0; outline: 0; resize: none; background: transparent; line-height: 1.5; }
   .composer textarea::placeholder { color: #9aa2b2; }
@@ -270,6 +276,8 @@
     <div class="thread" id="thread"></div>
     <div class="dock-wrap" id="dockWrap"></div>
     <form class="composer" id="composer" autocomplete="off">
+      <div class="meteors" id="meteors" aria-hidden="true"></div>
+      <div class="meteor-rim" id="meteorRim" aria-hidden="true"></div>
       <div class="attach-chip" id="attachChip" hidden>
         <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-image"></use></svg>
         <span id="attachName"></span>
@@ -1621,6 +1629,50 @@
   });
 
   // ───────────── 初始化 ─────────────
+
+  // 输入框流星：隔几秒偶尔斜着划过一颗。流星线画在输入框背景层，边框环上另有一团光跟着流星头移动，
+  // 流星从上沿进、下沿出时，边框会随之依次亮起。两层都不挡文字、不拦截点击。
+  const meteorLayer = $('meteors');
+  const rimLayer = $('meteorRim');
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const METEOR_ANGLE = 18 * Math.PI / 180;
+  const GLOW_SIZE = 88;
+  function launchMeteor() {
+    if (document.hidden || reduceMotion.matches) return;
+    const { width, height } = meteorLayer.getBoundingClientRect();
+    if (!width) return;
+    const length = 70 + Math.random() * 50;
+    const distance = 160 + Math.random() * 80;
+    const shiftX = -Math.cos(METEOR_ANGLE) * distance;
+    const shiftY = Math.sin(METEOR_ANGLE) * distance;
+    const left = width * (0.45 + Math.random() * 0.6);
+    const top = -4 + Math.random() * height * 0.35;
+    const meteor = document.createElement('span');
+    meteor.className = 'meteor';
+    meteor.style.left = `${left}px`;
+    meteor.style.top = `${top}px`;
+    meteor.style.width = `${length}px`;
+    meteorLayer.appendChild(meteor);
+    const glow = document.createElement('span');
+    glow.className = 'meteor-glow';
+    glow.style.left = `${left + 2 - GLOW_SIZE / 2}px`;
+    glow.style.top = `${top + 2 - GLOW_SIZE / 2}px`;
+    rimLayer.appendChild(glow);
+    const track = (extra) => [
+      { opacity: 0, transform: `translate(0, 0) ${extra}` },
+      { opacity: 1, transform: `translate(${shiftX * 0.2}px, ${shiftY * 0.2}px) ${extra}`, offset: 0.2 },
+      { opacity: 1, transform: `translate(${shiftX * 0.65}px, ${shiftY * 0.65}px) ${extra}`, offset: 0.65 },
+      { opacity: 0, transform: `translate(${shiftX}px, ${shiftY}px) ${extra}` },
+    ];
+    const timing = { duration: 2000 + Math.random() * 1000, easing: 'cubic-bezier(.4, .1, .7, 1)', fill: 'forwards' };
+    glow.animate(track(''), timing);
+    meteor.animate(track(`rotate(${-METEOR_ANGLE}rad)`), timing).onfinish = () => { meteor.remove(); glow.remove(); };
+  }
+  function scheduleMeteor(first) {
+    const wait = first ? 2500 + Math.random() * 2000 : 6000 + Math.random() * 7000;
+    setTimeout(() => { launchMeteor(); scheduleMeteor(false); }, wait);
+  }
+  scheduleMeteor(true);
 
   async function init() {
     renderAll();
