@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI CAD</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <script src="/static/analytics.js" defer></script>
 <style>
   :root {
@@ -30,7 +31,7 @@
   .top { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--surface); position: relative; z-index: 20; }
   .top-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
   .brand { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
-  .brand .ic { font-size: 24px; color: var(--accent); }
+  .brand img { width: 28px; height: 28px; flex: none; }
   .top-sep { width: 1px; height: 20px; background: var(--line); flex: none; }
   .sess { position: relative; min-width: 0; }
   .sess-btn { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); }
@@ -242,7 +243,7 @@
 
 <header class="top">
   <div class="top-left">
-    <div class="brand"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-cube-fill"></use></svg><span>AI CAD</span></div>
+    <div class="brand"><img src="/static/favicon.svg" alt="" width="28" height="28"><span>AI CAD</span></div>
     <span class="top-sep"></span>
     <div class="sess">
       <button type="button" class="sess-btn" id="btnSessions" aria-haspopup="true" aria-expanded="false" title="历史会话">

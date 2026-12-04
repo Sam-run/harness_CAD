@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>AI CAD</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8df7"/>
+      <stop offset="1" stop-color="#2b5bd0"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <g transform="translate(31 34) scale(.92) translate(-28 -36)">
+    <path fill="#fff" d="M23.2 20.2L24.4 15.3 L31.6 15.3 L32.8 20.2A16.5 16.5 0 0 1 35.7 21.4L40.0 18.8 L45.2 24.0 L42.6 28.3A16.5 16.5 0 0 1 43.8 31.2L48.7 32.4 L48.7 39.6 L43.8 40.8A16.5 16.5 0 0 1 42.6 43.7L45.2 48.0 L40.0 53.2 L35.7 50.6A16.5 16.5 0 0 1 32.8 51.8L31.6 56.7 L24.4 56.7 L23.2 51.8A16.5 16.5 0 0 1 20.3 50.6L16.0 53.2 L10.8 48.0 L13.4 43.7A16.5 16.5 0 0 1 12.2 40.8L7.3 39.6 L7.3 32.4 L12.2 31.2A16.5 16.5 0 0 1 13.4 28.3L10.8 24.0 L16.0 18.8 L20.3 21.4A16.5 16.5 0 0 1 23.2 20.2Z"/>
+    <g fill="#2b5bd0">
+      <rect x="27.2" y="23.4" width="1.6" height="6.4"/>
+      <circle cx="28" cy="22.4" r="2.2"/>
+      <rect x="17" y="33" width="2.4" height="7.6" rx="1.1"/>
+      <rect x="36.6" y="33" width="2.4" height="7.6" rx="1.1"/>
+      <rect x="19" y="29.5" width="18" height="15" rx="5"/>
+    </g>
+    <ellipse cx="24.2" cy="37" rx="2" ry="2.8" fill="#ffd66b"/>
+    <ellipse cx="31.8" cy="37" rx="2" ry="2.8" fill="#ffd66b"/>
+  </g>
+  <path d="M53 5 54.9 9.6 59.5 11.5 54.9 13.4 53 18 51.1 13.4 46.5 11.5 51.1 9.6Z" fill="#ffd66b"/>
+</svg>
