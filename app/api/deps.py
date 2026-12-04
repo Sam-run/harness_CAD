@@ -6,13 +6,19 @@
 
 测试可以直接设置 ``app.state.pool`` 和 ``app.state.storage``，也可以用 ``app.dependency_overrides``
 替换 ``get_sessions``。
+
+没有登录，使用者靠 cookie ``aicad_owner`` 区分（``get_owner_id``）。会话仓库按它过滤，所以所有
+会话路由只能访问自己创建的会话。cookie 只在响应正常返回时写入；路由直接返回 Response 对象或抛出
+HTTPException 时不会带上它，而第一次请求（列表或新建会话）都是正常返回。
 """
 
 from __future__ import annotations
 
+import re
+import secrets
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
 
 from app.config import Settings, get_settings
 from app.db.sessions import SessionRepository
@@ -24,6 +30,10 @@ ATTACHMENT_ID_PATTERN = r"^sha256:[0-9a-f]{64}$"
 ATTACHMENT_ID_PREFIX = "sha256:"
 # 一次分析最多的图片数，与 lib/images.js 的 MAX_IMAGES 一致。
 MAX_IMAGES = 6
+
+OWNER_COOKIE = "aicad_owner"
+OWNER_ID_PATTERN = re.compile(r"own-[0-9a-f]{32}")
+OWNER_COOKIE_MAX_AGE_S = 365 * 24 * 3600
 
 SessionId = Annotated[
     str,
@@ -68,10 +78,33 @@ def require_storage(request: Request) -> Any:
     return storage
 
 
-def get_sessions(pool: Annotated[Any, Depends(require_pool)]) -> SessionRepository:
-    """会话仓库，建立在连接池上。测试可以用 dependency_overrides 替换。"""
-    return SessionRepository(pool)
+def get_owner_id(request: Request, response: Response) -> str:
+    """当前使用者的 ID。cookie 缺失或格式不对时生成新的，并写入响应。
 
+    ID 是 128 位随机数，只用来区分使用者，不代表身份：清掉 cookie 就看不到原来的会话。
+    https 访问时加 Secure。uvicorn 默认信任本机反向代理的 X-Forwarded-Proto，所以 Caddy 后面能识别出 https。
+    """
+    current = request.cookies.get(OWNER_COOKIE, "")
+    if OWNER_ID_PATTERN.fullmatch(current):
+        return current
+    owner_id = f"own-{secrets.token_hex(16)}"
+    response.set_cookie(
+        OWNER_COOKIE,
+        owner_id,
+        max_age=OWNER_COOKIE_MAX_AGE_S,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+    )
+    return owner_id
+
+
+def get_sessions(
+    pool: Annotated[Any, Depends(require_pool)],
+    owner_id: Annotated[str, Depends(get_owner_id)],
+) -> SessionRepository:
+    """当前使用者的会话仓库，建立在连接池上。测试可以用 dependency_overrides 替换。"""
+    return SessionRepository(pool, owner_id)
 
 # 路由参数用的依赖别名。写成 Annotated 而不是默认值，符合 FastAPI 的写法，也避开 B008。
 SessionRepo = Annotated[SessionRepository, Depends(get_sessions)]

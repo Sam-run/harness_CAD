@@ -22,6 +22,14 @@ CREATE INDEX IF NOT EXISTS sessions_active_created
     ON sessions (created_at DESC)
     WHERE deleted_at IS NULL;
 
+-- 会话归属。没有登录，按浏览器 cookie 里的随机 ID 区分使用者（见 app/api/deps.py 的 get_owner_id）。
+-- 加这一列之前创建的会话 owner_id 为空，任何使用者都查不到它们；行和对话记录仍然保留。
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS owner_id text;
+
+CREATE INDEX IF NOT EXISTS sessions_owner_active
+    ON sessions (owner_id, created_at DESC)
+    WHERE deleted_at IS NULL;
+
 -- 对话记录，用于恢复上下文。id 是自增序号，同一会话内按 id 排序即为发生顺序。
 CREATE TABLE IF NOT EXISTS messages (
     id          bigserial PRIMARY KEY,

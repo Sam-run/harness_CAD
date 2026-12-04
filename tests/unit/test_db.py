@@ -280,18 +280,18 @@ def test_create_session_使用参数化查询():
     db = FakeDb()
     db.row = {"id": "sess-x", "title": "t", "sandbox_id": None, "sandbox_tool": "ai-cad", "sandbox_state": None,
               "created_at": datetime.now(UTC), "deleted_at": None}
-    session = run(SessionRepository(db).create(title="法兰", sandbox_tool="ai-cad"))
+    session = run(SessionRepository(db, "own-a").create(title="法兰", sandbox_tool="ai-cad"))
     query, args = db.log[0][1], db.log[0][2]
     assert "INSERT INTO sessions" in query
     assert args[0].startswith("sess-") and len(args[0]) == len("sess-") + 16
-    assert args[1:] == ("法兰", "ai-cad")
+    assert args[1:] == ("own-a", "法兰", "ai-cad")
     assert session["sandbox_tool"] == "ai-cad"
 
 
 def test_用户输入只出现在参数里_不拼进_SQL():
     evil = "x'); DROP TABLE sessions; --"
     db = FakeDb()
-    repo = SessionRepository(db)
+    repo = SessionRepository(db, "own-a")
     db.row = message_row(content=evil)
     run(repo.create(title=evil))
     run(repo.append_message("sess-1", role="user", content=evil))
@@ -308,59 +308,70 @@ def test_get_返回已软删除的会话():
     db = FakeDb()
     db.row = {"id": "sess-1", "title": "", "sandbox_id": None, "sandbox_tool": None, "sandbox_state": None,
               "created_at": datetime.now(UTC), "deleted_at": datetime.now(UTC)}
-    session = run(SessionRepository(db).get("sess-1"))
+    session = run(SessionRepository(db, "own-a").get("sess-1"))
     assert session is not None
     assert session["deleted_at"] is not None
 
 
 def test_会话_get_不存在时返回_None():
     db = FakeDb()
-    assert run(SessionRepository(db).get("sess-missing")) is None
+    assert run(SessionRepository(db, "own-a").get("sess-missing")) is None
+
+
+def test_get_只按当前_owner_查询():
+    db = FakeDb()
+    run(SessionRepository(db, "own-a").get("sess-1"))
+    query, args = db.log[0][1], db.log[0][2]
+    assert "owner_id = $2" in query
+    assert args == ("sess-1", "own-a")
 
 
 def test_list_sessions_只查未删除的会话():
     db = FakeDb()
-    run(SessionRepository(db).list_sessions())
+    run(SessionRepository(db, "own-a").list_sessions())
     query = db.log[0][1]
     assert "WHERE deleted_at IS NULL" in query
+    assert "owner_id = $1" in query
     assert "ORDER BY created_at DESC" in query
+    assert db.log[0][2] == ("own-a",)
 
 
 def test_mark_deleted_是软删除_不执行_DELETE():
     db = FakeDb()
     db.value = "sess-1"
-    assert run(SessionRepository(db).mark_deleted("sess-1")) is True
+    assert run(SessionRepository(db, "own-a").mark_deleted("sess-1")) is True
     (kind, query, args), = db.log
     assert kind == "fetchval"
     assert query.lstrip().startswith("UPDATE sessions SET deleted_at")
     assert re.search(r"\bDELETE\b", query.upper()) is None
-    assert args == ("sess-1",)
+    assert "owner_id = $2" in query
+    assert args == ("sess-1", "own-a")
 
 
 def test_mark_deleted_重复删除保留第一次的时间():
     db = FakeDb()
-    run(SessionRepository(db).mark_deleted("sess-1"))
+    run(SessionRepository(db, "own-a").mark_deleted("sess-1"))
     assert "COALESCE(deleted_at, now())" in db.log[0][1]
 
 
 def test_mark_deleted_会话不存在时返回_False():
     db = FakeDb()
     db.value = None
-    assert run(SessionRepository(db).mark_deleted("sess-missing")) is False
+    assert run(SessionRepository(db, "own-a").mark_deleted("sess-missing")) is False
 
 
 def test_update_sandbox_设置_id_和状态():
     db = FakeDb()
     db.row = {"id": "sess-1", "title": "", "sandbox_id": "sbx-1", "sandbox_tool": "ai-cad",
               "sandbox_state": "running", "created_at": datetime.now(UTC), "deleted_at": None}
-    session = run(SessionRepository(db).update_sandbox("sess-1", sandbox_id="sbx-1", sandbox_state="running"))
+    session = run(SessionRepository(db, "own-a").update_sandbox("sess-1", sandbox_id="sbx-1", sandbox_state="running"))
     assert db.log[0][2] == ("sess-1", "sbx-1", "running")
     assert session is not None and session["sandbox_id"] == "sbx-1"
 
 
 def test_update_sandbox_会话不存在时返回_None():
     db = FakeDb()
-    assert run(SessionRepository(db).update_sandbox("sess-x", sandbox_id=None, sandbox_state=None)) is None
+    assert run(SessionRepository(db, "own-a").update_sandbox("sess-x", sandbox_id=None, sandbox_state=None)) is None
 
 
 def message_row(**overrides: Any) -> dict[str, Any]:
@@ -380,7 +391,7 @@ def test_append_message_tool_calls_编码为_jsonb():
     db = FakeDb()
     db.row = message_row(role="assistant", content="好的")
     calls = [{"name": "cad_create_plan", "args": {"面": "圆形"}}]
-    run(SessionRepository(db).append_message("sess-1", role="assistant", content="好的", tool_calls=calls))
+    run(SessionRepository(db, "own-a").append_message("sess-1", role="assistant", content="好的", tool_calls=calls))
     args = db.log[0][2]
     assert args[:3] == ("sess-1", "assistant", "好的")
     assert json.loads(args[3]) == calls
@@ -390,7 +401,7 @@ def test_append_message_tool_calls_编码为_jsonb():
 def test_append_message_无_tool_calls_时为_NULL():
     db = FakeDb()
     db.row = message_row(content="你好")
-    run(SessionRepository(db).append_message("sess-1", role="user", content="你好"))
+    run(SessionRepository(db, "own-a").append_message("sess-1", role="user", content="你好"))
     assert db.log[0][2][3] is None
 
 
@@ -398,7 +409,7 @@ def test_append_message_角色由数据库约束检查():
     # 角色只能是 system、user、assistant、tool（schema.sql 的 CHECK）。这里确认插入语句不改写角色。
     db = FakeDb()
     db.row = message_row(role="tool", content="ok")
-    run(SessionRepository(db).append_message("sess-1", role="tool", content="ok"))
+    run(SessionRepository(db, "own-a").append_message("sess-1", role="tool", content="ok"))
     assert db.log[0][2][1] == "tool"
     assert "CHECK (role IN ('system', 'user', 'assistant', 'tool'))" in SCHEMA_PATH.read_text(encoding="utf-8")
 
@@ -410,7 +421,7 @@ def test_list_messages_按写入顺序查询():
         {"id": 2, "session_id": "sess-1", "role": "assistant", "content": "b",
          "tool_calls": json.dumps([{"name": "t"}]), "created_at": None},
     ]
-    messages = run(SessionRepository(db).list_messages("sess-1"))
+    messages = run(SessionRepository(db, "own-a").list_messages("sess-1"))
     assert "ORDER BY id" in db.log[0][1]
     assert db.log[0][2] == ("sess-1",)
     assert [m["content"] for m in messages] == ["a", "b"]

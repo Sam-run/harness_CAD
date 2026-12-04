@@ -64,12 +64,18 @@ class FakeDb:
             if fragment in query:
                 raise exc
 
+    @staticmethod
+    def _public(row: dict[str, Any]) -> dict[str, Any]:
+        """查询只返回 _SESSION_COLUMNS 里的列，不含 owner_id。"""
+        return {key: value for key, value in row.items() if key != "owner_id"}
+
     async def fetchrow(self, query: str, *args: Any) -> Any:
         self._check(query)
         if "INSERT INTO sessions" in query:
-            session_id, title, sandbox_tool = args
+            session_id, owner_id, title, sandbox_tool = args
             row = {
                 "id": session_id,
+                "owner_id": owner_id,
                 "title": title,
                 "sandbox_id": None,
                 "sandbox_tool": sandbox_tool,
@@ -78,10 +84,12 @@ class FakeDb:
                 "deleted_at": None,
             }
             self.sessions[session_id] = row
-            return dict(row)
-        if "FROM sessions WHERE id = $1" in query:
+            return self._public(row)
+        if "FROM sessions WHERE id = $1 AND owner_id = $2" in query:
             row = self.sessions.get(args[0])
-            return dict(row) if row is not None else None
+            if row is None or row["owner_id"] != args[1]:
+                return None
+            return self._public(row)
         if "INSERT INTO messages" in query:
             session_id, role, content, tool_calls = args
             self._message_id += 1
@@ -101,7 +109,7 @@ class FakeDb:
         self._check(query)
         if "UPDATE sessions SET deleted_at" in query:
             row = self.sessions.get(args[0])
-            if row is None:
+            if row is None or row["owner_id"] != args[1]:
                 return None
             if row["deleted_at"] is None:
                 row["deleted_at"] = NOW
@@ -111,7 +119,7 @@ class FakeDb:
     async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
         self._check(query)
         if "FROM sessions" in query and "deleted_at IS NULL" in query:
-            return [dict(r) for r in self.sessions.values() if r["deleted_at"] is None]
+            return [self._public(r) for r in self.sessions.values() if r["deleted_at"] is None and r["owner_id"] == args[0]]
         if "FROM messages" in query:
             return [dict(m) for m in self.messages if m["session_id"] == args[0]]
         if "FROM async_tasks" in query:

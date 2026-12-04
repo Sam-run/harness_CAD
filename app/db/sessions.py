@@ -2,6 +2,10 @@
 
 删除会话是软删除：mark_deleted 只设置 deleted_at，行和对话记录都保留。
 列表（list）只返回未删除的会话；get 会返回已删除的会话，由调用方判断 deleted_at。
+
+仓库绑定一个 owner_id（见 app/api/deps.py 的 get_owner_id）。create 写入它，list_sessions、get、
+mark_deleted 只处理这个 owner 的会话，别人的会话按不存在处理。路由都先用 get 检查会话，所以
+append_message、list_messages、update_sandbox 不再单独过滤。
 """
 
 from __future__ import annotations
@@ -16,23 +20,23 @@ _SESSION_COLUMNS = "id, title, sandbox_id, sandbox_tool, sandbox_state, created_
 _MESSAGE_COLUMNS = "id, session_id, role, content, tool_calls, created_at"
 
 _CREATE_SQL = f"""
-INSERT INTO sessions (id, title, sandbox_tool)
-VALUES ($1, $2, $3)
+INSERT INTO sessions (id, owner_id, title, sandbox_tool)
+VALUES ($1, $2, $3, $4)
 RETURNING {_SESSION_COLUMNS}
 """
 
-_GET_SQL = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE id = $1"
+_GET_SQL = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE id = $1 AND owner_id = $2"
 
 _LIST_SQL = f"""
 SELECT {_SESSION_COLUMNS} FROM sessions
-WHERE deleted_at IS NULL
+WHERE deleted_at IS NULL AND owner_id = $1
 ORDER BY created_at DESC
 """
 
 # COALESCE 保证重复删除时保留第一次的删除时间。
 _MARK_DELETED_SQL = """
 UPDATE sessions SET deleted_at = COALESCE(deleted_at, now())
-WHERE id = $1
+WHERE id = $1 AND owner_id = $2
 RETURNING id
 """
 
@@ -72,29 +76,30 @@ def _message(row: Any) -> dict[str, Any]:
 
 
 class SessionRepository:
-    """会话仓库。db 是 asyncpg 连接池或连接。"""
+    """会话仓库。db 是 asyncpg 连接池或连接，owner_id 是当前使用者的 ID。"""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, owner_id: str) -> None:
         self._db = db
+        self._owner_id = owner_id
 
     async def create(self, *, title: str = "", sandbox_tool: str | None = None) -> dict[str, Any]:
-        """新建会话。沙箱在之后由 update_sandbox 记录。"""
-        row = await self._db.fetchrow(_CREATE_SQL, new_session_id(), title, sandbox_tool)
+        """新建属于当前 owner 的会话。沙箱在之后由 update_sandbox 记录。"""
+        row = await self._db.fetchrow(_CREATE_SQL, new_session_id(), self._owner_id, title, sandbox_tool)
         return _session(row)
 
     async def get(self, session_id: str) -> dict[str, Any] | None:
-        """返回会话，包括已软删除的。不存在时返回 None。"""
-        row = await self._db.fetchrow(_GET_SQL, session_id)
+        """返回当前 owner 的会话，包括已软删除的。不存在或属于别人时返回 None。"""
+        row = await self._db.fetchrow(_GET_SQL, session_id, self._owner_id)
         return None if row is None else _session(row)
 
     async def list_sessions(self) -> list[dict[str, Any]]:
-        """返回未删除的会话，按创建时间从新到旧排序。"""
-        rows = await self._db.fetch(_LIST_SQL)
+        """返回当前 owner 未删除的会话，按创建时间从新到旧排序。"""
+        rows = await self._db.fetch(_LIST_SQL, self._owner_id)
         return [_session(row) for row in rows]
 
     async def mark_deleted(self, session_id: str) -> bool:
-        """软删除会话：设置 deleted_at，不删除行。返回 False 表示会话不存在。"""
-        deleted_id = await self._db.fetchval(_MARK_DELETED_SQL, session_id)
+        """软删除会话：设置 deleted_at，不删除行。返回 False 表示会话不存在或属于别人。"""
+        deleted_id = await self._db.fetchval(_MARK_DELETED_SQL, session_id, self._owner_id)
         return deleted_id is not None
 
     async def update_sandbox(
