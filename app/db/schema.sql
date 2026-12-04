@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_session_order
     ON messages (session_id, id);
 
+-- 用户消息附带的图片附件 ID（形如 sha256:...），按上传顺序排列。没有图片时为 NULL。
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_ids jsonb;
+
 -- 任务。data 保存整条任务记录（即原 job.json 的内容）。
 -- session_id、state、updated_at 是 data 中同名字段的列副本，只用于查询。
 CREATE TABLE IF NOT EXISTS jobs (

@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -91,7 +93,7 @@ class FakeDb:
                 return None
             return self._public(row)
         if "INSERT INTO messages" in query:
-            session_id, role, content, tool_calls = args
+            session_id, role, content, tool_calls, attachment_ids = args
             self._message_id += 1
             row = {
                 "id": self._message_id,
@@ -99,6 +101,7 @@ class FakeDb:
                 "role": role,
                 "content": content,
                 "tool_calls": tool_calls,
+                "attachment_ids": json.loads(attachment_ids) if attachment_ids else None,
                 "created_at": NOW,
             }
             self.messages.append(row)
@@ -179,7 +182,7 @@ class FakeAnalyzer:
         self.error = error
         self.calls: list[dict[str, Any]] = []
 
-    async def __call__(self, *, request: str, images: Any = (), settings: Any = None) -> Any:
+    async def __call__(self, *, request: str, images: Any = (), settings: Any = None, progress: Any = None) -> Any:
         self.calls.append({"request": request, "images": list(images), "settings": settings})
         if self.error is not None:
             raise self.error
@@ -606,6 +609,37 @@ def wait_analysis(client: TestClient, sid: str, submit: Any) -> Any:
     raise AssertionError("分析任务未在时限内结束")
 
 
+def test_get_attachment_returns_image_bytes(harness: Harness) -> None:
+    client = harness.client
+    sid = create_session(client)
+    png_id = upload(client, sid, PNG).json()["id"]
+
+    response = client.get(f"/api/sessions/{sid}/attachments/{png_id}")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == PNG
+
+
+def test_get_attachment_unknown_id_is_422(harness: Harness) -> None:
+    client = harness.client
+    sid = create_session(client)
+    other = attachment_id(PNG_2)
+
+    response = client.get(f"/api/sessions/{sid}/attachments/{other}")
+
+    assert response.status_code == 422
+
+
+def test_get_attachment_from_other_session_is_422(harness: Harness) -> None:
+    client = harness.client
+    sid_a = create_session(client)
+    sid_b = create_session(client)
+    png_id = upload(client, sid_a, PNG).json()["id"]
+
+    assert client.get(f"/api/sessions/{sid_b}/attachments/{png_id}").status_code == 422
+
+
 def test_analyze_flow_loads_images_and_records_messages(harness: Harness) -> None:
     client = harness.client
     sid = create_session(client)
@@ -626,7 +660,45 @@ def test_analyze_flow_loads_images_and_records_messages(harness: Harness) -> Non
     detail = client.get(f"/api/sessions/{sid}").json()
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
     assert detail["messages"][0]["content"] == "做一个法兰盘"
+    assert detail["messages"][0]["attachment_ids"] == [png_id, jpeg_id]
+    assert detail["messages"][1]["attachment_ids"] is None
     assert json.loads(detail["messages"][1]["content"]) == harness.analyzer.value
+
+
+def test_analyze_reports_stage_attempt_and_stats(harness: Harness) -> None:
+    """分析任务运行中返回 stage 和 attempt，完成后返回用时与用量。"""
+    seen: list[tuple[str | None, int]] = []
+    gate = threading.Event()
+
+    async def fake(*, request: str, images: Any = (), settings: Any = None, progress: Any = None) -> Any:
+        progress("validating")
+        progress("retry")
+        while not gate.is_set():
+            await asyncio.sleep(0.005)
+        return SimpleNamespace(value=harness.analyzer.value, attempts=2, input_tokens=100, output_tokens=50)
+
+    harness.app.dependency_overrides[analysis.get_analyzer] = lambda: fake
+    client = harness.client
+    sid = create_session(client)
+    submit = analyze(client, sid, "一个圆柱", [])
+    task_id = submit.json()["task_id"]
+    for _ in range(200):
+        body = client.get(f"/api/sessions/{sid}/analyze/{task_id}").json()
+        assert "attempt" in body, body
+        if body["attempt"] == 2:
+            seen.append((body["stage"], body["attempt"]))
+            break
+        time.sleep(0.01)
+    gate.set()
+    done = wait_analysis(client, sid, submit).json()
+
+    assert seen == [("model", 2)]
+    assert done["status"] == "completed"
+    assert done["stage"] is None
+    assert done["max_attempts"] == 2
+    assert done["stats"]["attempts"] == 2
+    assert done["stats"]["output_tokens"] == 50
+    assert done["stats"]["elapsed_s"] >= 0
 
 
 def test_analyze_text_only(harness: Harness) -> None:
@@ -767,7 +839,9 @@ def test_error_bodies_never_contain_traceback(harness: Harness) -> None:
     response = wait_analysis(harness.client, sid, analyze(harness.client, sid, "x", []))
 
     assert "Traceback" not in response.text
-    assert set(response.json()) == {"task_id", "status", "result", "error"}
+    assert set(response.json()) == {
+        "task_id", "status", "result", "error", "stage", "attempt", "max_attempts", "stats",
+    }
 
 
 def test_analyze_uses_get_analyzer_override_only(harness: Harness) -> None:

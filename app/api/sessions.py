@@ -43,6 +43,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     tool_calls: list[Any] | None = None
+    attachment_ids: list[str] | None = None
     created_at: datetime
 
 

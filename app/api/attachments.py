@@ -10,13 +10,15 @@ attachments 表的 id 是全局唯一的。同样的图片被另一个会话上�
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Path, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from app.api.analysis import _load_image
 from app.api.deps import (
+    ATTACHMENT_ID_PATTERN,
     ATTACHMENT_ID_PREFIX,
     PoolDep,
     SessionId,
@@ -109,3 +111,20 @@ async def upload_attachment(
     cos_key = session_attachment_key(session_id, sha)
     await pool.execute(_INSERT_ATTACHMENT_SQL, attachment_id, cos_key, media_type, len(data))
     return {"id": attachment_id, "media_type": media_type, "size": len(data)}
+
+
+@router.get("/{session_id}/attachments/{attachment_id}")
+async def get_attachment(
+    session_id: SessionId,
+    attachment_id: Annotated[str, Path(pattern=ATTACHMENT_ID_PATTERN)],
+    repo: SessionRepo,
+    storage: StorageDep,
+) -> Response:
+    """返回本会话的一张附件图片，用于页面回显。不属于本会话或不存在时返回 422，与分析接口一致。"""
+    await require_active_session(repo, session_id)
+    image = await _load_image(storage, session_id, attachment_id)
+    return Response(
+        content=image.data,
+        media_type=image.media_type,
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )

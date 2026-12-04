@@ -80,7 +80,7 @@
   /* 主体：左侧叙述与决策，右侧结果 */
   .split { display: grid; grid-template-columns: minmax(380px, 40%) minmax(0, 1fr); min-height: 0; }
   .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
-  .thread { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 8px; }
+  .thread { flex: 1; min-height: 160px; overflow-y: auto; padding: 22px 24px 8px; }
   .thread-empty { margin: 18vh auto 0; max-width: 280px; text-align: center; color: var(--ink-3); }
   .thread-empty .ic { font-size: 28px; color: #b5bccb; margin-bottom: 8px; }
   .thread-empty b { display: block; margin-bottom: 4px; color: var(--ink-2); font-weight: 600; }
@@ -90,6 +90,19 @@
   .quote-text { padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--ink); cursor: pointer; }
   .quote-clamp { white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .quote-text[data-open="true"] .quote-clamp { display: block; -webkit-line-clamp: unset; }
+  .quote-more { display: none; margin-top: 4px; color: var(--accent-strong); font-size: 12px; }
+  .quote-text[data-long="true"] .quote-more { display: block; }
+  .quote-text[data-long="true"] .quote-more::before { content: "展开全文"; }
+  .quote-text[data-long="true"][data-open="true"] .quote-more::before { content: "收起"; }
+  .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+  .md p { margin: 0 0 8px; white-space: normal; }
+  .md ul, .md ol { margin: 0 0 8px; padding-left: 20px; }
+  .md code { padding: 1px 5px; border-radius: 4px; background: var(--line-soft); font-size: 12.5px; }
+  .md strong { color: var(--ink); font-weight: 600; }
+  .md-table { max-width: 100%; margin: 4px 0 10px; overflow-x: auto; border: 1px solid var(--line-soft); border-radius: 8px; }
+  .md-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .md-table th, .md-table td { padding: 6px 10px; border-top: 1px solid var(--line-soft); text-align: left; white-space: nowrap; }
+  .md-table th { border-top: 0; background: var(--bg, #f6f7fa); color: var(--ink-2); font-weight: 600; }
 
   .entry { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-top: 1px solid var(--line-soft); }
   .entry:first-child, .quote + .entry { border-top: 0; }
@@ -100,13 +113,15 @@
   .ehead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .ehead h3 { margin: 0; font-size: 15px; font-weight: 600; }
   .ehead time { flex: none; color: var(--ink-3); font-size: 12px; }
-  .entry p { margin: 2px 0 0; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+  .entry > div { min-width: 0; }
+  .entry p, .entry .md { margin: 2px 0 0; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
   .entry p:empty { display: none; }
+  .entry .md p { margin: 0 0 8px; }
   .entry.note { grid-template-columns: minmax(0, 1fr); color: var(--ink-3); font-size: 13px; }
 
   /* 决策面板：全页面唯一的浮起元素 */
   .dock-wrap { padding: 8px 16px 0; }
-  .dock { border: 1px solid var(--accent-line); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgba(47, 98, 214, .10); overflow: hidden; }
+  .dock { display: flex; flex-direction: column; max-height: min(52vh, 460px); border: 1px solid var(--accent-line); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgba(47, 98, 214, .10); overflow: hidden; }
   .dock-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 12px; background: var(--accent-soft); }
   .dock-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
   .dock-head p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
@@ -114,8 +129,9 @@
   .dock.ok .dock-head { background: var(--ok-soft); } .dock.ok .dock-ic { color: var(--ok); }
   .dock.bad .dock-head { background: var(--bad-soft); } .dock.bad .dock-ic { color: var(--bad); }
   .dock.warn .dock-head { background: var(--warn-soft); } .dock.warn .dock-ic { color: var(--warn); }
-  .layout-note { margin: 0; padding: 8px 0 2px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
+  .layout-note { margin: 0; padding: 8px 0 6px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
   .layout-note:first-child { border-top: 0; }
+  .layout-note.tail { color: var(--ink-3); font-size: 12px; }
   .layout-note b { color: var(--warn); font-weight: 600; }
   .fail-item { margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
   .fail-item:first-child { border-top: 0; }
@@ -134,7 +150,9 @@
   .step-row.failed .step-mark, .step-row.failed b { color: var(--bad); }
   .step-row.cancelled { opacity: .55; }
   .step-row.running .step-mark { color: var(--accent); }
-  .dock-body { padding: 4px 16px 6px; max-height: 32vh; overflow-y: auto; }
+  .dock-body { flex: 1 1 auto; min-height: 0; padding: 4px 16px 6px; overflow-y: auto; }
+  .dock-head, .dock-foot { flex: none; }
+  .dock .step-list { max-height: none; overflow: visible; }
   .dock-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 14px; }
   .dock-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 13px; text-align: right; }
   .dock-msg.error { color: var(--bad); }
@@ -189,9 +207,22 @@
   .icon-btn:disabled { opacity: .4; }
   .send { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--accent); color: #fff; font-size: 18px; }
   .send:disabled { background: #b9cdf7; }
-  .attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 2px 0 6px 4px; padding: 3px 4px 3px 10px; border-radius: 14px; background: var(--line-soft); color: var(--ink-2); font-size: 13px; }
-  .attach-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .attach-chip button { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--ink-3); }
+  .attach-list { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px 4px; }
+  .attach-list[hidden] { display: none; }
+  .attach-thumb { position: relative; display: block; width: 64px; height: 64px; }
+  .attach-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 10px; border: 1px solid var(--line-soft); }
+  .attach-thumb button { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: rgba(30, 36, 50, .75); color: #fff; font-size: 12px; }
+  .quote-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .quote-img { position: relative; display: block; max-width: 100%; border-radius: 8px; overflow: hidden; cursor: zoom-in; }
+  .quote-img img { display: block; max-width: 100%; height: 160px; object-fit: cover; }
+  .quote-imgs.multi .quote-img img { width: 120px; height: 120px; }
+  .quote-img.failed img { opacity: .45; }
+  .quote-img .retry { position: absolute; z-index: 1; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 4px 12px; border: 0; border-radius: 14px; background: var(--accent); color: #fff; font-size: 13px; cursor: pointer; }
+  .quote-img.uploading::after { content: ""; position: absolute; inset: 0; background: rgba(255, 255, 255, .55); }
+  .quote-img.uploading::before { content: ""; position: absolute; z-index: 1; top: 50%; left: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: quote-spin .8s linear infinite; }
+  @keyframes quote-spin { to { transform: rotate(360deg); } }
+  .lightbox { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgba(15, 20, 30, .82); cursor: zoom-out; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; background: #fff; }
 
   /* 右侧：结果 */
   .right { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 28px 32px; }
@@ -278,14 +309,10 @@
     <form class="composer" id="composer" autocomplete="off">
       <div class="meteors" id="meteors" aria-hidden="true"></div>
       <div class="meteor-rim" id="meteorRim" aria-hidden="true"></div>
-      <div class="attach-chip" id="attachChip" hidden>
-        <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-image"></use></svg>
-        <span id="attachName"></span>
-        <button type="button" id="btnAttachClear" aria-label="移除图片"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-x"></use></svg></button>
-      </div>
+      <div class="attach-list" id="attachList" hidden></div>
       <div class="composer-row">
         <button type="button" class="icon-btn" id="btnAttach" aria-label="上传机械图" title="上传机械图"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-paperclip"></use></svg></button>
-        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" hidden>
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
         <textarea id="text" rows="1" aria-label="消息"></textarea>
         <button type="submit" class="send" id="btnSend" aria-label="发送" disabled><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrow-up"></use></svg></button>
       </div>
@@ -362,7 +389,7 @@
     epoch: 0, sessionId: null, sessions: [], messages: [], scenes: [],
     analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
     waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-    plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null,
+    plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [],
     viewer: null, modelState: '',
     layoutWarnings: [],
     queueAhead: null,
@@ -594,7 +621,7 @@
     S.messages.forEach((message, index) => {
       const at = toTime(message.created_at);
       if (message.role === 'user') {
-        out.push({ kind: 'quote', title: firstUser ? '用户需求' : '补充', text: message.content, at });
+        out.push({ kind: 'quote', title: firstUser ? '用户需求' : '补充', text: message.content, at, images: (message.attachment_ids || []).map((id) => ({ url: `/api/sessions/${S.sessionId}/attachments/${id}`, state: 'done' })) });
         firstUser = false;
       } else if (message.role === 'assistant') {
         const scene = parseScene(message.content);
@@ -605,7 +632,7 @@
       }
       out.push(...(byAfter.get(index + 1) || []));
     });
-    if (S.localUser) out.push({ kind: 'quote', title: S.scenes.length ? '补充' : '用户需求', text: S.localUser.text, at: S.localUser.at });
+    if (S.localUser) out.push({ kind: 'quote', title: S.scenes.length ? '补充' : '用户需求', text: S.localUser.text, at: S.localUser.at, images: S.localUser.images });
     if (phase === 'confirm' || phase === 'ask') {
       const scene = currentScene();
       const pending = pendingOf(scene);
@@ -620,7 +647,53 @@
     return out;
   }
 
+  // 轻量 Markdown：表格、列表、粗体、行内代码。先转义再加标签，不会注入 HTML。
+  function inlineMd(text) {
+    return esc(text).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  }
+  function mdHtml(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const isSep = (line) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+    const out = [];
+    let para = [];
+    const flush = () => { if (para.length) { out.push(`<p>${para.map(inlineMd).join('<br>')}</p>`); para = []; } };
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (!line.trim()) { flush(); continue; }
+      if (line.includes('|') && i + 1 < lines.length && isSep(lines[i + 1])) {
+        flush();
+        const head = cells(line);
+        let rows = '';
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows += `<tr>${cells(lines[i]).map((c) => `<td>${inlineMd(c)}</td>`).join('')}</tr>`; i += 1; }
+        i -= 1;
+        out.push(`<div class="md-table"><table><thead><tr>${head.map((c) => `<th>${inlineMd(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`);
+      } else if (/^\s*([-*]|\d+[.)])\s+/.test(line)) {
+        flush();
+        const tag = /^\s*\d/.test(line) ? 'ol' : 'ul';
+        let items = '';
+        while (i < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[i])) { items += `<li>${inlineMd(lines[i].replace(/^\s*([-*]|\d+[.)])\s+/, ''))}</li>`; i += 1; }
+        i -= 1;
+        out.push(`<${tag}>${items}</${tag}>`);
+      } else if (/^#{1,4}\s+/.test(line)) {
+        flush();
+        out.push(`<p><strong>${inlineMd(line.replace(/^#{1,4}\s+/, ''))}</strong></p>`);
+      } else para.push(line);
+    }
+    flush();
+    return out.join('');
+  }
+
   const ENTRY_ICONS = { agent: 'sparkle-fill', done: 'check-circle-fill', warn: 'warning-circle-fill', error: 'warning-circle-fill', ask: 'question-fill' };
+
+  function quoteImages(images) {
+    if (!images || !images.length) return '';
+    const cells = images.map((img, i) => `<span class="quote-img${img.state === 'uploading' ? ' uploading' : ''}${img.state === 'failed' ? ' failed' : ''}" data-zoom="${esc(img.url)}">` +
+      `<img src="${esc(img.url)}" alt="上传的图片">` +
+      (img.state === 'failed' ? `<button type="button" class="retry" data-retry="${i}">重试</button>` : '') + '</span>');
+    return `<div class="quote-imgs${images.length > 1 ? ' multi' : ''}">${cells.join('')}</div>`;
+  }
 
   function renderThread(phase) {
     const box = $('thread');
@@ -631,13 +704,15 @@
       if (entry.kind === 'quote') {
         const key = `q${index}`;
         html.push(`<div class="quote"><div class="quote-label">${esc(entry.title)}</div>` +
-          `<div class="quote-text" data-key="${key}" data-open="${S.expanded.has(key)}" title="点击展开或收起"><div class="quote-clamp">${esc(entry.text)}</div></div></div>`);
+          `<div class="quote-text" data-key="${key}" data-open="${S.expanded.has(key)}" title="点击展开或收起">` +
+          quoteImages(entry.images) +
+          `<div class="quote-clamp">${esc(entry.text)}</div><div class="quote-more"></div></div></div>`);
       } else if (entry.kind === 'note') {
         html.push(`<div class="entry note">${esc(entry.text)}</div>`);
       } else {
         html.push(`<article class="entry ${entry.kind}"><span class="eicon">${ic(ENTRY_ICONS[entry.kind] || 'sparkle-fill')}</span>` +
           `<div><div class="ehead"><h3>${esc(entry.title || 'Agent')}</h3><time>${esc(fmtTime(entry.at))}</time></div>` +
-          `<p>${esc(entry.text)}</p></div></article>`);
+          (entry.kind === 'agent' ? `<div class="md">${mdHtml(entry.text)}</div>` : `<p>${esc(entry.text)}</p>`) + '</div></article>');
       }
     });
     if (S.activity) {
@@ -650,6 +725,12 @@
         '用文字说明零件和尺寸，或上传一张机械图。尺寸不确定的地方，我会在这里和你确认。</div>');
     }
     box.innerHTML = html.join('');
+    // 只有真正被截断的补充内容才显示「展开全文」
+    box.querySelectorAll('.quote-text').forEach((el) => {
+      const clamp = el.querySelector('.quote-clamp');
+      const open = el.dataset.open === 'true';
+      if (open || clamp.scrollHeight > clamp.clientHeight + 1) el.dataset.long = 'true';
+    });
     S.followThread = nearBottom || !!S.activity;
   }
 
@@ -989,8 +1070,11 @@
     $('btnAttach').disabled = blocked || hasScene;
     $('btnAttach').title = hasScene ? '分析完成后只能发送文字' : '上传机械图';
     $('btnSend').disabled = blocked || !text.value.trim();
-    $('attachChip').hidden = !S.attach;
-    if (S.attach) $('attachName').textContent = S.attach.name;
+    const list = $('attachList');
+    list.hidden = !S.attach.length;
+    list.innerHTML = S.attach.map((a, i) => `<span class="attach-thumb"><img src="${esc(a.url)}" alt="已选图片">` +
+      `<button type="button" data-remove="${i}" aria-label="移除图片"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-x"></use></svg></button></span>`).join('');
+    $('btnAttach').disabled = $('btnAttach').disabled || S.attach.length >= MAX_IMAGES;
   }
 
   function renderAll() {
@@ -1039,10 +1123,11 @@
 
   function resetSession() {
     S.epoch += 1;
+    if (S.retryUpload) S.retryUpload();
     Object.assign(S, {
       sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
       waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-      plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: null, modelState: '',
+      plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [], modelState: '',
       layoutWarnings: [], queueAhead: null,
     });
     disposeViewer();
@@ -1089,6 +1174,8 @@
 
   // ───────────── 动作：分析、对话 ─────────────
 
+  const MAX_IMAGES = 6;
+
   async function uploadImage(sessionId, file) {
     const res = await fetch(`/api/sessions/${sessionId}/attachments`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
     const data = await res.json().catch(() => ({}));
@@ -1096,11 +1183,56 @@
     return data;
   }
 
-  async function runAnalyze(text, file) {
+  // 后端分析任务的阶段 → 页面文案。重试时说明原因，避免用户以为卡住了。
+  function analyzeActivity(progress) {
+    const attempt = progress.attempt || 1;
+    const max = progress.max_attempts || 2;
+    if (attempt > 1) {
+      if (progress.stage === 'validating') return { label: '正在校验修正后的结果', detail: `第 ${attempt}/${max} 次生成` };
+      return { label: '结果未通过校验，模型正在修正', detail: `第 ${attempt}/${max} 次生成，用时会比平时长` };
+    }
+    if (progress.stage === 'validating') return { label: '正在校验分析结果', detail: '检查部件和尺寸是否符合规范' };
+    if (progress.stage === 'saving') return { label: '正在保存分析结果', detail: '' };
+    return { label: '模型正在识别部件和尺寸', detail: '通常需要几分钟' };
+  }
+
+  function analyzeStatsText(stats) {
+    const parts = [];
+    if (Number.isFinite(stats.elapsed_s)) parts.push(`模型分析用时 ${fmtElapsed(stats.elapsed_s * 1000)}`);
+    if (stats.attempts > 1) parts.push(`生成 ${stats.attempts} 次（首次未通过校验）`);
+    if (Number.isFinite(stats.output_tokens)) parts.push(`输出 ${(stats.output_tokens / 1000).toFixed(1)}k token`);
+    return parts.join(' · ');
+  }
+
+  // 逐张上传还没有 ID 的图片。失败的图片标为 failed，等用户在缩略图上点“重试”后再传，已成功的不重传。
+  async function uploadAll(sid, images, epoch) {
+    for (;;) {
+      const todo = images.filter((img) => !img.id);
+      todo.forEach((img) => { img.state = 'uploading'; });
+      setActivity('正在上传图片', `${images.length - todo.length}/${images.length}`);
+      renderThread(phaseOf());
+      await Promise.all(todo.map(async (img) => {
+        try { img.id = (await uploadImage(sid, img.file)).id; img.state = 'done'; }
+        catch (error) { img.state = 'failed'; img.error = error.message; }
+      }));
+      if (epoch !== S.epoch) return false;
+      const failed = images.filter((img) => !img.id);
+      if (!failed.length) return true;
+      S.activity = { label: `${failed.length} 张图片上传失败`, detail: failed[0].error, start: Date.now() };
+      renderThread(phaseOf());
+      await new Promise((resolve) => { S.retryUpload = resolve; });
+      S.retryUpload = null;
+      if (epoch !== S.epoch) return false;
+    }
+  }
+
+  async function runAnalyze(text, attach) {
     const epoch = S.epoch;
+    const images = attach.map((a) => ({ file: a.file, url: a.url, id: null, state: 'uploading' }));
+    let ok = false;
     S.busy.analyze = true;
-    S.localUser = { text, at: Date.now() };
-    setActivity('正在分析需求', '通常需要几分钟');
+    S.localUser = { text, at: Date.now(), images };
+    setActivity('正在准备分析', '');
     renderAll();
     let failed = false;
     try {
@@ -1110,19 +1242,30 @@
         S.sessionId = created.id;
       }
       const sid = S.sessionId;
-      let attachmentIds = [];
-      if (file) {
-        setActivity('正在上传图片');
-        renderThread(phaseOf());
-        attachmentIds = [(await uploadImage(sid, file)).id];
-        setActivity('正在分析需求', '通常需要几分钟');
+      if (images.length) {
+        if (!(await uploadAll(sid, images, epoch))) return;
       }
-      const sub = await api('POST', `/api/sessions/${sid}/analyze`, { text, attachment_ids: attachmentIds });
+      setActivity('正在读取图片并提交分析', '');
+      renderThread(phaseOf());
+      const sub = await api('POST', `/api/sessions/${sid}/analyze`, { text, attachment_ids: images.map((img) => img.id) });
+      const first = analyzeActivity({});
+      setActivity(first.label, first.detail);
+      renderThread(phaseOf());
       S.analysisTaskId = sub.task_id;
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/analyze/${sub.task_id}`), epoch);
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/analyze/${sub.task_id}`), epoch, (progress) => {
+        const next = analyzeActivity(progress);
+        if (!S.activity || (S.activity.label === next.label && S.activity.detail === next.detail)) return;
+        // 阶段变化时保留总计时，只换文案
+        S.activity.label = next.label;
+        S.activity.detail = next.detail;
+        renderThread(phaseOf());
+      });
       if (!done) return;
       if (done.status === 'completed') {
+        ok = true;
         await refreshMessages();
+        // 放在刷新之后，这样用时和用量显示在分析结果下面
+        if (done.stats) addEvent('note', '', analyzeStatsText(done.stats));
       } else {
         failed = true;
         addEvent('error', '分析失败', done.error || '未知原因');
@@ -1133,9 +1276,12 @@
     } finally {
       if (epoch === S.epoch) {
         S.busy.analyze = false; S.localUser = null; S.activity = null;
-        if (failed && !S.scenes.length) { $('text').value = text; S.attach = file ? { file, name: file.name } : null; }
+        if (failed && !S.scenes.length) { $('text').value = text; S.attach = attach; }
+        else attach.forEach((a) => URL.revokeObjectURL(a.url));
         try { await loadSessions(); } catch (_) { /* 列表刷新失败不影响当前页面 */ }
         renderAll();
+      } else if (!ok) {
+        attach.forEach((a) => URL.revokeObjectURL(a.url));
       }
     }
   }
@@ -1249,7 +1395,7 @@
   function layoutNoteHtml() {
     if (!S.layoutWarnings.length) return '';
     const items = layoutWarningLines().map((line) => `<p class="layout-note"><b>可能放不进</b> ${esc(line)}</p>`).join('');
-    return `${items}<p class="layout-note">这是建模前按参数做的估算，不拦截建模。冲突来自尺寸本身互相矛盾时，重新建模得到同样的结果。</p>`;
+    return `${items}<p class="layout-note tail">这是建模前按参数做的估算，不拦截建模。冲突来自尺寸本身互相矛盾时，重新建模得到同样的结果。</p>`;
   }
 
   function planSummary(plan) {
@@ -1485,6 +1631,22 @@
   });
 
   $('thread').addEventListener('click', (event) => {
+    if (event.target.closest('[data-retry]')) {
+      event.stopPropagation();
+      if (S.retryUpload) S.retryUpload();
+      return;
+    }
+    const zoom = event.target.closest('[data-zoom]');
+    if (zoom) {
+      const box = document.createElement('div');
+      box.className = 'lightbox';
+      const img = document.createElement('img');
+      img.src = zoom.dataset.zoom;
+      box.appendChild(img);
+      box.addEventListener('click', () => box.remove());
+      document.body.appendChild(box);
+      return;
+    }
     const quote = event.target.closest('.quote-text');
     if (!quote) return;
     const key = quote.dataset.key;
@@ -1613,19 +1775,28 @@
   });
   $('btnAttach').addEventListener('click', () => $('file').click());
   $('file').addEventListener('change', () => {
-    const file = $('file').files[0];
-    S.attach = file ? { file, name: file.name } : null;
+    const room = MAX_IMAGES - S.attach.length;
+    const files = [...$('file').files];
+    $('file').value = '';
+    if (files.length > room) addEvent('warn', `最多上传 ${MAX_IMAGES} 张图片`, `超出的 ${files.length - room} 张没有添加。`);
+    files.slice(0, Math.max(room, 0)).forEach((file) => S.attach.push({ file, name: file.name, url: URL.createObjectURL(file) }));
+    renderAll();
+  });
+  $('attachList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-remove]');
+    if (!button) return;
+    const [removed] = S.attach.splice(Number(button.dataset.remove), 1);
+    if (removed) URL.revokeObjectURL(removed.url);
     renderComposer(phaseOf());
   });
-  $('btnAttachClear').addEventListener('click', () => { S.attach = null; $('file').value = ''; renderComposer(phaseOf()); });
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
     const text = textBox.value.trim();
     if (!text || anyBusy() || S.waiting) return;
     const attach = S.attach;
     textBox.value = ''; autosize();
-    S.attach = null; $('file').value = '';
-    if (S.scenes.length) runChat(text); else runAnalyze(text, attach ? attach.file : null);
+    S.attach = [];
+    if (S.scenes.length) { attach.forEach((a) => URL.revokeObjectURL(a.url)); runChat(text); } else runAnalyze(text, attach);
   });
 
   // ───────────── 初始化 ─────────────

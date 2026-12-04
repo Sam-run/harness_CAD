@@ -17,7 +17,7 @@ from typing import Any
 from app.db.pool import Database
 
 _SESSION_COLUMNS = "id, title, sandbox_id, sandbox_tool, sandbox_state, created_at, deleted_at"
-_MESSAGE_COLUMNS = "id, session_id, role, content, tool_calls, created_at"
+_MESSAGE_COLUMNS = "id, session_id, role, content, tool_calls, attachment_ids, created_at"
 
 _CREATE_SQL = f"""
 INSERT INTO sessions (id, owner_id, title, sandbox_tool)
@@ -47,8 +47,8 @@ RETURNING {_SESSION_COLUMNS}
 """
 
 _APPEND_MESSAGE_SQL = f"""
-INSERT INTO messages (session_id, role, content, tool_calls)
-VALUES ($1, $2, $3, $4::jsonb)
+INSERT INTO messages (session_id, role, content, tool_calls, attachment_ids)
+VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
 RETURNING {_MESSAGE_COLUMNS}
 """
 
@@ -69,9 +69,11 @@ def _session(row: Any) -> dict[str, Any]:
 
 def _message(row: Any) -> dict[str, Any]:
     record = dict(row)
-    # tool_calls 是 jsonb。asyncpg 默认返回字符串，这里解码成 Python 对象。
+    # tool_calls、attachment_ids 是 jsonb。asyncpg 默认返回字符串，这里解码成 Python 对象。
     if isinstance(record["tool_calls"], str):
         record["tool_calls"] = json.loads(record["tool_calls"])
+    if isinstance(record.get("attachment_ids"), str):
+        record["attachment_ids"] = json.loads(record["attachment_ids"])
     return record
 
 
@@ -120,10 +122,17 @@ class SessionRepository:
         role: str,
         content: str,
         tool_calls: list[Any] | None = None,
+        attachment_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """追加一条对话记录。role 必须是 system、user、assistant 或 tool（数据库约束）。"""
+        """追加一条对话记录。role 必须是 system、user、assistant 或 tool（数据库约束）。
+
+        attachment_ids 是这条消息附带的图片附件 ID，空列表按没有图片处理。
+        """
         tool_calls_json = None if tool_calls is None else json.dumps(tool_calls, ensure_ascii=False)
-        row = await self._db.fetchrow(_APPEND_MESSAGE_SQL, session_id, role, content, tool_calls_json)
+        attachment_json = json.dumps(attachment_ids) if attachment_ids else None
+        row = await self._db.fetchrow(
+            _APPEND_MESSAGE_SQL, session_id, role, content, tool_calls_json, attachment_json
+        )
         return _message(row)
 
     async def list_messages(self, session_id: str) -> list[dict[str, Any]]:

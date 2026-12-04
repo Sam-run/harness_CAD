@@ -11,6 +11,7 @@ analyze_scene 通过 get_analyzer 依赖取得，测试可以用 app.dependency_
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -31,9 +32,9 @@ from app.api.deps import (
 from app.config import Settings
 from app.contracts import apply_confirmations, pending_confirmations
 from app.llm import ImageInput, analyze_scene
-from app.llm.client import require_config
+from app.llm.client import MAX_ATTEMPTS, require_config
 from app.llm.errors import LLMError
-from app.services.analysis_jobs import COMPLETED, AnalysisTaskRegistry
+from app.services.analysis_jobs import COMPLETED, RUNNING, AnalysisTaskRegistry
 from app.storage.attachments import attachment_id, sniff_media_type
 from app.storage.errors import ObjectNotFound
 from app.storage.keys import session_attachment_key
@@ -74,6 +75,13 @@ class AnalysisTaskStatus(BaseModel):
     status: str
     result: Any = None
     error: str | None = None
+    # 运行中的阶段：model（模型生成）、validating（校验）、saving（保存）。结束后为 None。
+    stage: str | None = None
+    # 当前是第几次模型调用，最多 max_attempts 次；大于 1 说明上一次没有通过校验。
+    attempt: int = 1
+    max_attempts: int = MAX_ATTEMPTS
+    # 完成后的用时和用量，没有数据时为 None。
+    stats: dict[str, Any] | None = None
 
 
 class AnalyzeIn(BaseModel):
@@ -138,9 +146,32 @@ async def analyze(
     images = [await _load_image(storage, session_id, aid) for aid in body.attachment_ids]
     registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
 
+    record: Any = None
+
+    def progress(event: str) -> None:
+        """agent 回调：校验开始或校验未通过。record 在任务启动后才赋值，回调只会在那之后触发。"""
+        if record is None:
+            return
+        if event == "validating":
+            record.stage = "validating"
+        elif event == "retry":
+            record.attempt += 1
+            record.stage = "model"
+
     async def work() -> Any:
-        result = await analyzer(request=body.text, images=images, settings=settings)
-        await repo.append_message(session_id, role="user", content=body.text)
+        started = time.monotonic()
+        record.stage = "model"
+        result = await analyzer(request=body.text, images=images, settings=settings, progress=progress)
+        record.stage = "saving"
+        record.stats = {
+            "elapsed_s": round(time.monotonic() - started, 1),
+            "attempts": getattr(result, "attempts", None),
+            "input_tokens": getattr(result, "input_tokens", None),
+            "output_tokens": getattr(result, "output_tokens", None),
+        }
+        await repo.append_message(
+            session_id, role="user", content=body.text, attachment_ids=body.attachment_ids
+        )
         await repo.append_message(
             session_id,
             role="assistant",
@@ -170,6 +201,9 @@ async def get_analysis(
         "status": record.status,
         "result": record.result if record.status == COMPLETED else None,
         "error": record.error,
+        "stage": record.stage if record.status == RUNNING else None,
+        "attempt": record.attempt,
+        "stats": record.stats if record.status == COMPLETED else None,
     }
 
 
