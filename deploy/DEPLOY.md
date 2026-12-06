@@ -87,7 +87,7 @@ Host 43.143.216.99
 
 之后直接 `ssh 43.143.216.99` 即可。对应的公钥已经在服务器 `ubuntu` 用户的 `~/.ssh/authorized_keys` 里。
 
-这个账号和 CI 用的 `deployci` 是两个账号（CI 的私钥存在 GitHub Secrets 里，见 [deploy.yml](../.github/workflows/deploy.yml)）。下面凡是写 `sudo` 的命令，都要求 `ubuntu` 有 sudo 权限，这一点还没有核实，首次使用时先执行 `sudo -n true` 确认。
+这个账号和 CI 用的 `deployci` 是两个账号（CI 的私钥存在 GitHub Secrets 里，见 [deploy.yml](../.github/workflows/deploy.yml)）。`ubuntu` 在 `sudo` 组里，可以免密 `sudo`（2026-12-06 已在服务器上核实），下面写 `sudo` 的命令直接执行即可。
 
 ### 首次安装
 
@@ -95,7 +95,7 @@ Host 43.143.216.99
 # 在本机上传到服务器的 /tmp
 scp deploy/cvm-deploy.sh 43.143.216.99:/tmp/cvm-deploy.sh
 
-# 登录服务器（ssh 43.143.216.99）后，以 root 执行（ubuntu 需要有 sudo 权限，见上）
+# 登录服务器（ssh 43.143.216.99）后，以 root 执行
 sudo install -m 0755 -o root -g root /tmp/cvm-deploy.sh /usr/local/sbin/cad-deploy
 sudo sh -n /usr/local/sbin/cad-deploy && echo 语法OK
 sha256sum /usr/local/sbin/cad-deploy deploy/cvm-deploy.sh   # 两个哈希应一致（后者在本机用 shasum -a 256）
