@@ -191,10 +191,10 @@ def test_freecad_node_settings_default_empty(clean_env: pytest.MonkeyPatch) -> N
 def test_freecad_node_settings_read_from_env(clean_env: pytest.MonkeyPatch) -> None:
     from app.config import Settings
 
-    clean_env.setenv("FREECAD_NODE_HOST", "81.70.186.83")
+    clean_env.setenv("FREECAD_NODE_HOST", "freecad-node.test")
     clean_env.setenv("FREECAD_NODE_KEY_PATH", "/etc/harness_cad/freecad_node_key")
     clean_env.setenv("FREECAD_NODE_KNOWN_HOSTS", "/etc/harness_cad/known_hosts")
     s = Settings()
-    assert s.freecad_node_host == "81.70.186.83"
+    assert s.freecad_node_host == "freecad-node.test"
     assert s.freecad_node_key_path == "/etc/harness_cad/freecad_node_key"
     assert s.freecad_node_known_hosts == "/etc/harness_cad/known_hosts"

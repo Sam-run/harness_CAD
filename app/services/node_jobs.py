@@ -1,6 +1,6 @@
 """FreeCAD 节点的建模任务：提交到文件队列，并读回结果。
 
-节点（81.70.186.83）上的 worker 从 `jobs/queue/` 领取任务，把结果写到 `jobs/results/`。
+节点（地址由 FREECAD_NODE_HOST 指定）上的 worker 从 `jobs/queue/` 领取任务，把结果写到 `jobs/results/`。
 这里通过 SSH 客户端的 write/read 完成提交和读取，任务文件格式与 mcp/freecad-mcp/freecad_mcp/jobs.py 一致。
 
 建模任务按 cad_run_steps 的语义提交：一批步骤按顺序执行，某一步失败后，同批后面还在排队的步骤会被取消。

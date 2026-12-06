@@ -18,7 +18,7 @@ from app.sandbox.client import (
 from app.sandbox.ssh import GUARD_DENIED, GUARD_NOT_FOUND, NodeTarget, SshSandboxClient
 from app.sandbox.store import read_records, verify_dir
 
-TARGET = NodeTarget(host="81.70.186.83", key_path="/etc/harness_cad/freecad_node_key", known_hosts="/etc/harness_cad/known_hosts")
+TARGET = NodeTarget(host="freecad-node.test", key_path="/etc/harness_cad/freecad_node_key", known_hosts="/etc/harness_cad/known_hosts")
 REF = SandboxRef(sandbox_id="freecad-node", tool="cad")
 
 
@@ -74,13 +74,13 @@ def test_ssh_options_are_strict() -> None:
     assert "BatchMode=yes" in argv
     assert "StrictHostKeyChecking=yes" in argv
     assert f"UserKnownHostsFile={TARGET.known_hosts}" in argv
-    assert argv[-1] == "root@81.70.186.83" or "root@81.70.186.83" in argv
+    assert f"root@{TARGET.host}" in argv
 
 
 def test_repr_has_no_key_material() -> None:
     client, _ = make()
     text = repr(client)
-    assert "81.70.186.83" in text
+    assert TARGET.host in text
     assert "freecad_node_key" not in text
 
 

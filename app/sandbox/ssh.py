@@ -1,4 +1,4 @@
-"""SandboxClient over SSH, for the FreeCAD execution node (81.70.186.83).
+"""SandboxClient over SSH, for the FreeCAD execution node (address from FREECAD_NODE_HOST).
 
 The node is not an Agent sandbox. It is a fixed host that runs the FreeCAD executor. This client
 reaches it with `ssh` and a dedicated key. The key is restricted on the node by a forced command

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Long-running FreeCAD executor for the FreeCAD node (81.70.186.83).
+"""Long-running FreeCAD executor for the FreeCAD node (host set by FREECAD_NODE_HOST).
 
 The MCP server starts the executor only while its stdio session is open. On the node the executor
 has to run as a service, so this worker starts the same JobStore and Executor without MCP. It also
