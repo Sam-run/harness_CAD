@@ -155,7 +155,7 @@
   .dock-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 13px; text-align: right; }
   .dock-msg.error { color: var(--bad); }
 
-  .drow { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 118px 78px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+  .drow { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 118px 84px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line-soft); }
   .drow.dhead { border-top: 0; padding: 8px 0 4px; color: var(--ink-3); font-size: 12px; }
   .dname b { font-weight: 600; margin-right: 6px; }
   .dname span, .dcand em { color: var(--ink-3); font-style: normal; }
@@ -170,6 +170,17 @@
   .chip-btn[aria-pressed="true"] { border-color: transparent; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
   .chip-btn:disabled { opacity: .45; }
 
+  .env { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--stage); }
+  .env-title { margin: 0 0 6px; font-size: 13px; color: var(--ink-2); }
+  .env-title b { color: var(--ink); font-weight: 600; }
+  .env-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .env-row .dinput { width: 112px; flex: none; background: var(--surface); }
+  .env-row label { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; }
+  .env-hint { margin: 6px 0 0; color: var(--ink-3); font-size: 12px; }
+  .drow .dact { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+  .mini-link { padding: 0; border: 0; background: none; color: var(--accent-strong); font-size: 12px; text-align: center; }
+  .mini-link:hover:not(:disabled) { text-decoration: underline; }
+  .mini-link:disabled { color: var(--ink-3); opacity: .6; }
   .q { padding: 10px 0; border-top: 1px solid var(--line-soft); }
   .q:first-child { border-top: 0; }
   .q-text { font-weight: 600; }
@@ -391,6 +402,7 @@
     viewer: null, modelState: '',
     layoutWarnings: [],
     queueAhead: null,
+    envelope: { length: '', width: '', height: '' },
   };
 
   // ───────────── 基础工具 ─────────────
@@ -744,20 +756,42 @@
     return `<span class="dock-msg${S.dockMsg && S.dockMsg.error ? ' error' : ''}" id="dockMsg">${S.dockMsg ? esc(S.dockMsg.text) : ''}</span>`;
   }
 
+  const ENVELOPE_FIELDS = [['length', '总长', 'X'], ['width', '总宽', 'Y'], ['height', '总高', 'Z']];
+
+  function envelopeBlock(pending) {
+    const missing = pending.filter((d) => d.source === 'unknown').length;
+    const busy = !!S.busy.reestimate;
+    const inputs = ENVELOPE_FIELDS.map(([axis, label, dir]) =>
+      `<label>${label}<span class="dinput"><input type="number" step="any" min="0" inputmode="decimal" data-env="${axis}" value="${esc(S.envelope[axis])}" placeholder="选填" aria-label="${label}（沿 ${dir}）" ${busy ? 'disabled' : ''}><span>mm</span></span></label>`).join('');
+    const filled = ENVELOPE_FIELDS.some(([axis]) => envelopeValue(axis) !== null);
+    return `<div class="env"><p class="env-title"><b>整体尺寸</b>${missing ? `（${missing} 项没有候选值）` : ''}：知道整体大概多大，Agent 能据此推算每个部件</p>` +
+      `<div class="env-row">${inputs}<button type="button" class="btn" data-act="reestimate" ${filled && !busy ? '' : 'disabled'}>${busy ? '正在估算…' : '按整体尺寸重新估算'}</button></div>` +
+      '<p class="env-hint">长、宽、高分别沿 X、Y、Z。三项都可以只填已知的；已采用或确认过的值不会被改动。</p></div>';
+  }
+
+  function envelopeValue(axis) {
+    const raw = S.envelope[axis];
+    if (raw === '' || raw === undefined) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 && n <= 100000 ? n : null;
+  }
+
   function confirmTable(pending, scene) {
+    const busy = !!S.busy.reestimate;
     const rows = pending.map((dim) => {
       const key = dimKey(dim);
       const candidate = dim.source === 'estimated'
         ? `${esc(valueText(dim, dim.value))} <em>(${Number(dim.confidence).toFixed(2)})</em>` : '<em>未给出</em>';
       const draft = S.dimDraft[key] ?? '';
       const adopted = S.adopted.has(key);
+      const recommend = `<button type="button" class="mini-link" data-act="recommend" ${busy ? 'disabled' : ''} title="让 Agent 参考已确认的尺寸，推荐一个值填进输入框，不会自动采用">${dim.source === 'estimated' ? '重新推荐' : '推荐一个值'}</button>`;
       return `<div class="drow" data-key="${esc(key)}">` +
         `<div class="dname" title="${esc(key)}"><b>${esc(componentLabel(scene, dim.component_id))}</b><span>${esc(dimLabel(dim))}</span></div>` +
         `<div class="dcand">${candidate}</div>` +
         `<label class="dinput"><input type="number" step="any" inputmode="decimal" value="${esc(draft)}" placeholder="填写" aria-label="${esc(componentLabel(scene, dim.component_id) + ' ' + dimLabel(dim))}"><span>${esc(unitOf(dim))}</span></label>` +
-        `<button type="button" class="chip-btn" data-act="adopt" aria-pressed="${adopted}" ${draft === '' ? 'disabled' : ''}>${adopted ? ic('check') + '已采用' : '采用'}</button></div>`;
+        `<div class="dact"><button type="button" class="chip-btn" data-act="adopt" aria-pressed="${adopted}" ${draft === '' ? 'disabled' : ''}>${adopted ? ic('check') + '已采用' : '采用'}</button>${recommend}</div></div>`;
     });
-    return '<div class="drow dhead"><span>参数</span><span>候选值（置信度）</span><span>你的值</span><span></span></div>' + rows.join('');
+    return envelopeBlock(pending) + '<div class="drow dhead"><span>参数</span><span>候选值（置信度）</span><span>你的值</span><span></span></div>' + rows.join('');
   }
 
   function confirmLabel(count, total) {
@@ -793,9 +827,9 @@
       const pending = pendingOf(scene);
       const body = S.waiting.map((q) => {
         const dim = pending.find((d) => d.component_id === q.component_id && d.name === q.name);
-        const meta = dim ? (dim.source === 'estimated' ? `候选值 ${valueText(dim, dim.value)} · 置信度 ${Number(dim.confidence).toFixed(2)}` : '需求里没有给出，选择「跳过」不会写入数值') : '';
+        const meta = dim ? (dim.source === 'estimated' ? `候选值 ${valueText(dim, dim.value)} · 置信度 ${Number(dim.confidence).toFixed(2)}` : '需求里没有给出。可以让 Agent 估一个值，或选择「跳过」（不会写入数值）') : '';
         const choice = S.choices[q.call_id];
-        const opts = (q.options || ['采用候选值', '跳过']).map((o) => `<button type="button" class="btn ${choice === o ? 'primary' : ''}" data-act="answer" data-call="${esc(q.call_id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('');
+        const opts = (q.options || ['采用候选值', '让 Agent 再估一次', '跳过']).map((o) => `<button type="button" class="btn ${choice === o ? 'primary' : ''}" data-act="answer" data-call="${esc(q.call_id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('');
         return `<div class="q"><div class="q-text">${esc(q.question)}</div><div class="q-meta">${esc(meta)}</div><div class="q-opts">${opts}</div></div>`;
       }).join('');
       html = dockShell({ icon: 'question-fill', title: `Agent 在问 · 还有 ${pending.length} 项待确认`, sub: '回答后我会继续确认下一项。', body, foot: dockMsgHtml() });
@@ -1126,7 +1160,7 @@
       sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
       waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
       plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [], modelState: '',
-      layoutWarnings: [], queueAhead: null,
+      layoutWarnings: [], queueAhead: null, envelope: { length: '', width: '', height: '' },
     });
     disposeViewer();
     $('text').value = '';
@@ -1311,8 +1345,9 @@
   async function submitAnswers() {
     const epoch = S.epoch;
     const answers = S.waiting.map((q) => ({ call_id: q.call_id, answer: S.choices[q.call_id] }));
+    const reestimating = answers.some((a) => a.answer === '让 Agent 再估一次');
     S.busy.chat = true;
-    setActivity('Agent 正在继续确认');
+    setActivity(reestimating ? 'Agent 正在重新估算' : 'Agent 正在继续确认', reestimating ? '参考已确认的尺寸，通常几十秒' : '');
     renderAll();
     try {
       const out = await api('POST', `/api/sessions/${S.sessionId}/chat/answers`, { answers });
@@ -1348,6 +1383,41 @@
       if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
     } finally {
       if (epoch === S.epoch) { S.busy.confirm = false; renderAll(); }
+    }
+  }
+
+  // 重新估算：envelopeOnly 为 true 时用页面上填的整体尺寸；only 是单项 [{component_id, name}]。
+  // 完成后新的 Scene 会作为最新的助手消息保存，这里刷新后把新估算值预填进输入框，但不替用户“采用”。
+  async function runReestimate({ envelope, only }) {
+    const epoch = S.epoch;
+    const body = {};
+    if (envelope) body.envelope = envelope;
+    if (only) body.only = only;
+    S.busy.reestimate = true;
+    S.dockMsg = { text: only ? '正在推荐…' : '正在按整体尺寸重新估算，通常需要几十秒…' };
+    renderDock(phaseOf());
+    try {
+      const sub = await api('POST', `/api/sessions/${S.sessionId}/analyze/${S.analysisTaskId}/reestimate`, body);
+      const done = await pollUntilDone(() => api('GET', `/api/sessions/${S.sessionId}/analyze/${sub.task_id}`), epoch, null);
+      if (!done) return;
+      if (done.status !== 'completed') { S.dockMsg = { text: done.error || '重新估算失败', error: true }; return; }
+      // 之后的写回走新任务，旧任务的结果服务端已同步，但任务 ID 以最新为准。
+      S.analysisTaskId = sub.task_id;
+      const touched = only ? new Set(only.map((t) => `${t.component_id}.${t.name}`)) : null;
+      await refreshMessages();
+      for (const dim of pendingOf(currentScene())) {
+        const key = dimKey(dim);
+        if (dim.source !== 'estimated') continue;
+        if (touched && !touched.has(key)) continue;
+        if (S.adopted.has(key)) continue;
+        S.dimDraft[key] = String(dim.value);
+      }
+      const n = done.stats && done.stats.reestimated;
+      S.dockMsg = { text: `已重新估算 ${Number.isFinite(n) ? n : ''} 项，请核对后再采用` };
+    } catch (error) {
+      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
+    } finally {
+      if (epoch === S.epoch) { S.busy.reestimate = false; renderAll(); }
     }
   }
 
@@ -1660,6 +1730,13 @@
   }, true);
 
   $('dockWrap').addEventListener('input', (event) => {
+    const axis = event.target.dataset && event.target.dataset.env;
+    if (axis) {
+      S.envelope[axis] = event.target.value;
+      const button = $('dockWrap').querySelector('[data-act="reestimate"]');
+      if (button) button.disabled = !ENVELOPE_FIELDS.some(([a]) => envelopeValue(a) !== null) || !!S.busy.reestimate;
+      return;
+    }
     const row = event.target.closest('.drow[data-key]');
     if (!row || !event.target.matches('input')) return;
     const key = row.dataset.key;
@@ -1695,6 +1772,14 @@
         if (dim.source === 'estimated') { S.dimDraft[dimKey(dim)] = String(dim.value); S.adopted.add(dimKey(dim)); }
       }
       renderDock(phaseOf());
+    } else if (act === 'reestimate') {
+      const envelope = {};
+      for (const [axis] of ENVELOPE_FIELDS) { const v = envelopeValue(axis); if (v !== null) envelope[axis] = v; }
+      if (Object.keys(envelope).length) runReestimate({ envelope });
+    } else if (act === 'recommend') {
+      const row = target.closest('.drow');
+      const dim = pendingOf(currentScene()).find((d) => dimKey(d) === row.dataset.key);
+      if (dim) runReestimate({ only: [{ component_id: dim.component_id, name: dim.name }] });
     } else if (act === 'confirm') confirmDimensions();
     else if (act === 'chat-confirm') runChat('请逐项确认待确认的尺寸。');
     else if (act === 'answer') {

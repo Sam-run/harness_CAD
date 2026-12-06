@@ -2,11 +2,15 @@
 
 from app.contracts.checks import (
     ASSEMBLY_ID,
+    ENVELOPE_AXES,
+    ENVELOPE_NAMES,
     MAX_AUTO_MOVE_MM,
     MAX_REPAIR_ACTIONS,
     TUNABLE_ARGUMENTS,
     TUNABLE_PROPERTIES,
     apply_confirmations,
+    apply_estimates,
+    check_estimates,
     check_plan,
     check_repair,
     check_review,
@@ -17,6 +21,7 @@ from app.contracts.checks import (
     normalize_plan,
     pending_confirmations,
     plan_facts,
+    scene_envelope,
 )
 from app.contracts.layout import layout_conflicts
 from app.contracts.schema import CAD_TOOLS, validate
@@ -24,11 +29,15 @@ from app.contracts.schema import CAD_TOOLS, validate
 __all__ = [
     "ASSEMBLY_ID",
     "CAD_TOOLS",
+    "ENVELOPE_AXES",
+    "ENVELOPE_NAMES",
     "MAX_AUTO_MOVE_MM",
     "MAX_REPAIR_ACTIONS",
     "TUNABLE_ARGUMENTS",
     "TUNABLE_PROPERTIES",
     "apply_confirmations",
+    "apply_estimates",
+    "check_estimates",
     "check_plan",
     "check_repair",
     "check_review",
@@ -40,5 +49,6 @@ __all__ = [
     "normalize_plan",
     "pending_confirmations",
     "plan_facts",
+    "scene_envelope",
     "validate",
 ]

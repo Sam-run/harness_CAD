@@ -23,6 +23,7 @@ _LAZY: dict[str, str] = {
     "analyze_scene": "app.llm.agents",
     "create_plan": "app.llm.agents",
     "propose_repair": "app.llm.agents",
+    "reestimate_scene": "app.llm.agents",
     "review_preview": "app.llm.agents",
     "require_config": "app.llm.client",
 }
@@ -34,6 +35,7 @@ __all__ = [
     "analyze_scene",
     "create_plan",
     "propose_repair",
+    "reestimate_scene",
     "require_config",
     "review_preview",
 ]

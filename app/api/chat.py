@@ -2,7 +2,8 @@
 
 POST /api/sessions/{id}/chat          发一条用户消息，运行一轮。返回 status 为 waiting（有澄清问题，
                                       questions 给出选项）或 done（文字回复）。
-POST /api/sessions/{id}/chat/answers  提交澄清答案（采用候选值 或 跳过），续跑本轮。
+POST /api/sessions/{id}/chat/answers  提交澄清答案（采用候选值、让 Agent 再估一次 或 跳过），续跑本轮。
+                                      选“让 Agent 再估一次”时，续跑前先对这一项重新估算并写回 Scene，新候选值作为工具结果交给模型。
 
 对话状态存在 chat_states 表：history 是 pydantic-ai 的消息历史，waiting_call_ids 非空表示有问题等待作答。
 有待答问题时拒绝发送新消息，避免历史里出现没有对应答案的工具调用。
@@ -12,7 +13,9 @@ POST /api/sessions/{id}/chat/answers  提交澄清答案（采用候选值 或 �
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -22,9 +25,16 @@ from app.api.deps import SessionId, SessionRepo, SettingsDep, require_active_ses
 from app.config import Settings
 from app.contracts import apply_confirmations, pending_confirmations
 from app.db.chat import ChatState, PgChatRepository
+from app.llm import ImageInput, reestimate_scene
 from app.llm.errors import LLMError
 from app.services.analysis_jobs import AnalysisTaskRegistry
-from app.services.chat import resume_turn, run_turn
+from app.services.chat import (
+    CHOICE_ADOPT,
+    CHOICE_REESTIMATE,
+    CHOICE_SKIP,
+    resume_turn,
+    run_turn,
+)
 
 router = APIRouter(prefix="/api/sessions", tags=["chat"])
 
@@ -32,7 +42,9 @@ CHAT_FAILED_MESSAGE = "对话失败，请稍后重试"
 NO_ANALYSIS_MESSAGE = "请先完成看图分析，再开始对话"
 NOT_WAITING_MESSAGE = "当前没有等待作答的问题"
 WAITING_MESSAGE = "有问题等待作答，请先回答后再发送新消息"
-ANSWER_CHOICES = ("采用候选值", "跳过")
+ANSWER_CHOICES = (CHOICE_ADOPT, CHOICE_REESTIMATE, CHOICE_SKIP)
+
+logger = logging.getLogger(__name__)
 
 ChatText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
@@ -45,7 +57,7 @@ class AnswerIn(BaseModel):
     """对一个问题的作答。call_id 来自上一轮返回的 questions；answer 只能是两个选项之一。"""
 
     call_id: str = Field(min_length=1, max_length=200)
-    answer: Literal["采用候选值", "跳过"]
+    answer: Literal["采用候选值", "让 Agent 再估一次", "跳过"]
 
 
 class AnswersIn(BaseModel):
@@ -132,6 +144,83 @@ async def _finish(
     }
 
 
+def _reestimate_failed_text(reason: str) -> str:
+    return f"重新估算失败（{reason}），候选值保持不变。请对同一项再问一次，让用户决定。"
+
+
+async def _resolve_reestimates(
+    *,
+    request: Request,
+    repo: Any,
+    settings: Settings,
+    session_id: str,
+    record: Any,
+    questions: list[dict[str, Any]],
+    answers: dict[str, str],
+) -> dict[str, str]:
+    """把“让 Agent 再估一次”的答案换成工具结果文字，并把新估算合并写回 Scene。
+
+    其余答案原样返回。重估失败不让整个续跑失败：把失败原因作为工具结果交给模型，用户可以再点一次。
+    """
+    from app.services.reestimate import reestimate_and_merge
+
+    by_call = {q.get("call_id"): q for q in questions}
+    resolved = dict(answers)
+    for call_id, answer in answers.items():
+        if answer != CHOICE_REESTIMATE:
+            continue
+        question = by_call.get(call_id) or {}
+        key = (question.get("component_id"), question.get("name"))
+        if record is None or not isinstance(record.result, dict):
+            resolved[call_id] = _reestimate_failed_text("没有可用的分析结果")
+            continue
+        targets = [p for p in pending_confirmations(record.result) if (p["component_id"], p["name"]) == key]
+        if not targets:
+            resolved[call_id] = "这一项已经确认，不需要再估算。"
+            continue
+        try:
+            text, images = await _original_request(request, repo, session_id)
+            _, merged = await reestimate_and_merge(
+                estimate=reestimate_scene,
+                source=record,
+                targets=targets,
+                new_envelope=None,
+                request_text=text,
+                images=images,
+                settings=settings,
+            )
+        except LLMError as exc:
+            resolved[call_id] = _reestimate_failed_text(str(exc) or "模型调用失败")
+            continue
+        except Exception:
+            logger.exception("对话中重新估算失败")
+            resolved[call_id] = _reestimate_failed_text("服务内部错误")
+            continue
+        scene = merged["scene"]
+        record.result = copy.deepcopy(scene)
+        registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+        registry.persist(record)
+        await repo.append_message(session_id, role="assistant", content=json.dumps(scene, ensure_ascii=False))
+        new = next(d for d in scene["dimensions"] if (d["component_id"], d["name"]) == key)
+        resolved[call_id] = (
+            f"已重新估算：{key[0]}.{key[1]} 的新候选值是 {new['value']} {new['unit']}（置信度 {new['confidence']}）。"
+            "请对同一项再调用一次 ask_user，问题里写出这个新值，让用户决定采用、再估或跳过。不要自己调用 confirm_dimensions。"
+        )
+    return resolved
+
+
+async def _original_request(request: Request, repo: Any, session_id: str) -> tuple[str, list[ImageInput]]:
+    """需求原文和附图。图片读取失败时退回只用文字，不让重估整体失败。"""
+    from app.api.analysis import load_original_request
+
+    storage = getattr(request.app.state, "storage", None)
+    try:
+        return await load_original_request(repo, storage, session_id)
+    except HTTPException:
+        text, _ = await load_original_request(repo, None, session_id)
+        return text, []
+
+
 @router.post("/{session_id}/chat", response_model=ChatOut)
 async def send_message(
     session_id: SessionId,
@@ -187,7 +276,16 @@ async def answer_questions(
     record = _latest_analysis(request, session_id)
 
     # 跳过的问题不写回任何值；采用候选值的问题由模型调用 confirm_dimensions 写回。
-    answers = {a.call_id: a.answer for a in body.answers}
+    # 让 Agent 再估一次：先重估并写回 Scene，这样下面传给模型的待确认列表里已经是新候选值。
+    answers = await _resolve_reestimates(
+        request=request,
+        repo=repo,
+        settings=settings,
+        session_id=session_id,
+        record=record,
+        questions=state.waiting_questions,
+        answers={a.call_id: a.answer for a in body.answers},
+    )
     try:
         outcome = await resume_turn(
             settings=settings,

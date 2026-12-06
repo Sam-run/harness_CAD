@@ -10,6 +10,7 @@ analyze_scene 通过 get_analyzer 依赖取得，测试可以用 app.dependency_
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -31,10 +32,11 @@ from app.api.deps import (
 )
 from app.config import Settings
 from app.contracts import apply_confirmations, pending_confirmations
-from app.llm import ImageInput, analyze_scene
+from app.llm import ImageInput, analyze_scene, reestimate_scene
 from app.llm.client import MAX_ATTEMPTS, require_config
 from app.llm.errors import LLMError
 from app.services.analysis_jobs import COMPLETED, RUNNING, AnalysisTaskRegistry
+from app.services.reestimate import reestimate_and_merge
 from app.storage.attachments import attachment_id, sniff_media_type
 from app.storage.errors import ObjectNotFound
 from app.storage.keys import session_attachment_key
@@ -125,6 +127,22 @@ async def _load_image(storage: Any, session_id: str, expected_id: str) -> ImageI
     return ImageInput(media_type=media_type, data=data)
 
 
+async def load_original_request(repo: Any, storage: Any | None, session_id: str) -> tuple[str, list[ImageInput]]:
+    """会话里第一条用户消息的需求原文和附图。重新估算需要和首次分析看同样的材料。
+
+    storage 为 None（未配置对象存储）时不带图片，只用文字。
+    """
+    messages = await repo.list_messages(session_id)
+    original = next((m for m in messages if m["role"] == "user"), None)
+    if original is None:
+        return "", []
+    attachment_ids = list(original.get("attachment_ids") or [])
+    if storage is None:
+        return str(original["content"]), []
+    images = [await _load_image(storage, session_id, aid) for aid in attachment_ids]
+    return str(original["content"]), images
+
+
 @router.post("/{session_id}/analyze", status_code=202, response_model=AnalysisTaskOut)
 async def analyze(
     session_id: SessionId,
@@ -205,6 +223,138 @@ async def get_analysis(
         "attempt": record.attempt,
         "stats": record.stats if record.status == COMPLETED else None,
     }
+
+
+class EnvelopeIn(BaseModel):
+    """用户给的整体包络（mm）。三项都可选，至少给一项；值必须是正数且不超过 100000。"""
+
+    length: float | None = Field(default=None, gt=0, le=100_000)
+    width: float | None = Field(default=None, gt=0, le=100_000)
+    height: float | None = Field(default=None, gt=0, le=100_000)
+
+    def given(self) -> dict[str, float]:
+        return {axis: v for axis in ("length", "width", "height") if (v := getattr(self, axis)) is not None}
+
+
+class TargetIn(BaseModel):
+    component_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ReestimateIn(BaseModel):
+    """重新估算请求。envelope 和 only 至少给一个。
+
+    envelope：整体包络，写入 Scene 后作为约束。
+    only：只估算这几项（用户点“推荐一个值”）；不给就估算 Scene 里全部仍待确认的尺寸。
+    """
+
+    envelope: EnvelopeIn | None = None
+    only: list[TargetIn] | None = Field(default=None, min_length=1, max_length=50)
+
+
+class ReestimateOut(BaseModel):
+    task_id: str
+    status: str
+
+
+_REESTIMATE_NOTHING_MESSAGE = "没有需要估算的尺寸"
+_REESTIMATE_EMPTY_MESSAGE = "请至少给出一项整体尺寸，或指定要估算的尺寸"
+_REESTIMATE_FAILED_MESSAGE = "重新估算失败，请稍后重试"
+
+
+def _reestimate_fail_message(exc: Exception) -> str:
+    if isinstance(exc, LLMError):
+        return str(exc) or _REESTIMATE_FAILED_MESSAGE
+    return _REESTIMATE_FAILED_MESSAGE
+
+
+@router.post("/{session_id}/analyze/{task_id}/reestimate", status_code=202, response_model=ReestimateOut)
+async def reestimate(
+    session_id: SessionId,
+    task_id: Annotated[str, Path(pattern=ANALYSIS_TASK_ID_PATTERN)],
+    body: ReestimateIn,
+    request: Request,
+    repo: SessionRepo,
+    storage: StorageDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """基于用户给的整体包络（长宽高）和已确认的尺寸，重新估算仍待确认的尺寸，合并回 Scene。
+
+    提交后立即返回新任务 ID（202），用 GET .../analyze/{新任务 ID} 轮询。任务完成时 result 是合并后的 Scene，
+    页面刷新后从消息里读到的也是这一份。已经确认的尺寸不会被覆盖；估算失败时原 Scene 不变。
+    """
+    await require_active_session(repo, session_id)
+    _require_llm_config(settings)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    source = registry.get(task_id, session_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail=_TASK_NOT_FOUND_MESSAGE)
+    if source.status != COMPLETED or not isinstance(source.result, dict):
+        raise HTTPException(status_code=409, detail="分析尚未完成，不能重新估算")
+    envelope = body.envelope.given() if body.envelope else {}
+    if not envelope and not body.only:
+        raise HTTPException(status_code=422, detail=_REESTIMATE_EMPTY_MESSAGE)
+
+    scene = source.result
+    pending = pending_confirmations(scene)
+    if body.only:
+        wanted = {(t.component_id, t.name) for t in body.only}
+        targets = [p for p in pending if (p["component_id"], p["name"]) in wanted]
+        if len(targets) != len(wanted):
+            raise HTTPException(status_code=422, detail="指定的尺寸不在待确认列表里")
+    else:
+        targets = pending
+    if not targets:
+        raise HTTPException(status_code=409, detail=_REESTIMATE_NOTHING_MESSAGE)
+    request_text, images = await load_original_request(repo, storage, session_id)
+
+    record: Any = None
+
+    def progress(event: str) -> None:
+        if record is None:
+            return
+        if event == "validating":
+            record.stage = "validating"
+        elif event == "retry":
+            record.attempt += 1
+            record.stage = "model"
+
+    async def work() -> Any:
+        started = time.monotonic()
+        record.stage = "model"
+        # 包络里没给的轴沿用 Scene 里已有的；估算期间用户确认的值以完成这一刻的 Scene 为准，不会被覆盖。
+        result, merged = await reestimate_and_merge(
+            estimate=reestimate_scene,
+            source=source,
+            targets=targets,
+            new_envelope=envelope,
+            request_text=request_text,
+            images=images,
+            settings=settings,
+        )
+        record.stage = "saving"
+        new_scene = merged["scene"]
+        record.stats = {
+            "elapsed_s": round(time.monotonic() - started, 1),
+            "attempts": getattr(result, "attempts", None),
+            "input_tokens": getattr(result, "input_tokens", None),
+            "output_tokens": getattr(result, "output_tokens", None),
+            "reestimated": merged["applied"],
+        }
+        await repo.append_message(session_id, role="assistant", content=json.dumps(new_scene, ensure_ascii=False))
+        await repo.append_message(
+            session_id,
+            role="system",
+            content=f"已按{'整体包络' if envelope else '你的要求'}重新估算 {merged['applied']} 项尺寸，待确认 {len(pending_confirmations(new_scene))} 项。",
+        )
+        # 后续的确认、对话和规划都读这条新任务；旧任务的结果同步更新，防止页面仍持有旧任务 ID 时写回旧值。
+        # 深拷贝：新旧任务各持一份，之后任一边的确认写回不会牵连另一边。
+        source.result = copy.deepcopy(new_scene)
+        registry.persist(source)
+        return new_scene
+
+    record = registry.start(session_id, work, _reestimate_fail_message)
+    return {"task_id": record.task_id, "status": record.status}
 
 
 class DimensionConfirmation(BaseModel):

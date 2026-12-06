@@ -36,14 +36,24 @@ MAX_CHAT_TOKENS = 3000
 CHAT_TIMEOUT_S = 180.0
 MAX_ROUNDS = 8
 
+# ask_user 的选项。有候选值的尺寸三个都可选；没有候选值的尺寸没有“采用”。
+CHOICE_ADOPT = "采用候选值"
+CHOICE_REESTIMATE = "让 Agent 再估一次"
+CHOICE_SKIP = "跳过"
+OPTIONS_ESTIMATED = [CHOICE_ADOPT, CHOICE_REESTIMATE, CHOICE_SKIP]
+OPTIONS_UNKNOWN = [CHOICE_REESTIMATE, CHOICE_SKIP]
+
 CHAT_INSTRUCTIONS = """你是 AI CAD 设计助手，负责和用户确认建模需求。
 
 规则：
-- 需要用户确认某个尺寸时，必须调用 ask_user 提问，不要用普通文字提问。每次只问一项，options 固定为 ["采用候选值", "跳过"]。
+- 需要用户确认某个尺寸时，必须调用 ask_user 提问，不要用普通文字提问。每次只问一项。
+  有候选值的尺寸，options 固定为 ["采用候选值", "让 Agent 再估一次", "跳过"]；没有候选值的尺寸，options 固定为 ["让 Agent 再估一次", "跳过"]。
 - 提问顺序：先问有候选值的尺寸（source 为 estimated），全部问完后再问没有候选值的尺寸（source 为 unknown）。
 - ask_user 的 component_id 和 name 必须与下面待确认列表中的写法完全一致。
 - 用户选择“采用候选值”后，调用 confirm_dimensions，component_id、name 与列表一致，value 用候选值；
   选择“跳过”时不要替用户填数值，也不要调用 confirm_dimensions。
+- 用户选择“让 Agent 再估一次”时，系统已经重新估算过，工具结果会写明新的候选值。不要自己编数值，也不要调用 confirm_dimensions，
+  对同一项再调用一次 ask_user，问题里写出新的候选值，让用户决定采用、再估或跳过。
 - 不要自行调用规划或建模，这些由用户在页面上点击。
 - 回答用中文，简短。
 
@@ -104,17 +114,19 @@ def build_agent(pending: list[dict[str, Any]]) -> Agent[ChatContext, str | Defer
     ) -> str:
         """向用户提问某个待确认的尺寸。本轮暂停，等待用户作答。
 
-        component_id 和 name 必须与待确认列表中的一项完全一致。options 只能是 ["采用候选值", "跳过"]。
-        有候选值的尺寸（estimated）必须先问，没有候选值的（unknown）只能在它们问完之后再问。
+        component_id 和 name 必须与待确认列表中的一项完全一致。
+        有候选值的尺寸（estimated）options 只能是 ["采用候选值", "让 Agent 再估一次", "跳过"]，必须先问；
+        没有候选值的（unknown）options 只能是 ["让 Agent 再估一次", "跳过"]，只能在有候选值的问完之后再问。
         """
-        if sorted(options) != sorted(["采用候选值", "跳过"]):
-            raise ModelRetry("options 只能是 采用候选值 和 跳过")
         target = next(
             (p for p in ctx.deps.pending if p["component_id"] == component_id and p["name"] == name),
             None,
         )
         if target is None:
             raise ModelRetry(f"{component_id}.{name} 不在待确认列表里，请使用列表中的写法")
+        allowed = OPTIONS_UNKNOWN if target["source"] == "unknown" else OPTIONS_ESTIMATED
+        if sorted(options) != sorted(allowed):
+            raise ModelRetry("这一项的 options 只能是：" + "、".join(allowed))
         if target["source"] == "unknown":
             # 无候选值的尺寸放在最后问：还有有候选值且未问过的尺寸时，先让模型问那些。
             remaining = [

@@ -29,7 +29,15 @@ from pydantic_ai import (
 )
 
 from app.config import Settings
-from app.contracts import CAD_TOOLS, check_plan, check_repair, check_review, check_scene
+from app.contracts import (
+    CAD_TOOLS,
+    ENVELOPE_AXES,
+    check_estimates,
+    check_plan,
+    check_repair,
+    check_review,
+    check_scene,
+)
 from app.contracts.jsfmt import js_json
 from app.llm.client import (
     MAX_ATTEMPTS,
@@ -78,6 +86,9 @@ class RunState:
     # 进度回调：校验开始时传 "validating"，校验未通过、模型要重新生成时传 "retry"。
     # 回调不能抛异常，也不能阻塞，只用来更新页面上的阶段提示。
     progress: Callable[[str], None] | None = None
+    # 当前是不是最后一次尝试（没有重试机会了）。校验器每轮开始时更新。
+    # 只有“值得让模型再试一次”的软性要求（例如 unknown 太多）才看它：最后一次必须放行，不能让整个调用失败。
+    last_attempt: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,6 +173,7 @@ def _build_agent(
     @agent.output_validator
     def _validate(ctx: RunContext[RunState], value: dict[str, Any]) -> dict[str, Any]:
         state = ctx.deps
+        state.last_attempt = ctx.retry >= ctx.max_retries
         if state.progress is not None:
             state.progress("validating")
         try:
@@ -179,16 +191,22 @@ def _contract_check(
     key: str,
     *,
     with_warnings: bool = False,
+    soft_flag: str | None = None,
     **check_args: Any,
 ) -> Callable[[dict[str, Any], RunState], dict[str, Any]]:
     """把 app/contracts 的检查函数包成输出校验器。
 
     检查返回 errors 非空时抛 ModelRetry；否则返回检查给出的规范化值 result[key]。
     with_warnings 为 True 时，把检查给出的 warnings 写进 RunState。
+    soft_flag 是检查函数里一个“软性要求”的开关参数名（True 表示放行）。前几次尝试传 False，要求模型改；
+    最后一次尝试传 True 放行，这样软性要求不会让整个调用失败。
     """
 
     def run(value: dict[str, Any], state: RunState) -> dict[str, Any]:
-        result = check(value, **check_args)
+        args = dict(check_args)
+        if soft_flag is not None:
+            args[soft_flag] = state.last_attempt
+        result = check(value, **args)
         if result["errors"]:
             raise ModelRetry(_correction(result["errors"]))
         if with_warnings:
@@ -241,7 +259,11 @@ async def analyze_scene(
     """
     summary = f"附带 {len(images)} 张图片。" if images else "没有图片，只依据文字。"
     user: list[Any] = [f"用户需求原文：\n{request}\n\n{summary}", *_image_parts(images)]
-    agent = _build_agent(_contract_check(check_scene, "scene", with_warnings=True, request=request))
+    agent = _build_agent(
+        _contract_check(
+            check_scene, "scene", with_warnings=True, soft_flag="allow_many_unknown", request=request
+        )
+    )
     return await _call(
         agent,
         user=user,
@@ -250,6 +272,88 @@ async def analyze_scene(
         timeout_s=VISION_TIMEOUT_S,
         settings=settings,
         progress=progress,
+    )
+
+
+def _estimate_check(
+    targets: list[dict[str, Any]],
+    envelope: dict[str, float] | None,
+) -> Callable[[dict[str, Any], RunState], dict[str, Any]]:
+    """重估输出的校验器。覆盖率和包络约束是软性要求：最后一次尝试放行，缺的项保持原样。"""
+
+    def run(value: dict[str, Any], state: RunState) -> dict[str, Any]:
+        result = check_estimates(value, targets, envelope, lenient=state.last_attempt)
+        if result["errors"]:
+            raise ModelRetry(_correction(result["errors"]))
+        return result["result"]
+
+    return run
+
+
+def _target_lines(targets: list[dict[str, Any]], scene: dict[str, Any]) -> str:
+    """待估算尺寸的文字清单，附上原来的候选值和置信度，让模型知道哪些是它之前猜的。"""
+    names = {c["id"]: c["name"] for c in scene.get("components", [])}
+    lines = []
+    for t in targets:
+        dim = next(
+            (d for d in scene["dimensions"] if d["component_id"] == t["component_id"] and d["name"] == t["name"]), {}
+        )
+        before = "之前没有给出" if dim.get("source") == "unknown" else f"之前的估算 {dim.get('value')}（置信度 {dim.get('confidence')}）"
+        label = "整机" if t["component_id"] == "assembly" else names.get(t["component_id"], t["component_id"])
+        lines.append(f"- {t['component_id']}.{t['name']}（{label}，单位 {t['unit']}）：{before}")
+    return "\n".join(lines)
+
+
+def _anchor_lines(scene: dict[str, Any], targets: list[dict[str, Any]]) -> str:
+    """已确定的尺寸（用户给的或图上标注的），估算必须与它们一致。"""
+    skip = {(t["component_id"], t["name"]) for t in targets}
+    fixed = [
+        f"- {d['component_id']}.{d['name']} = {d['value']} {d['unit']}（{d['source']}）"
+        for d in scene["dimensions"]
+        if d["source"] not in ("estimated", "unknown") and (d["component_id"], d["name"]) not in skip
+    ]
+    return "\n".join(fixed) if fixed else "（没有）"
+
+
+async def reestimate_scene(
+    *,
+    scene: dict[str, Any],
+    request: str,
+    targets: list[dict[str, Any]],
+    envelope: dict[str, float] | None = None,
+    images: Sequence[ImageInput] = (),
+    settings: Settings | None = None,
+) -> AgentResult:
+    """只对 targets 里的尺寸重新估算，其余尺寸原样保留。
+
+    targets：[{component_id, name, unit}]，通常是 Scene 里仍待确认的尺寸，或用户点“推荐一个值”的单项。
+    envelope：用户给的整体包络 {length, width, height}（mm，可只给其中几项）。给了就作为硬约束：
+    部件放得进它，已确认的尺寸也不能被推翻。输出 {"estimates": [...], "notes": [...]}，由调用方合并回 Scene。
+    """
+    if not targets:
+        raise LLMError("没有需要估算的尺寸")
+    bounds = "\n".join(
+        f"- {ENVELOPE_AXES[axis][0]}（沿 {ENVELOPE_AXES[axis][1]} 轴）：{value} mm" for axis, value in (envelope or {}).items()
+    )
+    text = "\n\n".join(
+        [
+            f"用户需求原文：\n{request}",
+            f"设备类型：{scene.get('machine_type')}\n组件：\n"
+            + "\n".join(f"- {c['id']}（{c['name']}，{c['geometry_type']}）" for c in scene.get("components", [])),
+            f"用户给定的整体包络（硬约束，部件必须放得进去）：\n{bounds}" if bounds else "用户没有给整体包络，按图和常识估算。",
+            f"已确定的尺寸（不要改，估算要与它们一致）：\n{_anchor_lines(scene, targets)}",
+            f"需要你估算的尺寸（共 {len(targets)} 项）：\n{_target_lines(targets, scene)}",
+            "每一项都要给出估算值。" + (f"附带 {len(images)} 张图片。" if images else "没有图片。"),
+        ]
+    )
+    agent = _build_agent(_estimate_check(targets, envelope))
+    return await _call(
+        agent,
+        user=[text, *_image_parts(images)],
+        instructions=_load_prompt("estimate"),
+        max_tokens=REVIEW_MAX_TOKENS,
+        timeout_s=REVIEW_TIMEOUT_S,
+        settings=settings,
     )
 
 
@@ -350,5 +454,6 @@ __all__ = [
     "analyze_scene",
     "create_plan",
     "propose_repair",
+    "reestimate_scene",
     "review_preview",
 ]

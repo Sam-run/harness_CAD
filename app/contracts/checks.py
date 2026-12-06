@@ -156,12 +156,47 @@ def _sanity_errors(scene: dict[str, Any]) -> list[str]:
 # ---------------------------------------------------------------- scene
 
 
-def check_scene(raw: Any, request: str = "", trusted: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any]:
+# unknown 的尺寸超过这个比例时，认为模型在偷懒，要求重估。只在总数不少于 MIN_DIMS_FOR_UNKNOWN_RATIO 时检查，
+# 尺寸很少的需求（例如只有三四项）全是 unknown 也可能是真的没有线索。
+MAX_UNKNOWN_RATIO = 0.5
+MIN_DIMS_FOR_UNKNOWN_RATIO = 6
+
+
+def unknown_ratio_error(scene: dict[str, Any]) -> str | None:
+    """unknown 的尺寸占比过高时返回给模型的修正说明，否则返回 None。
+
+    unknown 的值不参与建模，用户只能逐项手填。尽量让模型先给估算值，用户核对比从零填写省事得多。
+    """
+    dims = scene["dimensions"]
+    if len(dims) < MIN_DIMS_FOR_UNKNOWN_RATIO:
+        return None
+    unknown = [d for d in dims if d["source"] == "unknown"]
+    if len(unknown) / len(dims) <= MAX_UNKNOWN_RATIO:
+        return None
+    names = "、".join(f"{d['component_id']}.{d['name']}" for d in unknown[:8])
+    more = f" 等 {len(unknown)} 项" if len(unknown) > 8 else ""
+    return (
+        f"{len(unknown)}/{len(dims)} 项尺寸标成了 unknown（{names}{more}），太多了。"
+        "请对这些尺寸给出同类产品常见规格的正数估算值，source 改为 estimated，confidence 可低到 0.2。"
+        "先估整体包络，再按比例推各部件。只有完全没有线索的尺寸才保留 unknown。"
+    )
+
+
+def check_scene(
+    raw: Any,
+    request: str = "",
+    trusted: list[Any] | tuple[Any, ...] = (),
+    *,
+    allow_many_unknown: bool = True,
+) -> dict[str, Any]:
     """Check a MechanicalScene.
 
     A `user_input` dimension must match a number in the user's request. A number that is not in
     the request is downgraded to `estimated` and reported in `warnings`. `trusted` holds values
     the user confirmed later in the conversation. They count as typed numbers.
+
+    allow_many_unknown 为 False 时，unknown 占比超过 MAX_UNKNOWN_RATIO 算校验错误，让模型重估。
+    调用方在最后一次尝试时传 True 放行：不要因为模型始终给不出估算值就让整个分析失败。
 
     Returns {"errors", "scene", "warnings"}. `scene` is None when there are errors.
     """
@@ -203,6 +238,10 @@ def check_scene(raw: Any, request: str = "", trusted: list[Any] | tuple[Any, ...
             if end not in ids:
                 errors.append(f"关系 {relation['type']} 引用了不存在的组件 {end}")
     errors.extend(_sanity_errors(scene))
+    if not errors and not allow_many_unknown:
+        problem = unknown_ratio_error(scene)
+        if problem:
+            errors.append(problem)
     return {"errors": errors, "scene": None if errors else scene, "warnings": warnings}
 
 
@@ -219,6 +258,144 @@ def pending_confirmations(scene: dict[str, Any]) -> list[dict[str, Any]]:
         for d in scene["dimensions"]
         if d["source"] in NEEDS_CONFIRMATION
     ]
+
+
+# ---------------------------------------------------------------- re-estimate
+
+# 整体包络：用户给的总长、总宽、总高（mm）。与建模坐标一致：长沿 X、宽沿 Y、高沿 Z。
+# 刻意不用 overall_length：它在 normalize_plan 里是沿 Z 轴的总长校验期望，这里的包络只用来约束估算，不产生校验期望。
+ENVELOPE_NAMES = {"length": "envelope_length", "width": "envelope_width", "height": "envelope_height"}
+ENVELOPE_AXES = {"length": ("总长", "X"), "width": ("总宽", "Y"), "height": ("总高", "Z")}
+# 给全三个包络尺寸时，部件的单项长度不能超过最大包络尺寸的这个倍数（留 5% 余量给估算误差）。
+ENVELOPE_SLACK = 1.05
+_ENVELOPE_NOTE = "整体包络由用户给定："
+
+
+def check_estimates(
+    raw: Any,
+    targets: list[dict[str, Any]],
+    envelope: dict[str, float] | None = None,
+    *,
+    lenient: bool = False,
+) -> dict[str, Any]:
+    """校验模型对“待估算列表”给出的估算。
+
+    raw 形如 {"estimates": [{"component_id", "name", "value", "confidence"}], "notes": [...]}。
+    估算必须引用待估算列表里的项，不能重复，数值要通过单位对应的范围检查。
+    lenient 为 False 时还要求覆盖全部待估算项，且（给全三个包络尺寸时）部件的 mm 尺寸不超过最大包络尺寸；
+    这两条是软性要求，调用方在最后一次尝试传 True 放行，缺的项保持原样。
+
+    返回 {"errors", "result"}。result 是 {"estimates": [...], "notes": [...]}，有错误时为 None。
+    """
+    errors: list[str] = []
+    if not isinstance(raw, dict) or not isinstance(raw.get("estimates"), list):
+        return {"errors": ["输出必须是对象，且含 estimates 数组"], "result": None}
+
+    wanted = {(t["component_id"], t["name"]): t for t in targets}
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for index, item in enumerate(raw["estimates"]):
+        if not isinstance(item, dict):
+            errors.append(f"estimates[{index}] 必须是对象")
+            continue
+        component_id, name = item.get("component_id"), item.get("name")
+        key = (component_id, name)
+        label = f"{js_str(component_id)}.{js_str(name)}"
+        target = wanted.get(key) if isinstance(component_id, str) and isinstance(name, str) else None
+        if target is None:
+            errors.append(f"{label} 不在待估算列表里，只能估算列表中的尺寸，不能新增")
+            continue
+        if key in seen:
+            errors.append(f"{label} 重复")
+            continue
+        value, confidence = item.get("value"), item.get("confidence")
+        if not is_js_number(value) or not math.isfinite(value):
+            errors.append(f"{label} 的 value 必须是数字")
+            continue
+        problem = _range_error(
+            {"component_id": component_id, "name": name, "value": value, "unit": target["unit"], "source": "estimated"}
+        )
+        if problem:
+            errors.append(problem)
+            continue
+        if not is_js_number(confidence) or not 0 <= confidence <= 1:
+            errors.append(f"{label} 的 confidence 必须是 0 到 1 的数")
+            continue
+        rounded = value if target["unit"] == "count" else round(value, 1)
+        seen[key] = {"component_id": component_id, "name": name, "value": rounded, "confidence": confidence}
+
+    if not lenient and not errors:
+        missing = [f"{t['component_id']}.{t['name']}" for t in targets if (t["component_id"], t["name"]) not in seen]
+        if missing:
+            shown = "、".join(missing[:10]) + (f" 等 {len(missing)} 项" if len(missing) > 10 else "")
+            errors.append(f"还有 {len(missing)} 项没有估算：{shown}。每个待估算项都要给出估算值")
+        if envelope and set(envelope) == set(ENVELOPE_NAMES):
+            limit = max(envelope.values()) * ENVELOPE_SLACK
+            too_big = [
+                f"{key[0]}.{key[1]} = {js_str(est['value'])} mm"
+                for key, est in seen.items()
+                if wanted[key]["unit"] == "mm" and key[0] != ASSEMBLY_ID and est["value"] > limit
+            ]
+            if too_big:
+                errors.append(
+                    f"这些尺寸超过了整体包络的最大边 {js_str(max(envelope.values()))} mm，部件放不进去：{'、'.join(too_big[:8])}。"
+                    "请按包络的比例重新估算"
+                )
+
+    notes = [n for n in coalesce(raw.get("notes"), []) if isinstance(n, str) and n.strip()][:3]
+    if errors:
+        return {"errors": errors, "result": None}
+    return {"errors": [], "result": {"estimates": list(seen.values()), "notes": notes}}
+
+
+def apply_estimates(
+    scene: dict[str, Any],
+    estimates: list[dict[str, Any]],
+    envelope: dict[str, float] | None = None,
+    notes: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """把估算写回 Scene，返回 {"scene", "applied"}。原对象不改。
+
+    只改仍待确认（estimated 或 unknown）的尺寸。已经被用户确认或图上有标注的尺寸不会被覆盖：
+    估算期间用户可能又确认了一些值，合并时以当时的 Scene 为准。
+    包络尺寸作为 assembly 上的 user_input（置信度 1）写入，不存在时新增；说明写进 assumptions。
+    """
+    nxt = copy.deepcopy(scene)
+    applied = 0
+    for est in estimates:
+        dim = _dimension(nxt, est["component_id"], est["name"])
+        if dim is None or dim["source"] not in NEEDS_CONFIRMATION:
+            continue
+        dim["value"] = est["value"]
+        dim["source"] = "estimated"
+        dim["confidence"] = est["confidence"]
+        applied += 1
+
+    for axis, value in (envelope or {}).items():
+        name = ENVELOPE_NAMES[axis]
+        dim = _dimension(nxt, ASSEMBLY_ID, name)
+        if dim is None:
+            dim = {"component_id": ASSEMBLY_ID, "name": name, "unit": "mm"}
+            nxt["dimensions"].append(dim)
+        dim.update(value=value, source="user_input", confidence=1)
+    assumptions: list[str] = nxt.setdefault("assumptions", [])
+    if envelope:
+        # 重复重估时只保留最新一条包络说明，不堆积。
+        assumptions[:] = [a for a in assumptions if not a.startswith(_ENVELOPE_NOTE)]
+        merged = scene_envelope(nxt)
+        parts = [f"{ENVELOPE_AXES[a][0]}（沿 {ENVELOPE_AXES[a][1]}）{js_str(merged[a])} mm" for a in ENVELOPE_NAMES if a in merged]
+        assumptions.append(f"{_ENVELOPE_NOTE}{'，'.join(parts)}。各部件的估算值按它推算")
+    assumptions.extend(n for n in notes if n not in assumptions)
+    return {"scene": nxt, "applied": applied}
+
+
+def scene_envelope(scene: dict[str, Any]) -> dict[str, float]:
+    """Scene 里已经确定的整体包络 {length, width, height}，没有的轴不出现。"""
+    found: dict[str, float] = {}
+    for axis, name in ENVELOPE_NAMES.items():
+        dim = _dimension(scene, ASSEMBLY_ID, name)
+        if dim is not None and dim["unit"] == "mm" and dim["source"] not in NEEDS_CONFIRMATION and dim["value"] > 0:
+            found[axis] = dim["value"]
+    return found
 
 
 def apply_confirmations(scene: dict[str, Any], confirmations: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any]:
