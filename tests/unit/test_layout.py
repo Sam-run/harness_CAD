@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -438,3 +439,178 @@ def test_历史涡扇计划不产生分段断开和尺寸偏差的误报():
         plan = json.loads(path.read_text(encoding="utf-8"))
         assert [c for c in connectivity_conflicts(plan, scene) if c["kind"] == "segment"] == [], path.name
         assert component_size_conflicts(plan, scene) == [], path.name
+
+
+# ---------------------------------------------------------------- 旋转与扫掠
+
+
+def rotated(step_id, name, kind, parameters, position, rotation, component_id=None):
+    step = primitive(step_id, name, kind, parameters, position)
+    step["arguments"]["rotation"] = rotation
+    if component_id:
+        step["component_id"] = component_id
+    return step
+
+
+def sweep(step_id, name, path, width=4, thickness=4, component_id=None, **extra):
+    step = {
+        "step_id": step_id,
+        "tool": "cad_create_sweep",
+        "arguments": {"document": DOC, "component_name": name, "path": [{"x": x, "y": y, "z": z} for x, y, z in path],
+                      "width": width, "thickness": thickness, **extra},
+    }
+    if component_id:
+        step["component_id"] = component_id
+    return step
+
+
+def estimated(steps):
+    from app.contracts.layout import _estimate_parts
+
+    return _estimate_parts(steps)
+
+
+@pytest.mark.parametrize(
+    "rotation, axis_range",
+    [
+        ({"x": 90}, {"X": (10 - 2, 10 + 2), "Y": (20 - 30, 20), "Z": (30 - 2, 30 + 2)}),   # 指向 -Y
+        ({"x": -90}, {"X": (8, 12), "Y": (20, 50), "Z": (28, 32)}),                        # 指向 +Y
+        ({"y": 90}, {"X": (10, 40), "Y": (18, 22), "Z": (28, 32)}),                        # 指向 +X
+        ({"y": -90}, {"X": (-20, 10), "Y": (18, 22), "Z": (28, 32)}),                      # 指向 -X
+        ({"x": 180}, {"X": (8, 12), "Y": (18, 22), "Z": (0, 30)}),                         # 指向 -Z
+    ],
+)
+def test_旋转的圆柱按轴线方向估算范围(rotation, axis_range):
+    """与 tests/py/test_rotate_sweep.py 里 FreeCAD 实测的方向一致：两边约定不一致时预检会误报或漏报。"""
+    step = rotated("s1", "C", "cylinder", {"radius": 2, "height": 30}, {"x": 10, "y": 20, "z": 30}, rotation)
+    box = estimated([step])["C"].box
+    for axis, (low, high) in axis_range.items():
+        assert box[axis] == pytest.approx((low, high), abs=1e-9), axis
+
+
+def test_倾斜45度的圆柱取圆盘的精确范围_不是外接立方体():
+    """半径 2、高 10 的圆柱绕 X 转 45°：Y 范围是底面圆盘半径方向 + 轴线分量，不是 ±半径 再加整段高。"""
+    step = rotated("s1", "C", "cylinder", {"radius": 2, "height": 10}, {"x": 0, "y": 0, "z": 0}, {"x": 45})
+    box = estimated([step])["C"].box
+    root = math.sqrt(0.5)
+    assert box["X"] == pytest.approx((-2, 2))
+    # 轴线指向 (0, -sin45, cos45)；圆盘法线 y 分量是 0.7071，所以 Y 方向半径是 2·√(1-0.5)
+    assert box["Y"] == pytest.approx((-10 * root - 2 * root, 2 * root))
+    assert box["Z"] == pytest.approx((-2 * root, 10 * root + 2 * root))
+
+
+def test_旋转的长方体取八个角的范围():
+    step = rotated("s1", "B", "box", {"length": 10, "width": 4, "height": 20}, {"x": 0, "y": 0, "z": 0}, {"x": 90, "y": 90})
+    box = estimated([step])["B"].box
+    # 与 FreeCAD 实测一致（tests/py/test_rotate_sweep.py::test_长方体带rotation_按先X后Y再Z的外旋顺序）
+    assert (box["Y"][1] - box["Y"][0]) == pytest.approx(20) and (box["Z"][1] - box["Z"][0]) == pytest.approx(10)
+    assert (box["X"][1] - box["X"][0]) == pytest.approx(4)
+
+
+def test_旋转后的管体不再按内孔比较():
+    """倾斜的管体内孔不沿 Z，轴向和径向的比较都不适用，只留包围盒。"""
+    tube = rotated("s1", "T", "tube", {"outer_radius": 5, "inner_radius": 4, "height": 20}, {"x": 0, "y": 0, "z": 0}, {"x": 90})
+    assert estimated([tube])["T"].inner_radius is None
+
+
+def test_全零旋转和缺字段的旋转按没有旋转处理():
+    plain = primitive("s1", "C", "cylinder", {"radius": 2, "height": 30})
+    zero = rotated("s2", "Z", "cylinder", {"radius": 2, "height": 30}, None, {"x": 0, "y": 0, "z": 0})
+    parts = estimated([plain, zero])
+    assert parts["C"].box == parts["Z"].box
+
+
+def test_扫掠件的范围是路径点的包围盒外扩截面半宽_且标为偏大的上界():
+    part = estimated([sweep("s1", "Hook", [(0, 0, 0), (0, 0, 20), (10, 0, 36)], width=8, thickness=5)])["Hook"]
+    assert part.loose is True
+    assert part.box["X"] == (-4, 14) and part.box["Z"] == (-4, 40) and part.box["Y"] == (-4, 4)
+
+
+def test_扫掠件放在容器外不报包含冲突_偏大的上界不能拿去比容器():
+    """路径点在容器内，但外扩半宽后越出一点：上界会多报，所以跳过。"""
+    housing = primitive("s1", "Housing", "box", {"length": 20, "width": 20, "height": 40})
+    hook = sweep("s2", "Hook", [(1, 10, 1), (1, 10, 39)], width=8, thickness=8)
+    assert layout_conflicts(plan_of([housing, hook], ["Housing"], ["Hook"])) == []
+
+
+def test_扫掠件作为容器也不比较():
+    hook = sweep("s1", "Hook", [(0, 0, 0), (0, 0, 30)], width=10, thickness=10)
+    inner = primitive("s2", "Inner", "box", {"length": 50, "width": 50, "height": 50})
+    assert layout_conflicts(plan_of([hook, inner], ["Hook"], ["Inner"])) == []
+
+
+def test_扫掠件缺点或坐标不是数时不估算_不抛异常():
+    for path in ([], [{"x": 0, "y": 0, "z": 0}], [{"x": 0, "y": 0}, {"x": 1, "y": 1, "z": 1}], "x"):
+        step = {"step_id": "s", "tool": "cad_create_sweep", "arguments": {"document": DOC, "component_name": "H", "path": path, "width": 4, "thickness": 4}}
+        assert "H" not in estimated([step])
+
+
+def test_旋转过的组件不再参与包含比较_宁可漏报():
+    housing = primitive("s1", "Housing", "box", {"length": 20, "width": 20, "height": 40})
+    rod = primitive("s2", "Rod", "cylinder", {"radius": 2, "height": 100})
+    plan = plan_of([housing, rod, {"step_id": "s3", "tool": "cad_rotate_component",
+                                    "arguments": {"document": DOC, "component_names": ["Rod"], "rotation": {"y": 90}}}], ["Housing"], ["Rod"])
+    assert layout_conflicts(plan) == []
+
+
+def test_不旋转时同样的圆柱会被报越界_证明上一条不是因为别的原因被跳过():
+    housing = primitive("s1", "Housing", "box", {"length": 20, "width": 20, "height": 40})
+    rod = primitive("s2", "Rod", "cylinder", {"radius": 2, "height": 100})
+    assert {c["axis"] for c in layout_conflicts(plan_of([housing, rod], ["Housing"], ["Rod"]))} == {"X", "Y", "Z"}
+
+
+def test_倾斜的耳塞套按旋转后的位置判断是否接上耳挂():
+    """耳塞套竖直建在 z=0 起、高 12；耳挂在它旁边 20 mm 处，不接。绕 Y 转 90° 让它沿 +X 伸出 12，也够不着，转后仍报断开；
+    而不写旋转时它的范围在 X±6 以内，两种写法的间距不同，说明预检读了 rotation。"""
+    hook = comp_step("s1", "Hook", "HookBar", "box", {"length": 4, "width": 4, "height": 30}, {"x": 20, "y": 0, "z": 0})
+    upright = comp_step("s2", "Tip", "TipCone", "cone", {"radius1": 6, "radius2": 3, "height": 12}, {"x": 0, "y": 0, "z": 0})
+    tilted = rotated("s2", "TipCone", "cone", {"radius1": 6, "radius2": 3, "height": 12}, {"x": 0, "y": 0, "z": 0}, {"y": 90}, component_id="Tip")
+    scene = scene_of([("Hook", "耳挂", {}), ("Tip", "耳塞套", {})], [], [("connected", "Tip", "Hook")])
+    upright_gap = connectivity_conflicts(plan_of([hook, upright], ["HookBar"], ["TipCone"]), scene)[0]["gap"]
+    tilted_gap = connectivity_conflicts(plan_of([hook, tilted], ["HookBar"], ["TipCone"]), scene)[0]["gap"]
+    assert upright_gap == pytest.approx(14)   # 20 - 6
+    assert tilted_gap == pytest.approx(8)     # 沿 +X 伸出 12，20 - 12
+
+
+def test_扫掠件的分段连通性_路径点在对方范围内算接上():
+    """扫掠范围是上界，用来判断“接上”不会多报：耳挂扫掠件的端点放进壳体里，就是接上了。"""
+    housing = comp_step("s1", "Housing", "Housing", "box", {"length": 10, "width": 10, "height": 30}, {"x": 0, "y": 0, "z": 0})
+    hook = sweep("s2", "Hook", [(8, 5, 25), (8, 5, 40), (20, 5, 50)], width=4, thickness=4, component_id="Hook")
+    scene = scene_of([("Housing", "壳体", {}), ("Hook", "耳挂", {})], [], [("connected", "Hook", "Housing")])
+    assert connectivity_conflicts(plan_of([housing, hook], ["Housing"], ["Hook"]), scene) == []
+
+
+def test_扫掠件断开时仍然报_上界不会把真断开也吞掉():
+    housing = comp_step("s1", "Housing", "Housing", "box", {"length": 10, "width": 10, "height": 30}, {"x": 0, "y": 0, "z": 0})
+    hook = sweep("s2", "Hook", [(40, 5, 25), (40, 5, 40), (50, 5, 50)], width=4, thickness=4, component_id="Hook")
+    scene = scene_of([("Housing", "壳体", {}), ("Hook", "耳挂", {})], [], [("connected", "Hook", "Housing")])
+    found = connectivity_conflicts(plan_of([housing, hook], ["Housing"], ["Hook"]), scene)
+    assert [c["kind"] for c in found] == ["disconnected"] and found[0]["gap"] == pytest.approx(28)  # 40 - 2 - 10
+
+
+def test_含扫掠件的组件不做按组件尺寸对账():
+    """路径上界偏大，拿它比 Scene 的尺寸会多报。"""
+    hook = sweep("s1", "Hook", [(0, 0, 0), (0, 0, 30)], width=4, thickness=4, component_id="Hook")
+    scene = scene_of([("Hook", "耳挂", {})], [("Hook", "length", 100), ("Hook", "width", 100), ("Hook", "height", 100)])
+    assert component_size_conflicts(plan_of([hook], ["Hook"], ["Hook"]), scene) == []
+
+
+def test_旋转过的部件不做按组件尺寸对账_旋转后的包围盒不是Scene里的直径和高度():
+    """新规划里耳塞套倾斜 20°/30°：旋转后范围是 12.6×13.2×11.8，Scene 里 14×14×7 是旋转前的。误报 +74% 的回归。"""
+    tip = rotated("s1", "TipCone", "cone", {"radius1": 4.2, "radius2": 7, "height": 7}, {"x": 0, "y": 0, "z": 0}, {"x": -20, "y": -30}, component_id="Tip")
+    scene = scene_of([("Tip", "耳塞套", {})], [("Tip", "outer_diameter", 14), ("Tip", "height", 7)])
+    assert component_size_conflicts(plan_of([tip], ["TipCone"], ["TipCone"]), scene) == []
+
+
+def test_同样的圆台不旋转时尺寸对不上仍然报_证明上一条不是因为别的原因被跳过():
+    tip = comp_step("s1", "Tip", "TipCone", "cone", {"radius1": 4.2, "radius2": 7, "height": 12}, {"x": 0, "y": 0, "z": 0})
+    scene = scene_of([("Tip", "耳塞套", {})], [("Tip", "outer_diameter", 14), ("Tip", "height", 7)])
+    assert [c["kind"] for c in component_size_conflicts(plan_of([tip], ["TipCone"], ["TipCone"]), scene)] == ["component_size"]
+
+
+def test_旋转过的部件的圆周阵列和线性阵列也不做尺寸对账():
+    tip = rotated("s1", "TipCone", "cone", {"radius1": 4.2, "radius2": 7, "height": 7}, {"x": 0, "y": 0, "z": 0}, {"y": 90})
+    pattern = {"step_id": "s2", "tool": "cad_create_linear_pattern", "component_id": "Tip",
+               "arguments": {"document": DOC, "source_component": "TipCone", "count": 2, "spacing_mm": 20, "component_name": "Tips"}}
+    parts = estimated([tip, pattern])
+    assert parts["Tips"].rotated is True

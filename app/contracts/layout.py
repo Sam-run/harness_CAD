@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -32,12 +34,21 @@ _AXES = ("X", "Y", "Z")
 
 @dataclass
 class _Part:
-    """一个已建组件的估算范围。box 里某个方向为 None 表示取不到，该方向不参与比较。"""
+    """一个已建组件的估算范围。box 里某个方向为 None 表示取不到，该方向不参与比较。
+
+    loose 为真表示 box 是偏大的上界（扫掠件：路径点的包围盒外扩截面半宽，样条和圆角让真实范围略小）。
+    上界用来判断“有没有连上”不会多报，但拿它比“放不放得进容器”或“尺寸对不对”会多报，所以这两项跳过 loose 的部件。
+
+    rotated 为真表示 box 是旋转之后的真实范围（圆柱、圆锥取圆盘的精确值，长方体取八个角）。它比容器、比相邻部件都是对的，
+    但 Scene 里的尺寸（直径、高度）是旋转之前的，沿各自的轴向，拿旋转后的包围盒去比会差几十个百分点，所以尺寸对账跳过它。
+    """
 
     name: str
     box: dict[str, tuple[float, float] | None]
     inner_radius: float | None = None
     unknown: bool = False
+    loose: bool = False
+    rotated: bool = False
 
     def shift(self, delta: tuple[float, float, float]) -> None:
         for axis, amount in zip(_AXES, delta):
@@ -75,24 +86,70 @@ def _origin(args: dict[str, Any]) -> tuple[float, float, float]:
     return _number(position.get("x")), _number(position.get("y")), _number(position.get("z"))
 
 
+def _rotation(args: dict[str, Any]) -> Callable[[tuple[float, float, float]], tuple[float, float, float]] | None:
+    """rotation 对应的旋转函数：先绕世界 X、再 Y、最后 Z（度）。没写、不是对象或全为 0 时返回 None。"""
+    spec = args.get("rotation")
+    if not isinstance(spec, dict):
+        return None
+    ax, ay, az = (math.radians(_number(spec.get(key))) for key in ("x", "y", "z"))
+    if not (ax or ay or az):
+        return None
+    cx, sx, cy, sy, cz, sz = math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay), math.cos(az), math.sin(az)
+
+    def rotate(v: tuple[float, float, float]) -> tuple[float, float, float]:
+        x, y, z = v
+        y, z = y * cx - z * sx, y * sx + z * cx  # 绕 X
+        x, z = x * cy + z * sy, -x * sy + z * cy  # 绕 Y
+        x, y = x * cz - y * sz, x * sz + y * cz  # 绕 Z
+        return x, y, z
+
+    return rotate
+
+
+def _rotated_disc_box(
+    centers_radii: list[tuple[tuple[float, float, float], float]], axis: tuple[float, float, float]
+) -> dict[str, tuple[float, float] | None]:
+    """若干个圆盘（圆心、半径，法线都是 axis）的并集包围盒。圆盘在世界轴 i 上的半径方向范围是 r·√(1 - a_i²)，这是精确值。"""
+    box: dict[str, tuple[float, float] | None] = {}
+    for name, index in zip(_AXES, range(3)):
+        half = math.sqrt(max(0.0, 1.0 - axis[index] ** 2))
+        lows = [center[index] - radius * half for center, radius in centers_radii]
+        highs = [center[index] + radius * half for center, radius in centers_radii]
+        box[name] = (min(lows), max(highs))
+    return box
+
+
 def _primitive(args: dict[str, Any]) -> _Part | None:
-    """cad_create_primitive 的估算范围。参数缺失或不是正数时返回 None，这类错误由 check_plan 报告。"""
+    """cad_create_primitive 的估算范围，rotation 按旋转后的真实范围算（圆柱、圆锥、管取圆盘的精确范围，长方体取八个角）。
+
+    参数缺失或不是正数时返回 None，这类错误由 check_plan 报告。
+    """
     name, kind = args.get("component_name"), args.get("primitive_type")
     params = args.get("parameters")
     if not isinstance(name, str) or not isinstance(params, dict):
         return None
     ox, oy, oz = _origin(args)
+    rotate = _rotation(args)
     if kind in ("cylinder", "cone", "tube"):
         height = _positive(params, "height")
         if kind == "cylinder":
-            radius = _positive(params, "radius")
+            base = top = _positive(params, "radius")
         elif kind == "tube":
-            radius = _positive(params, "outer_radius")
+            base = top = _positive(params, "outer_radius")
         else:
-            radius = max(_number(params.get("radius1")), _number(params.get("radius2"))) or None
-        if height is None or radius is None:
+            base, top = _number(params.get("radius1")), _number(params.get("radius2"))
+            if not (base or top):
+                return None
+        radius = max(base or 0.0, top or 0.0)
+        if height is None or base is None or top is None or not radius:
             return None
         inner = _positive(params, "inner_radius") if kind == "tube" else None
+        if rotate is not None:
+            # 倾斜后内孔不再沿 Z，内孔半径和轴向范围的比较都不适用，只留下包围盒
+            axis = rotate((0.0, 0.0, 1.0))
+            end = rotate((0.0, 0.0, height))
+            box = _rotated_disc_box([((ox, oy, oz), base), ((ox + end[0], oy + end[1], oz + end[2]), top)], axis)
+            return _Part(name, box, rotated=True)
         return _Part(
             name,
             {"X": (ox - radius, ox + radius), "Y": (oy - radius, oy + radius), "Z": (oz, oz + height)},
@@ -102,6 +159,13 @@ def _primitive(args: dict[str, Any]) -> _Part | None:
         length, width, height = _positive(params, "length"), _positive(params, "width"), _positive(params, "height")
         if length is None or width is None or height is None:
             return None
+        if rotate is not None:
+            corners = [rotate((dx, dy, dz)) for dx in (0.0, length) for dy in (0.0, width) for dz in (0.0, height)]
+            return _Part(
+                name,
+                {axis: (o + min(c[i] for c in corners), o + max(c[i] for c in corners)) for i, (axis, o) in enumerate(zip(_AXES, (ox, oy, oz)))},
+                rotated=True,
+            )
         return _Part(name, {"X": (ox, ox + length), "Y": (oy, oy + width), "Z": (oz, oz + height)})
     if kind == "sphere":
         radius = _positive(params, "radius")
@@ -112,6 +176,29 @@ def _primitive(args: dict[str, Any]) -> _Part | None:
             {"X": (ox - radius, ox + radius), "Y": (oy - radius, oy + radius), "Z": (oz - radius, oz + radius)},
         )
     return None
+
+
+def _sweep(args: dict[str, Any]) -> _Part | None:
+    """cad_create_sweep 的估算范围：路径各点的包围盒，向外扩截面最大半宽。
+
+    这是偏大的上界（loose）：样条不会超出各点太多，但截面是椭圆或圆角矩形、又只在转弯平面里朝外，真实范围略小。
+    路径缺点或坐标不是数时返回 None，这类错误由 check_plan 报告。
+    """
+    name, path = args.get("component_name"), args.get("path")
+    if not isinstance(name, str) or not isinstance(path, list) or len(path) < 2:
+        return None
+    points = []
+    for point in path:
+        if not isinstance(point, dict) or not all(_is_number(point.get(axis)) for axis in ("x", "y", "z")):
+            return None
+        points.append((float(point["x"]), float(point["y"]), float(point["z"])))
+    sizes = [_positive(args, key) for key in ("width", "thickness", "end_width", "end_thickness")]
+    sizes = [size for size in sizes if size is not None]
+    if not sizes:
+        return None
+    reach = max(sizes) / 2.0
+    box = {axis: (min(p[i] for p in points) - reach, max(p[i] for p in points) + reach) for i, axis in enumerate(_AXES)}
+    return _Part(name, box, loose=True)
 
 
 def _blade(args: dict[str, Any]) -> _Part | None:
@@ -130,6 +217,8 @@ def _circular_pattern(source: _Part, name: str) -> _Part:
         {"X": (-reach, reach), "Y": (-reach, reach), "Z": source.box.get("Z")},
         inner_radius=source.inner_radius,
         unknown=source.unknown,
+        loose=source.loose,
+        rotated=source.rotated,
     )
 
 
@@ -144,6 +233,8 @@ def _linear_pattern(source: _Part, name: str, count: int, spacing: float) -> _Pa
         {"X": source.box.get("X"), "Y": source.box.get("Y"), "Z": merged},
         inner_radius=source.inner_radius,
         unknown=source.unknown,
+        loose=source.loose,
+        rotated=source.rotated,
     )
 
 
@@ -154,8 +245,8 @@ def _estimate_parts(steps: list[dict[str, Any]]) -> dict[str, _Part]:
         tool, args = step.get("tool"), step.get("arguments")
         if not isinstance(args, dict):
             continue
-        if tool in ("cad_create_primitive", "cad_create_blade"):
-            part = _primitive(args) if tool == "cad_create_primitive" else _blade(args)
+        if tool in ("cad_create_primitive", "cad_create_blade", "cad_create_sweep"):
+            part = {"cad_create_primitive": _primitive, "cad_create_blade": _blade, "cad_create_sweep": _sweep}[tool](args)
             if part is not None:
                 parts[part.name] = part
         elif tool in ("cad_create_pattern", "cad_create_linear_pattern"):
@@ -182,6 +273,12 @@ def _estimate_parts(steps: list[dict[str, Any]]) -> dict[str, _Part]:
             target = args.get("component_name")
             if target in parts:
                 parts[target].unknown = True
+        elif tool == "cad_rotate_component":
+            # 绕任意中心旋转后的范围要看形状才能算准（圆柱不是它的包围盒），取不到就不参与比较
+            names = args.get("component_names")
+            for target in names if isinstance(names, list) else []:
+                if target in parts:
+                    parts[target].unknown = True
     return parts
 
 
@@ -219,7 +316,7 @@ def layout_conflicts(plan: dict[str, Any]) -> list[dict[str, Any]]:
         return []
 
     parts = _estimate_parts(steps)
-    containers = [parts[name] for name in container_names if name in parts and not parts[name].unknown]
+    containers = [parts[name] for name in container_names if name in parts and not parts[name].unknown and not parts[name].loose]
     if not containers or len(containers) != len(container_names):
         return []
 
@@ -237,7 +334,7 @@ def layout_conflicts(plan: dict[str, Any]) -> list[dict[str, Any]]:
     conflicts: list[dict[str, Any]] = []
     for name in component_names:
         part = parts.get(name)
-        if part is None or part.unknown:
+        if part is None or part.unknown or part.loose:
             continue
         axes = ("Z",) if has_bore else _AXES
         for axis in axes:
@@ -303,7 +400,7 @@ def _created_name(step: dict[str, Any]) -> str | None:
     tool, args = step.get("tool"), step.get("arguments")
     if not isinstance(args, dict):
         return None
-    if tool in ("cad_create_primitive", "cad_create_blade"):
+    if tool in ("cad_create_primitive", "cad_create_blade", "cad_create_sweep"):
         name = args.get("component_name")
     elif tool in ("cad_create_pattern", "cad_create_linear_pattern"):
         suffix = "_Pattern" if tool == "cad_create_pattern" else "_LinearPattern"
@@ -486,7 +583,7 @@ def component_size_conflicts(
             continue
         expected = _envelope_values(by_component.get(component_id, []))
         box = _union([parts[name] for name in names])
-        if expected is None or box is None:
+        if expected is None or box is None or any(parts[name].loose or parts[name].rotated for name in names):
             continue
         actual = sorted((box[axis][1] - box[axis][0] for axis in _AXES), reverse=True)
         expected = sorted(expected, reverse=True)

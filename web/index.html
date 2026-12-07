@@ -541,12 +541,12 @@
   const gateOpen = () => ['passed', 'accepted', 'skipped'].includes(S.gate);
 
   // 当前工具做不到或只能近似的部分（复盘 P1）。模型写了 limitations 就逐条列出；
-  // 没写但有外形不是基本体的组件（other、loft）时，按组件各列一条。与后端 app/services/limitations.py 同一口径。
+  // 没写但有外形不是基本体的组件（other）时，按组件各列一条；loft 是沿路径扫掠的弯曲件，能直接建，不算。与后端 app/services/limitations.py 同一口径。
   function limitationItems(scene) {
     if (!scene) return [];
     const written = (scene.limitations || []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim());
     if (written.length) return written;
-    return scene.components.filter((c) => c.geometry_type === 'other' || c.geometry_type === 'loft')
+    return scene.components.filter((c) => c.geometry_type === 'other')
       .map((c) => `${c.name || c.id} 的外形不是基本体（${c.geometry_type}），当前工具只能用圆柱、长方体等基本体近似`);
   }
   // 接受记录是会话里一条系统消息，内容与后端 accepted_message 一致。

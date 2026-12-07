@@ -5,7 +5,8 @@
 
 判断口径：
 - limitations 非空时，逐条列出；
-- limitations 为空，但有 geometry_type 为 other 或 loft 的组件时，按组件各列一条（兜底，防止模型漏写）。
+- limitations 为空，但有 geometry_type 为 other 的组件时，按组件各列一条（兜底，防止模型漏写）。
+  loft 是沿路径扫掠的弯曲件（cad_create_sweep），现在能直接建成连续曲面，不算近似，不在兜底之内。
 
 接受记录有两处：分析任务记录上的 limitations_accepted，和会话里一条内容为 accepted_message(条目) 的系统消息。
 任一处有记录即算接受。任务记录在内存里只保留一小时（RETENTION_S），过期后靠系统消息，
@@ -16,8 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
-# 外形只能用基本体近似的几何类型。
-APPROXIMATE_GEOMETRY = frozenset({"other", "loft"})
+# 外形只能用基本体近似的几何类型。loft 不在其中：弯曲的细长件有 cad_create_sweep。
+APPROXIMATE_GEOMETRY = frozenset({"other"})
 ACCEPTED_PREFIX = "用户已接受当前工具做不到的部分，按近似方案继续："
 LIMITATIONS_NOT_ACCEPTED_MESSAGE = "需求里有当前工具做不到或只能近似的部分，请先查看并选择是否接受近似，再生成规划"
 # 单条展示和写入消息时的长度上限，limitations 是模型原文，不能无限长。
