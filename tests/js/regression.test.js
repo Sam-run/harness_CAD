@@ -75,7 +75,18 @@ async function setup(plan) {
   }
 }
 
-async function withGateway(answers, fn) {
+// withGateway 替换的是进程里唯一的 globalThis.fetch 和 process.env。两个任务并发时，后进来的会把先进来的假网关当成“原来的
+// fetch”存下，先出去的还原后，后一个的请求就落到真实 fetch 上，连接失败，自评记不上，任务停在 REVIEWING。
+// 所以进入假网关的调用排成队列，一次只有一个在替换。FreeCAD 的建模和导出仍然并行，耗时的是它们
+let gatewayQueue = Promise.resolve()
+
+function withGateway(answers, fn) {
+  const turn = gatewayQueue.then(() => withGatewayNow(answers, fn))
+  gatewayQueue = turn.catch(() => {})
+  return turn
+}
+
+async function withGatewayNow(answers, fn) {
   const { fetchImpl } = makeFetch(answers)
   const oldFetch = globalThis.fetch
   const saved = Object.fromEntries(Object.keys(FAKE_ENV).map((k) => [k, process.env[k]]))
