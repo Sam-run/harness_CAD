@@ -157,14 +157,16 @@ def cad_validate(
     bbox_tolerance_ratio: float | None = None,
     expect_length_mm: float | None = None,
     expect_within: dict[str, list[str]] | None = None,
+    expect_part_solids: dict[str, int] | None = None,
 ) -> str:
     """几何质量检查：Shape 有效性、实体数量、体积、包围盒（外径、轴向总长 expect_length_mm），并与期望值对账；
     expect_within 核对 components 是否都落在 container 里面：容器是管体（含开窗的）时，轴向落在容器的轴向范围内、径向不超过内壁半径；
-    容器没有内壁时核对包围盒。不符合期望时任务为 FAILED。"""
+    容器没有内壁时核对包围盒。不符合期望时任务为 FAILED。
+    expect_part_solids（部件名 -> 计划的实体数）由计划给出，原样传入：实体数不符时，错误里按部件列出实际值和计划值，不影响通过与否。"""
     args = {
         "document": document, "component_name": component_name, "expect_solids": expect_solids,
         "expect_bbox_diameter_mm": expect_bbox_diameter_mm, "bbox_tolerance_ratio": bbox_tolerance_ratio,
-        "expect_length_mm": expect_length_mm, "expect_within": expect_within,
+        "expect_length_mm": expect_length_mm, "expect_within": expect_within, "expect_part_solids": expect_part_solids,
     }
     return _submit("cad_validate", args)
 

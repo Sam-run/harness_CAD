@@ -218,7 +218,7 @@ const NEGATIVES = [
   {
     name: '实体数写成组件个数（R3 的错误）',
     mutate: (plan) => { stepOf(plan, 'S12').arguments.expect_solids = 5 },
-    message: /实体数量 14，期望 5/,
+    message: /实体数量 14，期望 5。各部件实体数都与计划一致（5 个部件）/,
   },
   {
     name: '叶尖半径 260 超出机匣内径 196（越界）',

@@ -149,6 +149,11 @@
           "document": { "type": "string" },
           "component_name": { "type": "string", "description": "只检查这个组件；不填则检查文档里的最终组件" },
           "expect_solids": { "type": "integer", "minimum": 1 },
+          "expect_part_solids": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 1 },
+            "description": "装配体里每个部件按计划应有的实体数（部件名 -> 个数）。由代码按计划推算补齐，Kimi 不用写。只在实体数不符时用来说明是哪个部件多了或少了，不参与通过与否的判断"
+          },
           "expect_bbox_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
           "expect_length_mm": { "type": "number", "exclusiveMinimum": 0, "description": "沿 Z 轴的总长 mm，按 bbox_tolerance_ratio 对账" },
           "bbox_tolerance_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 },

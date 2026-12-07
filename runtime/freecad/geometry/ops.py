@@ -630,6 +630,37 @@ def _within_failures(doc, spec: dict, tol: float) -> list[str]:
     return failures
 
 
+# 实体数不符时，错误里最多逐个列出这么多个有问题的部件，其余只给个数
+MAX_SOLIDS_PART_ITEMS = 8
+
+
+def _solids_failure(final, actual: int, expected: int, planned: dict | None) -> str:
+    """实体数不符的失败项。装配体里按部件写出实际实体数和计划推算值，看得出是哪个部件多了或少了。
+
+    planned 是 expect_part_solids（部件名 -> 计划的实体数），计划里推算不出来的部件不在里面。
+    有出入的部件排在前面，一致的只给个数。写成一个失败项，不含“；”：validate 用它分隔各失败项，页面按它拆项。
+    """
+    head = f"实体数量 {actual}，期望 {expected}"
+    parts = part_objects(final)
+    if len(parts) < 2:
+        return head  # 单个组件：部件明细和总数是同一个数
+    planned = planned or {}
+    rows = [(p.Label, len(p.Shape.Solids), planned.get(p.Label)) for p in parts]
+    items = [f"{n} {a} 个（计划 {e} 个）" for n, a, e in rows if e is not None and a != e]
+    items += [f"{n} {a} 个（计划推算不出来）" for n, a, e in rows if e is None]
+    same = sum(1 for _, a, e in rows if e is not None and a == e)
+    # 融合装配的实体数是融合之后的，部件是融合之前的：两者本来就可能不同，标明免得误读
+    label = "融合前各部件实体数" if final.TypeId == "Part::MultiFuse" else "各部件实体数"
+    if not items:
+        return f"{head}。{label}都与计划一致（{same} 个部件）"
+    text = "、".join(items[:MAX_SOLIDS_PART_ITEMS])
+    if len(items) > MAX_SOLIDS_PART_ITEMS:
+        text += f"，另有 {len(items) - MAX_SOLIDS_PART_ITEMS} 项未列出"
+    if same:
+        text += f"，其余 {same} 个与计划一致"
+    return f"{head}。{label}：{text}"
+
+
 def validate(workdir: Path, a: dict) -> dict:
     doc = open_doc(workdir, a["document"])
     for obj in doc.Objects:
@@ -644,7 +675,7 @@ def validate(workdir: Path, a: dict) -> dict:
     if summary["volume_mm3"] <= 0:
         failures.append("体积必须大于 0")
     if a.get("expect_solids") is not None and summary["solids"] != a["expect_solids"]:
-        failures.append(f"实体数量 {summary['solids']}，期望 {a['expect_solids']}")
+        failures.append(_solids_failure(obj, summary["solids"], a["expect_solids"], a.get("expect_part_solids")))
     if a.get("expect_bbox_diameter_mm") is not None:
         tol = a.get("bbox_tolerance_ratio") if a.get("bbox_tolerance_ratio") is not None else 0.02
         expected = a["expect_bbox_diameter_mm"]

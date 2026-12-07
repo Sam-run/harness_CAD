@@ -548,15 +548,16 @@ def component_names_by_id(plan: dict[str, Any]) -> dict[str, list[str]]:
     return by_id
 
 
-def expected_solids(steps: list[dict[str, Any]], target: Any = None) -> int | None:
-    """Work out the solid count the validation target should have, from the steps before it.
+def _solids_table(steps: list[dict[str, Any]]) -> tuple[dict[Any, Any], Any, dict[Any, Any]] | None:
+    """Count the solids of every component the steps create, one by one.
 
-    Returns None when the count cannot be known. That happens when a cad_modify_component step
-    appears, because it can change the geometry. Fuse results are also not counted, because they
-    depend on whether the shapes intersect. `target` is the component to check. When it is absent,
-    the last component created is used, as in FreeCAD.
+    A primitive or a blade is 1. A pattern is count times its source. A compound assembly is the sum of its parts.
+    A fuse assembly depends on whether the shapes touch, so its count is None. A cad_modify_component step can change
+    the geometry, so nothing after it can be counted and the whole table is None.
+    Returns (solids by component name, the last component created, {assembly name: (component names, their counts)}).
     """
     solids: dict[Any, Any] = {}
+    assembles: dict[Any, Any] = {}
     final: Any = MISSING
     for step in steps:
         args = _args(step)
@@ -576,15 +577,51 @@ def expected_solids(steps: list[dict[str, Any]], target: Any = None) -> int | No
             solids[name] = source * count if is_js_integer(source) and is_js_integer(count) else None
             final = name
         elif tool == "cad_assemble":
-            parts = [solids.get(n) for n in coalesce(prop(args, "components"), [])]
+            components = coalesce(prop(args, "components"), [])
+            parts = [solids.get(n) for n in components]
             mode = coalesce(prop(args, "mode"), "fuse")
             # compound adds the parts up. fuse depends on the geometry, so its count is unknown.
             total = sum(parts) if mode == "compound" and all(is_js_integer(p) for p in parts) else None
             assembly_name = prop(args, "assembly_name")
             solids[assembly_name] = total
+            assembles[assembly_name] = (components, parts)
             final = assembly_name
+    return solids, final, assembles
+
+
+def expected_solids(steps: list[dict[str, Any]], target: Any = None) -> int | None:
+    """Work out the solid count the validation target should have, from the steps before it.
+
+    Returns None when the count cannot be known. That happens when a cad_modify_component step
+    appears, because it can change the geometry. Fuse results are also not counted, because they
+    depend on whether the shapes intersect. `target` is the component to check. When it is absent,
+    the last component created is used, as in FreeCAD.
+    """
+    table = _solids_table(steps)
+    if table is None:
+        return None
+    solids, final, _ = table
     count = solids.get(coalesce(target, final))
     return int(count) if is_js_integer(count) and count >= 1 else None
+
+
+def expected_part_solids(steps: list[dict[str, Any]], target: Any = None) -> dict[str, int] | None:
+    """When the validation target is an assembly, the solid count each of its parts should have (part name -> count).
+
+    On a failed solid-count check the node uses it to say which part has too many or too few. It only holds the parts
+    that can be counted. Returns None when the target is not an assembly, or no part can be counted.
+    A fuse assembly's total cannot be counted, but each part's own count before the fuse is certain, so fuse has a result too.
+    """
+    table = _solids_table(steps)
+    if table is None:
+        return None
+    _, final, assembles = table
+    assembly = assembles.get(coalesce(target, final))
+    if assembly is None:
+        return None
+    components, parts = assembly
+    out = {name: int(n) for name, n in zip(components, parts, strict=True) if is_js_integer(n) and n >= 1}
+    return out or None
 
 
 def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -679,6 +716,12 @@ def normalize_plan(plan: dict[str, Any], scene: dict[str, Any] | None = None) ->
                 )
             validation["expect_solids"] = derived
             validate_step["arguments"]["expect_solids"] = derived
+        # 部件明细只用来在实体数不符时说明是哪个部件多了或少了，不参与通过与否。推算得出才写，推算不出来就去掉，不信模型自己写的
+        part_solids = expected_part_solids(steps[:validate_idx], prop(validate_step["arguments"], "component_name"))
+        if part_solids:
+            validate_step["arguments"]["expect_part_solids"] = part_solids
+        else:
+            validate_step["arguments"].pop("expect_part_solids", None)
         # Copy plan-level expectations onto the validation step, unless the step sets them itself.
         for field in ("expect_solids", "expect_bbox_diameter_mm", "bbox_tolerance_ratio"):
             if prop(validation, field) is not MISSING and prop(validate_step["arguments"], field) is MISSING:

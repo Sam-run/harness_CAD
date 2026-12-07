@@ -22,6 +22,7 @@
 3. 只修出问题的那一步。`actions` 里的 `cad_modify_component` 用于已经建好的组件，`component_name` 填组件名，`parameters` 填要改的属性。失败的步骤本身还没有产出，用 `retry_step` 重做。
 4. 可以自行调整的内部参数：`cad_create_blade`（叶片放样）的 `sections`（放样截面数）、`overlap_into_hub`（叶根嵌入轮毂或盘的长度）、`thickness_ratio`、`root_chord`、`tip_chord`。`cad_assemble` 的 `mode`（装配方式）不在其中：它决定最终实体数，改它要用户确认，把 `needs_user` 设为 `true`，在 `user_question` 里写清从什么改成什么、实体数会怎么变。组件上对应的属性名是 `Sections`、`OverlapIntoHub`、`ThicknessRatio`、`RootChord`、`TipChord`。
 5. 不要改用户给定的工程尺寸（外径、直径、数量、扭转角、长度）、全局参数表 `Params`，也不要放宽或修改校验的期望值（`expect_solids`、`expect_bbox_diameter_mm`、`bbox_tolerance_ratio`）。校验没通过要先弄清是模型错了还是期望错了：期望值明显和用户给的尺寸矛盾时，把原因写进 `diagnosis`，把 `needs_user` 设为 `true` 并在 `user_question` 里问用户，不要为了通过校验去迁就当前的几何。总长和包含关系的期望同样不能放宽。
+   实体数不符时，错误里按部件写了实际值和计划值：有部件对不上，`diagnosis` 里写出是哪个部件、实际几个、计划几个；写着“都与计划一致”，说明是期望值的问题，`can_auto_repair` 设为 `false`，`needs_user` 设为 `true`，在 `user_question` 里问用户。错误里没有部件明细（单个组件、旧版节点）时，不要凭总数猜是哪个部件。
 6. 不要加 `overwrite: true`。文件已存在要由用户决定。
 7. 错误原因不明确，或需要的修改超出上面的范围时，`can_auto_repair` 设为 `false`，在 `diagnosis` 里说明还缺什么信息。
 8. 如果已经列出了之前的修复尝试，不要重复相同的方案。换一个方向，或者承认没有可行的自动修复。

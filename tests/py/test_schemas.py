@@ -156,6 +156,12 @@ def test_契约里的数值边界和pydantic一致():
         MoveComponent(document="D", component_names=["A", "A"], offset={"z": 1})
     assert MoveComponent(document="D", component_names=["A"], offset={"z": 1}).offset.x == 0
 
+    part_solids = CONTRACT["cad_validate"]["arguments"]["properties"]["expect_part_solids"]
+    assert part_solids["type"] == "object" and part_solids["additionalProperties"]["minimum"] == 1
+    assert Validate(document="D", expect_part_solids={"Blades": 24}).expect_part_solids == {"Blades": 24}
+    for bad in ({"Blades": 0}, {"1bad": 1}, {"Blades": 1.5}):
+        with pytest.raises(ValidationError):
+            Validate(document="D", expect_part_solids=bad)
     val = CONTRACT["cad_validate"]["arguments"]["properties"]
     assert set(val["expect_within"]["required"]) == {"container", "components"}
     with pytest.raises(ValidationError):

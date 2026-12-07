@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+from typing import Any
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from app.contracts import (
     check_plan,
     check_scene,
     component_names_by_id,
+    expected_part_solids,
     expected_solids,
     normalize_plan,
     pending_confirmations,
@@ -264,6 +266,60 @@ def test_fixed_sample_plan_is_valid_and_derives_14_solids():
     normalized = normalize_plan(plan, None)
     assert normalized["notes"] == []
     assert normalized["plan"] == plan
+
+
+def _pattern_steps() -> list[dict[str, Any]]:
+    """与 tests/js/gate.test.js 的 PATTERN_PLAN 同构：compound 装配 FanHub、Blades（24 片阵列）、Shaft。"""
+    doc = "E"
+    return [
+        {"step_id": "doc", "tool": "cad_create_document", "arguments": {"document": doc}},
+        {"step_id": "hub", "tool": "cad_create_primitive", "arguments": {"document": doc, "component_name": "FanHub", "primitive_type": "cylinder", "parameters": {"radius": 10, "height": 10}}},
+        {"step_id": "blade", "tool": "cad_create_blade", "arguments": {"document": doc, "component_name": "Blade", "hub_radius": 10, "tip_radius": 50, "root_chord": 5, "tip_chord": 3, "thickness_ratio": 0.12, "twist_deg": 20}},
+        {"step_id": "blades", "tool": "cad_create_pattern", "arguments": {"document": doc, "source_component": "Blade", "count": 24, "component_name": "Blades"}},
+        {"step_id": "shaft", "tool": "cad_create_primitive", "arguments": {"document": doc, "component_name": "Shaft", "primitive_type": "cylinder", "parameters": {"radius": 3, "height": 40}}},
+        {"step_id": "asm", "tool": "cad_assemble", "arguments": {"document": doc, "assembly_name": "Asm", "components": ["FanHub", "Blades", "Shaft"], "mode": "compound"}},
+    ]
+
+
+def test_expected_part_solids_lists_each_part_of_an_assembly():
+    steps = _pattern_steps()
+    assert expected_part_solids(steps, "Asm") == {"FanHub": 1, "Blades": 24, "Shaft": 1}
+    assert expected_part_solids(steps) == {"FanHub": 1, "Blades": 24, "Shaft": 1}, "no target: the last component created"
+    assert expected_part_solids(steps, "Blades") is None, "a pattern is not an assembly"
+    assert expected_part_solids(steps, "FanHub") is None
+
+
+def test_expected_part_solids_for_fuse_and_for_parts_that_cannot_be_counted():
+    steps = _pattern_steps()
+    steps[5]["arguments"]["mode"] = "fuse"
+    assert expected_solids(steps, "Asm") is None
+    assert expected_part_solids(steps, "Asm") == {"FanHub": 1, "Blades": 24, "Shaft": 1}, "each part is certain before the fuse"
+    steps[5]["arguments"]["components"] = ["FanHub", "Ghost", "Shaft"]
+    assert expected_part_solids(steps, "Asm") == {"FanHub": 1, "Shaft": 1}
+    steps[5]["arguments"]["components"] = ["Ghost", "Phantom"]
+    assert expected_part_solids(steps, "Asm") is None, "not one part can be counted"
+    modified = [*_pattern_steps()[:5], {"step_id": "m", "tool": "cad_modify_component", "arguments": {}}, _pattern_steps()[5]]
+    assert expected_part_solids(modified, "Asm") is None, "a modify step can change the geometry"
+
+
+def _pattern_plan() -> dict[str, Any]:
+    steps = _pattern_steps()
+    steps.append({"step_id": "val", "tool": "cad_validate", "arguments": {"document": "E", "component_name": "Asm", "expect_solids": 3}, "depends_on": ["asm"]})
+    return {"plan_id": "p", "machine_type": "simplified_turbofan_engine", "units": "mm", "steps": steps, "validation": {"expect_solids": 3}, "exports": ["FCStd"]}
+
+
+def _validate_args(plan: dict[str, Any]) -> dict[str, Any]:
+    return next(s for s in plan["steps"] if s["tool"] == "cad_validate")["arguments"]
+
+
+def test_normalize_adds_part_solids_to_the_validation_step_and_does_not_trust_the_model():
+    planned = normalize_plan(_pattern_plan(), None)["plan"]
+    assert _validate_args(planned)["expect_part_solids"] == {"FanHub": 1, "Blades": 24, "Shaft": 1}
+    forged = _pattern_plan()
+    _validate_args(forged)["expect_part_solids"] = {"FanHub": 99}
+    assert _validate_args(normalize_plan(forged, None)["plan"])["expect_part_solids"] == {"FanHub": 1, "Blades": 24, "Shaft": 1}, "derived value wins"
+    next(s for s in forged["steps"] if s["tool"] == "cad_assemble")["arguments"]["components"] = ["Ghost", "Phantom"]
+    assert "expect_part_solids" not in _validate_args(normalize_plan(forged, None)["plan"]), "removed when it cannot be derived"
 
 
 def test_r3_wrong_solid_count_is_corrected_by_normalization():

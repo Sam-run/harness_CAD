@@ -193,6 +193,7 @@ class Validate(_Strict):
     document: Name
     component_name: Name | None = None
     expect_solids: Annotated[int, Field(ge=1)] | None = None
+    expect_part_solids: dict[Name, Annotated[int, Field(ge=1)]] | None = None
     expect_bbox_diameter_mm: Annotated[float, Field(gt=0)] | None = None
     expect_length_mm: Annotated[float, Field(gt=0)] | None = None
     bbox_tolerance_ratio: Annotated[float, Field(ge=0, le=0.5)] | None = None

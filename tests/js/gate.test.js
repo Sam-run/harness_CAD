@@ -8,7 +8,7 @@ import { FakeFreecad } from './helpers/fake-freecad.js'
 import { FAKE_ENV, makeFetch, GOOD_SCENE, GOOD_PLAN, FAN_REQUEST, PNG_BYTES } from './helpers/fake-kimi.js'
 import { createJob, updateJob, loadJob, statePath } from '../../lib/jobs.js'
 import { syncJob, reviewGate, deriveProgress } from '../../lib/progress.js'
-import { checkPlan, checkRepair, normalizePlan, componentNamesById, expectedSolids } from '../../lib/contracts.js'
+import { checkPlan, checkRepair, normalizePlan, componentNamesById, expectedSolids, expectedPartSolids } from '../../lib/contracts.js'
 import { validate } from '../../lib/schema.js'
 import { makeReviewPreview, makeReviewDecision, makeJobStatus, statusText, planText } from '../../lib/tools.js'
 import { buildResult } from '../../lib/result.js'
@@ -368,6 +368,39 @@ test('expectedSolids：阵列按 count 乘源组件展开，compound 装配取�
     { tool: 'cad_create_pattern', arguments: { source_component: 'Seg_LinearPattern', count: 3, component_name: 'Ring' } },
   ]
   assert.equal(expectedSolids(stages, 'Ring'), 12)
+})
+
+test('expectedPartSolids：装配体按部件给出实体数，阵列按展开后算；目标不是装配体返回 undefined', () => {
+  const upto = (id) => PATTERN_PLAN.steps.slice(0, PATTERN_PLAN.steps.findIndex((s) => s.step_id === id))
+  assert.deepEqual(expectedPartSolids(upto('val'), 'Asm'), { FanHub: 1, Blades: 24, Shaft: 1 })
+  assert.deepEqual(expectedPartSolids(upto('val')), { FanHub: 1, Blades: 24, Shaft: 1 }, '不写 component_name 时取最后创建的组件')
+  assert.equal(expectedPartSolids(upto('val'), 'Blades'), undefined, '阵列不是装配体')
+  assert.equal(expectedPartSolids(upto('val'), 'FanHub'), undefined)
+})
+
+test('expectedPartSolids：fuse 装配的总数推算不出来，但融合前各部件的实体数是确定的；推算不出的部件不写', () => {
+  const steps = PATTERN_PLAN.steps.slice(0, 6).map((s) => structuredClone(s))
+  steps[5].arguments.mode = 'fuse'
+  assert.equal(expectedSolids(steps, 'Asm'), undefined)
+  assert.deepEqual(expectedPartSolids(steps, 'Asm'), { FanHub: 1, Blades: 24, Shaft: 1 })
+  // 引用了不存在的组件：那一项推算不出来，其余照常
+  steps[5].arguments.components = ['FanHub', 'Ghost', 'Shaft']
+  assert.deepEqual(expectedPartSolids(steps, 'Asm'), { FanHub: 1, Shaft: 1 })
+  steps[5].arguments.components = ['Ghost', 'Phantom']
+  assert.equal(expectedPartSolids(steps, 'Asm'), undefined, '一个都推算不出来')
+  // 中途改过参数：数量可能被改，整张表都不推算
+  const modified = [...PATTERN_PLAN.steps.slice(0, 5), { tool: 'cad_modify_component', arguments: {} }, PATTERN_PLAN.steps[5]]
+  assert.equal(expectedPartSolids(modified, 'Asm'), undefined)
+})
+
+test('规范化：校验步骤带上部件实体数；推算不出来就去掉模型自己写的，不信它', () => {
+  const planned = normalizePlan(structuredClone(PATTERN_PLAN), undefined).plan
+  assert.deepEqual(planned.steps.find((s) => s.tool === 'cad_validate').arguments.expect_part_solids, { FanHub: 1, Blades: 24, Shaft: 1 })
+  const forged = structuredClone(PATTERN_PLAN)
+  forged.steps.find((s) => s.tool === 'cad_validate').arguments.expect_part_solids = { FanHub: 99 }
+  assert.deepEqual(normalizePlan(forged, undefined).plan.steps.find((s) => s.tool === 'cad_validate').arguments.expect_part_solids, { FanHub: 1, Blades: 24, Shaft: 1 }, '推算得出时以推算为准')
+  forged.steps.find((s) => s.tool === 'cad_assemble').arguments.components = ['Ghost', 'Phantom']
+  assert.equal(normalizePlan(forged, undefined).plan.steps.find((s) => s.tool === 'cad_validate').arguments.expect_part_solids, undefined, '推算不出来就去掉')
 })
 
 test('expectedSolids：没把握时返回 undefined，不乱猜（fuse 融合、中途改过参数、引用不存在的组件）', () => {
