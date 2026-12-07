@@ -54,7 +54,7 @@ USER_CONFIRMED = "user_confirmed"
 
 # Tools whose output is a component that can join the assembly.
 GEOMETRY_TOOLS = frozenset(
-    {"cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern"}
+    {"cad_create_primitive", "cad_create_sweep", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern"}
 )
 
 # Validation expectations compared by diff_plans, as (field, label).
@@ -551,7 +551,7 @@ def component_names_by_id(plan: dict[str, Any]) -> dict[str, list[str]]:
 def _solids_table(steps: list[dict[str, Any]]) -> tuple[dict[Any, Any], Any, dict[Any, Any]] | None:
     """Count the solids of every component the steps create, one by one.
 
-    A primitive or a blade is 1. A pattern is count times its source. A compound assembly is the sum of its parts.
+    A primitive, a sweep or a blade is 1. A pattern is count times its source. A compound assembly is the sum of its parts.
     A fuse assembly depends on whether the shapes touch, so its count is None. A cad_modify_component step can change
     the geometry, so nothing after it can be counted and the whole table is None.
     Returns (solids by component name, the last component created, {assembly name: (component names, their counts)}).
@@ -564,7 +564,7 @@ def _solids_table(steps: list[dict[str, Any]]) -> tuple[dict[Any, Any], Any, dic
         tool = step["tool"]
         if tool == "cad_modify_component":
             return None
-        if tool in ("cad_create_primitive", "cad_create_blade"):
+        if tool in ("cad_create_primitive", "cad_create_sweep", "cad_create_blade"):
             name = prop(args, "component_name")
             solids[name] = 1
             final = name

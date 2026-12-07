@@ -46,6 +46,21 @@ class Position(_Strict):
     z: float = 0.0
 
 
+class Rotation(_Strict):
+    """绕固定世界轴的旋转角（度）：先 X，再 Y，最后 Z。没写的轴为 0。"""
+
+    x: Annotated[float, Field(ge=-360, le=360)] = 0.0
+    y: Annotated[float, Field(ge=-360, le=360)] = 0.0
+    z: Annotated[float, Field(ge=-360, le=360)] = 0.0
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> Rotation:
+        # 契约要求至少写一个轴（minProperties: 1）。全 0 的旋转写出来也没有意义
+        if not any(self.model_fields_set):
+            raise ValueError("rotation 至少要写 x、y、z 中的一个")
+        return self
+
+
 PRIMITIVE_PARAMS: dict[str, tuple[str, ...]] = {
     "cylinder": ("radius", "height"),
     "box": ("length", "width", "height"),
@@ -64,6 +79,7 @@ class CreatePrimitive(_Strict):
     primitive_type: Literal["cylinder", "box", "sphere", "cone", "tube"]
     parameters: dict[str, float]
     position: Position | None = None
+    rotation: Rotation | None = None
 
     @model_validator(mode="after")
     def _check_parameters(self) -> "CreatePrimitive":
@@ -86,6 +102,52 @@ class CreatePrimitive(_Strict):
             raise ValueError("tube 的 inner_radius 必须小于 outer_radius")
         if self.primitive_type == "cone" and self.parameters["radius1"] == 0 and self.parameters["radius2"] == 0:
             raise ValueError("cone 的两个半径不能同时为 0")
+        return self
+
+
+class PathPoint(_Strict):
+    """扫掠路径上的一个点，三个坐标都必须写。"""
+
+    x: float
+    y: float
+    z: float
+
+
+MAX_PATH_POINTS = 40
+MAX_COORDINATE_MM = 100_000
+
+
+class CreateSweep(_Strict):
+    document: Name
+    component_name: Name
+    path: Annotated[list[PathPoint], Field(min_length=2, max_length=MAX_PATH_POINTS)]
+    profile: Literal["ellipse", "rect"] = "ellipse"
+    width: Annotated[float, Field(gt=0, le=100_000)]
+    thickness: Annotated[float, Field(gt=0, le=100_000)]
+    end_width: Annotated[float, Field(gt=0, le=100_000)] | None = None
+    end_thickness: Annotated[float, Field(gt=0, le=100_000)] | None = None
+    corner_radius: Annotated[float, Field(ge=0, le=100_000)] = 0.0
+    thickness_direction: Position | None = None
+
+    @model_validator(mode="after")
+    def _check_geometry(self) -> CreateSweep:
+        for i, point in enumerate(self.path, start=1):
+            if any(not math.isfinite(v) or abs(v) > MAX_COORDINATE_MM for v in (point.x, point.y, point.z)):
+                raise ValueError(f"路径第 {i} 个点的坐标必须是有限数，绝对值不超过 {MAX_COORDINATE_MM} mm")
+        if self.thickness_direction is not None:
+            d = self.thickness_direction
+            if any(not math.isfinite(v) for v in (d.x, d.y, d.z)) or not any((d.x, d.y, d.z)):
+                raise ValueError("thickness_direction 必须是有限的非零向量")
+        if self.corner_radius > 0:
+            if self.profile != "rect":
+                raise ValueError("corner_radius 只用于 profile 为 rect 的截面，椭圆截面不要写它")
+            smallest = min(
+                self.width, self.thickness,
+                self.end_width if self.end_width is not None else self.width,
+                self.end_thickness if self.end_thickness is not None else self.thickness,
+            )
+            if self.corner_radius >= smallest / 2:
+                raise ValueError(f"corner_radius = {self.corner_radius:g} 必须小于截面最小边 {smallest:g} 的一半")
         return self
 
 
@@ -184,6 +246,30 @@ class MoveComponent(_Strict):
         return self
 
 
+class RotateComponent(_Strict):
+    document: Name
+    component_names: Annotated[list[Name], Field(min_length=1, max_length=60)]
+    rotation: Rotation
+    pivot: Position | None = None
+
+    @field_validator("component_names")
+    @classmethod
+    def _unique(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("component_names 里有重复项")
+        return value
+
+    @model_validator(mode="after")
+    def _check(self) -> RotateComponent:
+        if not any((self.rotation.x, self.rotation.y, self.rotation.z)):
+            raise ValueError("rotation 不能全为 0")
+        if self.pivot is not None and any(
+            not math.isfinite(v) or abs(v) > MAX_COORDINATE_MM for v in (self.pivot.x, self.pivot.y, self.pivot.z)
+        ):
+            raise ValueError(f"pivot 必须是有限数，绝对值不超过 {MAX_COORDINATE_MM} mm")
+        return self
+
+
 class WithinSpec(_Strict):
     container: Annotated[list[Name], Field(min_length=1, max_length=60)]
     components: Annotated[list[Name], Field(min_length=1, max_length=100)]
@@ -225,8 +311,9 @@ class GetJob(_Strict):
 
 # 批量执行里可以放的工具：除了它自己（不嵌套）和只读的 cad_get_job
 BATCH_TOOLS = (
-    "cad_create_document", "cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern",
-    "cad_assemble", "cad_modify_component", "cad_move_component", "cad_validate", "cad_export", "cad_render_preview",
+    "cad_create_document", "cad_create_primitive", "cad_create_sweep", "cad_create_blade", "cad_create_pattern",
+    "cad_create_linear_pattern", "cad_assemble", "cad_modify_component", "cad_move_component", "cad_rotate_component",
+    "cad_validate", "cad_export", "cad_render_preview",
 )
 MAX_BATCH_STEPS = 60
 
@@ -244,12 +331,14 @@ class RunSteps(_Strict):
 TOOL_MODELS: dict[str, type[BaseModel]] = {
     "cad_create_document": CreateDocument,
     "cad_create_primitive": CreatePrimitive,
+    "cad_create_sweep": CreateSweep,
     "cad_create_blade": CreateBlade,
     "cad_create_pattern": CreatePattern,
     "cad_create_linear_pattern": CreateLinearPattern,
     "cad_assemble": Assemble,
     "cad_modify_component": ModifyComponent,
     "cad_move_component": MoveComponent,
+    "cad_rotate_component": RotateComponent,
     "cad_validate": Validate,
     "cad_export": Export,
     "cad_render_preview": RenderPreview,

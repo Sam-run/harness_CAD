@@ -16,6 +16,7 @@ import struct
 import sys
 import tempfile
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from FreeCAD import Placement, Rotation, Vector
 sys.path.insert(0, str(Path(__file__).parent))
 from blade import make_blade_shape  # noqa: E402
 import glb  # noqa: E402
+from sweep import make_sweep_shape
 from views import axial_basis, is_axial  # noqa: E402
 
 PARAMS_SHEET = "Params"
@@ -87,8 +89,35 @@ def ensure_new_name(doc, name: str) -> None:
         raise CadError(f"组件 {name} 已存在")
 
 
-def shape_summary(shape) -> dict[str, Any]:
+# 包围盒需要收紧的曲面类型：OpenCascade 对 B 样条类曲面给的 BoundBox 是保守的，比真实范围大几个百分点。
+# 扫掠体的侧面就是这类曲面，不收紧的话 Y 向厚度 5 mm 的耳挂会被报成 5.14 mm，包含检查和尺寸对账都会差一点。
+# 圆柱、长方体、球、圆锥、圆环的包围盒本来就是精确的，不动它们，现有行为和耗时都不变。
+LOOSE_BBOX_SURFACES = ("BSplineSurface", "BezierSurface", "SurfaceOfExtrusion", "SurfaceOfRevolution", "OffsetSurface")
+# 剖分精度（mm）：包围盒因此高估的量不会超过它，远小于校验的容差
+TIGHT_BBOX_DEFLECTION = 0.01
+
+
+def tight_bbox(shape):
+    """形状的包围盒。含 B 样条类曲面时按网格顶点收紧，其余直接用 BoundBox。
+
+    顶点都在曲面上，所以收紧后的范围只会比真实范围略小（不超过剖分精度），不会把合格的部件报成越界。
+    """
     bb = shape.BoundBox
+    if not any(type(face.Surface).__name__ in LOOSE_BBOX_SURFACES for face in shape.Faces):
+        return bb
+    vertices, _ = shape.tessellate(TIGHT_BBOX_DEFLECTION)
+    if not vertices:
+        return bb
+    tight = FreeCAD.BoundBox()
+    for v in vertices:
+        tight.add(v)
+    # 不会比 BoundBox 更大：收紧只能往里收
+    return FreeCAD.BoundBox(max(bb.XMin, tight.XMin), max(bb.YMin, tight.YMin), max(bb.ZMin, tight.ZMin),
+                            min(bb.XMax, tight.XMax), min(bb.YMax, tight.YMax), min(bb.ZMax, tight.ZMax))
+
+
+def shape_summary(shape) -> dict[str, Any]:
+    bb = tight_bbox(shape)
     return {
         "valid": bool(shape.isValid()),
         "solids": len(shape.Solids),
@@ -151,6 +180,16 @@ def _tube_shape(outer: float, inner: float, height: float, open_angle_deg: float
     return sector
 
 
+def world_rotation(spec: dict | None) -> Rotation:
+    """{x, y, z} 度 -> 先绕固定的世界 X 轴、再绕 Y、最后绕 Z 的旋转。没写的轴为 0。
+
+    FreeCAD 的 Rotation(yaw, pitch, roll) 里 yaw 绕 Z、pitch 绕 Y、roll 绕 X，并且正是这个“先 X 再 Y 后 Z”的外旋顺序，
+    所以直接按 (z, y, x) 传入。契约里的文字说明和 tests/py/test_rotation.py 都依赖这一点。
+    """
+    spec = spec or {}
+    return Rotation(spec.get("z", 0.0), spec.get("y", 0.0), spec.get("x", 0.0))
+
+
 def create_primitive(workdir: Path, a: dict) -> dict:
     doc = open_doc(workdir, a["document"])
     ensure_new_name(doc, a["component_name"])
@@ -173,7 +212,7 @@ def create_primitive(workdir: Path, a: dict) -> dict:
     elif kind == "cone":
         obj.Radius1, obj.Radius2, obj.Height = p["radius1"], p["radius2"], p["height"]
     pos = a.get("position") or {}
-    obj.Placement = Placement(Vector(pos.get("x", 0), pos.get("y", 0), pos.get("z", 0)), Rotation())
+    obj.Placement = Placement(Vector(pos.get("x", 0), pos.get("y", 0), pos.get("z", 0)), world_rotation(a.get("rotation")))
     recompute_checked(doc)
     summary = shape_summary(obj.Shape)
     if not summary["valid"] or summary["solids"] != 1:
@@ -181,6 +220,82 @@ def create_primitive(workdir: Path, a: dict) -> dict:
     set_final(doc, obj)
     save_doc(doc, workdir, a["document"])
     return {"component": a["component_name"], "type": kind, **summary}
+
+
+def create_sweep(workdir: Path, a: dict) -> dict:
+    """沿路径扫掠出一个实体，用 Part::Feature 承载（和管体一样，建出来之后不能改尺寸，要改就重新创建）。"""
+    doc = open_doc(workdir, a["document"])
+    ensure_new_name(doc, a["component_name"])
+    direction = a.get("thickness_direction") or {"x": 0.0, "y": 1.0, "z": 0.0}
+    try:
+        shape = make_sweep_shape(
+            [(p["x"], p["y"], p["z"]) for p in a["path"]],
+            a.get("profile", "ellipse"),
+            a["width"],
+            a["thickness"],
+            a.get("end_width", a["width"]),
+            a.get("end_thickness", a["thickness"]),
+            a.get("corner_radius", 0.0),
+            (direction.get("x", 0.0), direction.get("y", 0.0), direction.get("z", 0.0)),
+        )
+    except ValueError as exc:
+        FreeCAD.closeDocument(doc.Name)
+        raise CadError(f"{a['component_name']} 扫掠失败：{exc}") from None
+    obj = doc.addObject("Part::Feature", a["component_name"])
+    obj.Shape = shape
+    recompute_checked(doc)
+    summary = shape_summary(obj.Shape)
+    if not summary["valid"] or summary["solids"] != 1 or summary["volume_mm3"] <= 0:
+        raise CadError(f"{a['component_name']} 几何无效：{summary}")
+    set_final(doc, obj)
+    save_doc(doc, workdir, a["document"])
+    return {"component": a["component_name"], "type": "sweep", "path_length_mm": round(_path_length(a["path"]), 3), **summary}
+
+
+def _path_length(path: list[dict]) -> float:
+    """路径折线长度，只用来在返回值里给个量级，不是样条的精确弧长。"""
+    return sum(math.dist((p["x"], p["y"], p["z"]), (q["x"], q["y"], q["z"])) for p, q in pairwise(path))
+
+
+def rotate_component(workdir: Path, a: dict) -> dict:
+    """把组件整体旋转，叠加在已有朝向上。旋转中心是 pivot（默认世界原点）。
+
+    和 cad_move_component 一样，同时旋转一个组件和它依赖的组件会让旋转叠加两次，所以拒绝。
+    """
+    doc = open_doc(workdir, a["document"])
+    for obj in doc.Objects:
+        if obj.TypeId == "Part::FeaturePython" and "HubRadius" in obj.PropertiesList:
+            attach_blade_proxy(obj)
+    objs = [get_obj(doc, n) for n in a["component_names"]]
+    named = {o.Name for o in objs}
+    for o in objs:
+        overlap = sorted(d.Label for d in o.OutListRecursive if d.Name in named)
+        if overlap:
+            raise CadError(f"{o.Label} 依赖 {', '.join(overlap)}，同时旋转会转两次。只旋转 {o.Label}，或只旋转它依赖的组件")
+    for o in objs:
+        if o.ExpressionEngine and any(e[0].startswith("Placement") for e in o.ExpressionEngine):
+            raise CadError(f"{o.Label} 的位置由表达式驱动，不能直接旋转")
+    spec = a["rotation"]
+    pivot_spec = a.get("pivot") or {}
+    pivot = Vector(pivot_spec.get("x", 0.0), pivot_spec.get("y", 0.0), pivot_spec.get("z", 0.0))
+    delta = Placement(pivot, world_rotation(spec)).multiply(Placement(pivot * -1, Rotation()))  # 以 pivot 为中心旋转
+    before = {o.Label: _bbox_list(o) for o in objs}
+    for o in objs:
+        o.Placement = delta.multiply(o.Placement)
+    recompute_checked(doc)
+    final = final_component(doc)
+    summary = shape_summary(final.Shape)
+    if not summary["valid"]:
+        raise CadError(f"旋转后几何无效：{summary}，原文件未被覆盖")
+    rotated = [{"component": o.Label, "bbox_before": before[o.Label], "bbox_after": _bbox_list(o)} for o in objs]
+    final_name = final.Label
+    save_doc(doc, workdir, a["document"])
+    return {"rotated": rotated, "rotation": {k: spec.get(k, 0.0) for k in ("x", "y", "z")}, "pivot": {"x": pivot.x, "y": pivot.y, "z": pivot.z}, "final_component": final_name, **summary}
+
+
+def _bbox_list(obj) -> dict[str, list[float]]:
+    bb = tight_bbox(obj.Shape)
+    return {"x": [round(bb.XMin, 3), round(bb.XMax, 3)], "y": [round(bb.YMin, 3), round(bb.YMax, 3)], "z": [round(bb.ZMin, 3), round(bb.ZMax, 3)]}
 
 
 class BladeProxy:
@@ -302,7 +417,7 @@ def create_linear_pattern(workdir: Path, a: dict) -> dict:
     name = a.get("component_name") or f"{a['source_component']}_LinearPattern"
     ensure_new_name(doc, name)
     spacing, count = float(a["spacing_mm"]), a["count"]
-    length = source.Shape.BoundBox.ZLength
+    length = tight_bbox(source.Shape).ZLength
     if abs(spacing) + OVERLAP_TOLERANCE_MM < length:
         raise CadError(f"间距 {abs(spacing):g} mm 小于 {a['source_component']} 的轴向长度 {length:g} mm，拷贝会互相重叠。间距是起点到起点，不是空隙")
     array = Draft.make_ortho_array(source, v_x=Vector(10, 0, 0), v_y=Vector(0, 10, 0), v_z=Vector(0, 0, spacing),
@@ -319,7 +434,7 @@ def create_linear_pattern(workdir: Path, a: dict) -> dict:
 
 
 def _z_range(obj) -> list[float]:
-    bb = obj.Shape.BoundBox
+    bb = tight_bbox(obj.Shape)
     return [round(bb.ZMin, 3), round(bb.ZMax, 3)]
 
 
@@ -595,7 +710,7 @@ def _within_failures(doc, spec: dict, tol: float) -> list[str]:
     """
     box = None
     for name in spec["container"]:
-        bb = FreeCAD.BoundBox(get_obj(doc, name).Shape.BoundBox)
+        bb = FreeCAD.BoundBox(tight_bbox(get_obj(doc, name).Shape))
         if box is None:
             box = bb
         else:
@@ -609,7 +724,7 @@ def _within_failures(doc, spec: dict, tol: float) -> list[str]:
     outside = 0
     for name in spec["components"]:
         shape = get_obj(doc, name).Shape
-        bb = shape.BoundBox
+        bb = tight_bbox(shape)
         mins, maxs = {"X": bb.XMin, "Y": bb.YMin, "Z": bb.ZMin}, {"X": bb.XMax, "Y": bb.YMax, "Z": bb.ZMax}
         # 有内孔时只核对轴向，径向由内壁半径核对；没有内孔时三个方向都按包围盒核对
         axes = "Z" if bore else "XYZ"
@@ -1130,12 +1245,14 @@ def render_preview(workdir: Path, a: dict) -> dict:
 HANDLERS = {
     "cad_create_document": create_document,
     "cad_create_primitive": create_primitive,
+    "cad_create_sweep": create_sweep,
     "cad_create_blade": create_blade,
     "cad_create_pattern": create_pattern,
     "cad_create_linear_pattern": create_linear_pattern,
     "cad_assemble": assemble,
     "cad_modify_component": modify_component,
     "cad_move_component": move_component,
+    "cad_rotate_component": rotate_component,
     "cad_validate": validate,
     "cad_export": export,
     "cad_render_preview": render_preview,

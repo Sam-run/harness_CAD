@@ -11,9 +11,9 @@ from mcp.client.stdio import stdio_client
 from mcp import ClientSession, StdioServerParameters
 
 ROOT = Path(__file__).resolve().parents[2] / "mcp" / "freecad-mcp"
-EXPECTED = {"cad_create_document", "cad_create_primitive", "cad_create_blade", "cad_create_pattern", "cad_create_linear_pattern",
-            "cad_assemble", "cad_modify_component", "cad_move_component", "cad_validate", "cad_export", "cad_render_preview",
-            "cad_run_steps", "cad_get_job"}
+EXPECTED = {"cad_create_document", "cad_create_primitive", "cad_create_sweep", "cad_create_blade", "cad_create_pattern",
+            "cad_create_linear_pattern", "cad_assemble", "cad_modify_component", "cad_move_component", "cad_rotate_component",
+            "cad_validate", "cad_export", "cad_render_preview", "cad_run_steps", "cad_get_job"}
 
 
 def run(coro):

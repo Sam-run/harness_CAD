@@ -569,3 +569,97 @@ test('规划结果的文本：说明代码补充了什么，并提示导出要�
   assert.match(text, /cad_run_steps/)
   assert.match(text, /REVIEWING/)
 })
+
+// ---------------------------------------------------------------- 契约：旋转与沿路径扫掠
+
+const PATH = [{ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 20 }, { x: 10, y: 0, z: 36 }]
+
+test('契约：cad_create_primitive 的 rotation 范围和必填', () => {
+  const prim = (rotation) => args('cad_create_primitive', { document: 'E', component_name: 'C', primitive_type: 'cylinder', parameters: { radius: 1, height: 5 }, rotation })
+  assert.deepEqual(prim({ x: 90 }), [])
+  assert.deepEqual(prim({ x: -360, y: 360, z: 0 }), [])
+  assert.ok(prim({}).some((e) => e.includes('至少')), '一个轴都没写被拒绝（minProperties）')
+  assert.ok(prim({ x: 361 }).length && prim({ y: -361 }).length, '超出 ±360 被拒绝')
+  assert.ok(prim({ w: 1 }).length, '多余字段被拒绝')
+  assert.deepEqual(args('cad_create_primitive', { document: 'E', component_name: 'C', primitive_type: 'cylinder', parameters: { radius: 1, height: 5 } }), [], '不写 rotation 照常通过')
+})
+
+test('契约：cad_rotate_component', () => {
+  const rot = (value) => args('cad_rotate_component', { document: 'E', component_names: ['A'], rotation: { z: 30 }, ...value })
+  assert.deepEqual(rot({}), [])
+  assert.deepEqual(rot({ pivot: { x: 5, y: 0, z: 0 } }), [])
+  assert.ok(rot({ component_names: [] }).length)
+  assert.ok(rot({ component_names: ['A', 'A'] }).length, '重复组件被拒绝')
+  assert.ok(rot({ rotation: {} }).length, '空旋转被拒绝')
+  assert.ok(rot({ rotation: { z: 400 } }).length)
+  assert.ok(rot({ extra: 1 }).length, '多余字段被拒绝')
+  assert.ok(args('cad_rotate_component', { document: 'E', component_names: ['A'] }).some((e) => e.includes('rotation')), 'rotation 必填')
+})
+
+test('契约：cad_create_sweep 的必填、枚举、路径点数和点坐标', () => {
+  const sweep = (value) => args('cad_create_sweep', { document: 'E', component_name: 'Hook', path: PATH, width: 8, thickness: 5, ...value })
+  assert.deepEqual(sweep({}), [])
+  assert.deepEqual(sweep({ profile: 'rect', corner_radius: 1.2, end_width: 4, end_thickness: 3, thickness_direction: { x: 0, y: 1, z: 0 } }), [])
+  assert.ok(sweep({ path: [PATH[0]] }).length, '一个点不够')
+  assert.ok(sweep({ path: Array.from({ length: 41 }, (_, i) => ({ x: i, y: 0, z: 0 })) }).length, '最多 40 个点')
+  assert.ok(sweep({ path: [{ x: 0, y: 0 }, { x: 1, y: 1, z: 1 }] }).some((e) => e.includes('z')), '点缺坐标被拒绝')
+  assert.ok(sweep({ profile: 'circle' }).length, '截面形状不在枚举里')
+  assert.ok(sweep({ width: 0 }).length && sweep({ thickness: -1 }).length && sweep({ end_width: 0 }).length, '截面尺寸必须为正')
+  assert.ok(sweep({ corner_radius: -1 }).length)
+  assert.ok(sweep({ script: 'x' }).length, '多余字段被拒绝')
+  for (const key of ['path', 'width', 'thickness']) {
+    const { [key]: _, ...rest } = { document: 'E', component_name: 'Hook', path: PATH, width: 8, thickness: 5 }
+    assert.ok(args('cad_create_sweep', rest).some((e) => e.includes(key)), `${key} 必填`)
+  }
+})
+
+test('契约：两个新工具能出现在批量步骤和计划里', () => {
+  const steps = [
+    { tool: 'cad_create_sweep', arguments: { document: 'E', component_name: 'H', path: PATH, width: 4, thickness: 4 } },
+    { tool: 'cad_rotate_component', arguments: { document: 'E', component_names: ['H'], rotation: { z: 30 } } },
+  ]
+  assert.deepEqual(args('cad_run_steps', { steps }), [])
+})
+
+test('计划：扫掠和旋转步骤通过 checkPlan，且被当作几何步骤推算实体数', () => {
+  const plan = {
+    ...GOOD_PLAN,
+    steps: [
+      { step_id: 's1', tool: 'cad_create_document', arguments: { document: 'E' } },
+      { step_id: 's2', tool: 'cad_create_sweep', component_id: 'Hook', arguments: { document: 'E', component_name: 'Hook', path: PATH, width: 8, thickness: 5 } },
+      { step_id: 's3', tool: 'cad_create_primitive', component_id: 'Tip', arguments: { document: 'E', component_name: 'Tip', primitive_type: 'cone', parameters: { radius1: 6, radius2: 3, height: 10 }, rotation: { x: 90, y: 20 } } },
+      { step_id: 's4', tool: 'cad_rotate_component', arguments: { document: 'E', component_names: ['Tip'], rotation: { z: 180 } } },
+      { step_id: 's5', tool: 'cad_assemble', arguments: { document: 'E', assembly_name: 'Asm', components: ['Hook', 'Tip'], mode: 'compound' } },
+      { step_id: 's6', tool: 'cad_validate', arguments: { document: 'E' } },
+      { step_id: 's7', tool: 'cad_export', arguments: { document: 'E', formats: ['FCStd'] } },
+    ],
+    exports: ['FCStd'],
+    validation: { expect_solids: 2 },
+  }
+  const checked = checkPlan(plan)
+  assert.deepEqual(checked.errors, [])
+  const steps = checked.plan.steps
+  assert.equal(expectedSolids(steps.slice(0, 5), 'Asm'), 2, '扫掠件和旋转过的圆锥各 1 个实体')
+  assert.deepEqual(expectedPartSolids(steps.slice(0, 5), 'Asm'), { Hook: 1, Tip: 1 })
+  assert.deepEqual([...componentNamesById(checked.plan)], [['Hook', ['Hook']], ['Tip', ['Tip']]], '扫掠件按组件 id 归到装配的部件里')
+})
+
+test('计划：扫掠步骤缺 path 被拒绝，错误带步骤号', () => {
+  const plan = {
+    ...GOOD_PLAN,
+    steps: [
+      { step_id: 's1', tool: 'cad_create_document', arguments: { document: 'E' } },
+      { step_id: 's2', tool: 'cad_create_sweep', arguments: { document: 'E', component_name: 'Hook', width: 8, thickness: 5 } },
+      { step_id: 's3', tool: 'cad_validate', arguments: { document: 'E' } },
+      { step_id: 's4', tool: 'cad_export', arguments: { document: 'E', formats: ['FCStd'] } },
+    ],
+    exports: ['FCStd'],
+  }
+  assert.ok(checkPlan(plan).errors.some((e) => e.includes('s2') && e.includes('path')))
+})
+
+test('修复方案：可以用 cad_rotate_component 吗——不可以，只允许改参数和平移', () => {
+  const failed = { step_id: 's2', tool: 'cad_create_primitive', arguments: { document: 'E', component_name: 'Hub', primitive_type: 'cylinder', parameters: { radius: 1, height: 1 } } }
+  const rotate = { diagnosis: 'd', strategy: 'parameter', can_auto_repair: true, actions: [{ tool: 'cad_rotate_component', arguments: { document: 'E', component_names: ['Hub'], rotation: { z: 30 } } }] }
+  assert.ok(checkRepair(rotate, { failedStep: failed, document: 'E' }).errors.length, '修复动作的枚举里没有 cad_rotate_component')
+})

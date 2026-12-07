@@ -15,6 +15,7 @@ import pytest
 from app.contracts import (
     apply_confirmations,
     check_plan,
+    check_repair,
     check_scene,
     component_names_by_id,
     expected_part_solids,
@@ -551,3 +552,84 @@ def test_user_confirmed的整机外径可用于校验():
     confirmed = apply_confirmations(scene, [{"component_id": "assembly", "name": "overall_diameter", "value": 400}])["scene"]
     assert _source_of(confirmed, "assembly", "overall_diameter")["source"] == "user_confirmed"
     assert _confirmed_outer_diameter(confirmed)["value"] == 400
+
+
+# ---------------------------------------------------------------- 旋转与沿路径扫掠（与 tests/js/gate.test.js 对称）
+
+SWEEP_PATH = [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 0, "z": 20}, {"x": 10, "y": 0, "z": 36}]
+
+
+def sweep_plan():
+    plan = good_plan()
+    plan["steps"] = [
+        {"step_id": "s1", "tool": "cad_create_document", "arguments": {"document": "E"}},
+        {"step_id": "s2", "tool": "cad_create_sweep", "component_id": "Hook",
+         "arguments": {"document": "E", "component_name": "Hook", "path": SWEEP_PATH, "width": 8, "thickness": 5}},
+        {"step_id": "s3", "tool": "cad_create_primitive", "component_id": "Tip",
+         "arguments": {"document": "E", "component_name": "Tip", "primitive_type": "cone",
+                       "parameters": {"radius1": 6, "radius2": 3, "height": 10}, "rotation": {"x": 90, "y": 20}}},
+        {"step_id": "s4", "tool": "cad_rotate_component",
+         "arguments": {"document": "E", "component_names": ["Tip"], "rotation": {"z": 180}}},
+        {"step_id": "s5", "tool": "cad_assemble",
+         "arguments": {"document": "E", "assembly_name": "Asm", "components": ["Hook", "Tip"], "mode": "compound"}},
+        {"step_id": "s6", "tool": "cad_validate", "arguments": {"document": "E"}},
+        {"step_id": "s7", "tool": "cad_export", "arguments": {"document": "E", "formats": ["FCStd"]}},
+    ]
+    plan["exports"] = ["FCStd"]
+    plan["validation"] = {"expect_solids": 2}
+    return plan
+
+
+def test_扫掠和旋转的步骤通过计划检查():
+    assert check_plan(sweep_plan())["errors"] == []
+
+
+def test_扫掠步骤缺path时错误带步骤号和字段名():
+    plan = sweep_plan()
+    del step_of(plan, "s2")["arguments"]["path"]
+    errors = check_plan(plan)["errors"]
+    assert any("s2" in e and "path" in e for e in errors)
+
+
+def test_旋转步骤的参数按契约校验():
+    # 全 0 的旋转 JSON Schema 表达不了（和 cad_move_component 的全 0 位移一样），计划层放过，由 MCP 入口的 pydantic 拒绝
+    # （tests/py/test_schemas.py::test_旋转组件的入参和契约一致）
+    for bad in ({}, {"z": 400}, {"w": 1}):
+        plan = sweep_plan()
+        step_of(plan, "s4")["arguments"]["rotation"] = bad
+        assert check_plan(plan)["errors"], bad
+    plan = sweep_plan()
+    step_of(plan, "s3")["arguments"]["rotation"] = {}
+    assert check_plan(plan)["errors"], "基本体的 rotation 也不能是空对象"
+
+
+def test_扫掠件和旋转过的基本体各算一个实体_部件明细按名字对应():
+    steps = sweep_plan()["steps"][:5]
+    assert expected_solids(steps, "Asm") == 2
+    assert expected_part_solids(steps, "Asm") == {"Hook": 1, "Tip": 1}
+
+
+def test_扫掠件按组件id归到装配的部件里():
+    assert component_names_by_id(sweep_plan()) == {"Hook": ["Hook"], "Tip": ["Tip"]}
+
+
+def test_旋转步骤不改变实体数推算_不像cad_modify_component那样让推算失效():
+    steps = sweep_plan()["steps"][:5]
+    assert expected_solids(steps, "Asm") == 2
+    modified = [*steps[:4], {"step_id": "m", "tool": "cad_modify_component", "arguments": {"document": "E", "component_name": "Tip", "parameters": {"Radius1": 7}}}, steps[4]]
+    assert expected_solids(modified, "Asm") is None
+
+
+def test_normalize_plan对含扫掠的计划补齐校验期望_不抛异常():
+    plan = check_plan(sweep_plan())["plan"]
+    result = normalize_plan(plan)
+    validate_step = next(s for s in result["plan"]["steps"] if s["tool"] == "cad_validate")
+    assert validate_step["arguments"]["expect_solids"] == 2
+    assert validate_step["arguments"]["expect_part_solids"] == {"Hook": 1, "Tip": 1}
+
+
+def test_修复方案的动作里没有cad_rotate_component_模型不能自行旋转():
+    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "E", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 1, "height": 1}}}
+    repair = {"diagnosis": "d", "strategy": "parameter", "can_auto_repair": True,
+              "actions": [{"tool": "cad_rotate_component", "arguments": {"document": "E", "component_names": ["Hub"], "rotation": {"z": 30}}}]}
+    assert check_repair(repair, failed_step=failed, document="E")["errors"]

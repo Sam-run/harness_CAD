@@ -21,12 +21,14 @@ description: 在所有尺寸都已确认后，调用 cad_create_plan 把 Scene �
 |---|---|
 | `cad_create_document` | `mcp__freecad__cad_create_document` |
 | `cad_create_primitive` | `mcp__freecad__cad_create_primitive` |
+| `cad_create_sweep` | `mcp__freecad__cad_create_sweep` |
 | `cad_create_blade` | `mcp__freecad__cad_create_blade` |
 | `cad_create_pattern` | `mcp__freecad__cad_create_pattern` |
 | `cad_create_linear_pattern` | `mcp__freecad__cad_create_linear_pattern` |
 | `cad_assemble` | `mcp__freecad__cad_assemble` |
 | `cad_modify_component` | `mcp__freecad__cad_modify_component` |
 | `cad_move_component` | `mcp__freecad__cad_move_component` |
+| `cad_rotate_component` | `mcp__freecad__cad_rotate_component` |
 | `cad_validate` | `mcp__freecad__cad_validate` |
 | `cad_export` | `mcp__freecad__cad_export`（要等预览自评放行，见下） |
 | `cad_render_preview` | `mcp__freecad__cad_render_preview` |

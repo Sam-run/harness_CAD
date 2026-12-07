@@ -423,9 +423,9 @@
   };
   const UNIT_LABELS = { mm: 'mm', deg: '°', count: '个' };
   const TOOL_LABELS = {
-    cad_create_document: '创建文档', cad_create_primitive: '创建基本体', cad_create_blade: '创建叶片',
+    cad_create_document: '创建文档', cad_create_primitive: '创建基本体', cad_create_sweep: '沿路径扫掠', cad_create_blade: '创建叶片',
     cad_create_pattern: '圆周阵列', cad_create_linear_pattern: '线性阵列', cad_assemble: '装配',
-    cad_modify_component: '修改参数', cad_move_component: '移动部件', cad_validate: '校验',
+    cad_modify_component: '修改参数', cad_move_component: '移动部件', cad_rotate_component: '旋转部件', cad_validate: '校验',
     cad_export: '导出', cad_render_preview: '渲染预览',
   };
   const STAGES = ['需求', '尺寸', '规划', '建模', '自评'];
@@ -1027,6 +1027,12 @@
     return axes.length ? `位置 ${axes.join(' ')}` : '';
   }
 
+  function rotationText(rotation) {
+    if (!rotation || typeof rotation !== 'object') return '';
+    const axes = ['x', 'y', 'z'].filter((axis) => isNum(rotation[axis]) && rotation[axis] !== 0).map((axis) => `${axis.toUpperCase()} ${rotation[axis]}°`);
+    return axes.length ? `旋转 ${axes.join(' ')}` : '';
+  }
+
   function validationText(args) {
     const parts = [];
     if (isNum(args.expect_solids)) parts.push(`${args.expect_solids} 个实体`);
@@ -1049,8 +1055,19 @@
         const params = args.parameters && typeof args.parameters === 'object' ? args.parameters : {};
         const sizes = Object.keys(params).filter((key) => key !== 'open_angle_deg' && isNum(params[key])).map((key) => `${PARAM_LABELS[key] || key} ${params[key]}`);
         return joinText([args.component_name, PRIMITIVE_LABELS[args.primitive_type] || args.primitive_type, sizes.join(' '),
-          isNum(params.open_angle_deg) ? `开窗 ${params.open_angle_deg}°` : '', positionText(args.position)]);
+          isNum(params.open_angle_deg) ? `开窗 ${params.open_angle_deg}°` : '', positionText(args.position), rotationText(args.rotation)]);
       }
+      case 'cad_create_sweep': {
+        const size = (w, t) => (isNum(w) && isNum(t) ? `${w}×${t}` : '');
+        const ends = isNum(args.end_width) || isNum(args.end_thickness)
+          ? `${size(args.width, args.thickness)} → ${size(isNum(args.end_width) ? args.end_width : args.width, isNum(args.end_thickness) ? args.end_thickness : args.thickness)}`
+          : size(args.width, args.thickness);
+        return joinText([args.component_name, args.profile === 'rect' ? '矩形截面' : '椭圆截面', ends,
+          Array.isArray(args.path) ? `路径 ${args.path.length} 点` : '']);
+      }
+      case 'cad_rotate_component':
+        return joinText([Array.isArray(args.component_names) ? args.component_names.join('、') : '', rotationText(args.rotation),
+          positionText(args.pivot).replace('位置', '中心')]);
       case 'cad_create_blade':
         return joinText([args.component_name, isNum(args.hub_radius) ? `叶根半径 ${args.hub_radius}` : '', isNum(args.tip_radius) ? `叶尖半径 ${args.tip_radius}` : '',
           isNum(args.twist_deg) ? `扭转 ${args.twist_deg}°` : '']);
@@ -1660,7 +1677,7 @@
   }
 
   function planSummary(plan) {
-    const solids = plan.steps.filter((s) => ['cad_create_primitive', 'cad_create_blade'].includes(s.tool)).length;
+    const solids = plan.steps.filter((s) => ['cad_create_primitive', 'cad_create_sweep', 'cad_create_blade'].includes(s.tool)).length;
     const patterns = plan.steps.filter((s) => ['cad_create_pattern', 'cad_create_linear_pattern'].includes(s.tool)).length;
     const exports = (plan.exports || []).join('、');
     return `创建 ${solids} 个部件、${patterns} 个阵列，装配并校验${exports ? `，导出 ${exports}` : ''}。`;
