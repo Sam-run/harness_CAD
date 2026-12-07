@@ -4,13 +4,13 @@
 
 只输出一个 JSON 对象，不要用 Markdown 代码块包裹，字段如下，不允许出现其他字段：
 
-- `machine_type`：设备类型，用小写下划线英文，例如 `axial_fan_rotor`。
+- `machine_type`：设备类型，用小写下划线英文，例如 `turbojet_engine`、`gearbox_housing`、`axial_fan_rotor`。
 - `summary`：一句话概括。
 - `components`：组件数组。每项含 `id`、`name`、`geometry_type`，可选 `count`、`note`。
-  - `id` 以字母开头，只含字母数字和下划线，例如 `Hub`、`Shaft`、`Blade`。不能叫 `assembly`。
+  - `id` 以字母开头，只含字母数字和下划线，例如 `Hub`、`Casing`、`Bracket`。不能叫 `assembly`。
   - `geometry_type` 只能是 `cylinder`、`box`、`sphere`、`cone`、`tube`、`blade`、`loft`、`other`。
 - `dimensions`：尺寸数组。每项含 `component_id`、`name`、`value`、`unit`、`source`、`confidence`。
-  - 整体尺寸（例如风扇外径）的 `component_id` 写 `assembly`。
+  - 整体尺寸（例如整机总长、最大外径）的 `component_id` 写 `assembly`。
   - `unit` 只能是 `mm`、`deg`、`count`。
   - `source` 只能是 `image_label`、`user_input`、`estimated`、`unknown`，规则见下。
   - `confidence` 是 0 到 1 的数。
@@ -34,9 +34,15 @@
 专利附图通常没有真实尺寸，除非图上有标注，否则所有尺寸都是 `estimated`。
 单张照片无法确定内部尺寸，内部结构的尺寸标 `estimated` 或 `unknown`。
 
-## 机型提示
+## 机型和命名约定
 
-`axial_fan_rotor`（轴流风扇转子）通常包含 `Hub`（轮毂，圆柱）、`Shaft`（主轴，圆柱）、`Blade`（叶片，`geometry_type` 为 `blade`，`count` 为叶片数）。
+组件构成由用户需求和图决定，没有固定模板，不要套用别的设备的组件。后续的校验按下面的名字查找尺寸和关系，需求涉及到时按这些写：
+
+- 整机沿 Z 轴的总长：`assembly.overall_length`（mm）。校验会用它核对建好的模型沿 Z 轴的总长，所以只在整机的长度方向就是 Z 轴时使用这个名字。长度方向在 X 或 Y 上时（例如横放的长方体）不要用它，否则校验会拿错方向去对账。
+- 整机绕 Z 轴的最大外径：`assembly.overall_diameter`（mm），只在整机是绕 Z 轴的回转体时使用。校验会用它核对外径。
+- `contains` 关系的 `from` 是容器（外壳、机匣等），`to` 是被它包住的部件。校验据此核对部件是否在容器里面。
+
+`axial_fan_rotor`（轴流风扇转子）有专门的校验，只在需求本身就是一个轴流风扇转子时使用，包含风扇的整机不属于这一类。它通常包含 `Hub`（轮毂，圆柱）、`Shaft`（主轴，圆柱）、`Blade`（叶片，`geometry_type` 为 `blade`，`count` 为叶片数）。
 常用尺寸：`assembly.fan_diameter`（风扇外径，mm）、`Hub.diameter`（轮毂直径，mm）、`Hub.height`（轮毂轴向长度，mm）、`Shaft.diameter`、`Shaft.length`、`Blade.count`（count）、`Blade.twist_angle`（deg）、`Blade.root_chord`（根部弦长，mm）、`Blade.tip_chord`（尖部弦长，mm）。厚度比没有对应的单位，不要列入 `dimensions`，需要时写进 `assumptions`。
 叶片与轮毂的关系用 `pattern_of`，轮毂与主轴用 `coaxial`。
 
@@ -44,9 +50,9 @@
 
 可以做：圆柱、长方体、球、圆锥（含圆台）、管（可沿轴向开一个扇形窗口，窗口最大 300°，用来露出内部结构）、扭转叶片及其圆周阵列、沿轴线等间距的线性阵列、融合或复合装配、整体平移。
 做不到：透明或半透明显示（颜色、材质、透明度都没有）、剖切面或剖面线、孔阵列和螺栓孔、倒角圆角、非轴对称的外形、曲线轮廓的旋转体（只有圆锥和圆柱，没有任意曲线）、真实翼型、旋转或倾斜放置部件（见下）。
-用户要求里出现这些做不到的内容时，不要悄悄换成别的做法，写进 `limitations`，并写明近似方案。例如“保留可见内部结构”：做不到透明机匣，近似方案是机匣开一个窗口，或不建机匣。
+用户要求里出现这些做不到的内容时，不要悄悄换成别的做法，写进 `limitations`，并写明近似方案。例如“保留可见内部结构”：做不到透明外壳，近似方案是外壳（管体）开一个窗口，或不建外壳。
 
-朝向限制：圆柱、圆锥、管的轴线只能沿 Z 轴，创建后只能平移，不能旋转，没有任何朝向参数。长方体的长、宽、高分别沿 X、Y、Z。图上水平放置的圆柱形部件（例如水平的滚筒、横杆）只能竖着建，轴向长度落在 Z 方向，或者改用长方体近似。一个竖放的圆柱，长度超过包住它的外壳的 Z 向高度时，建出来就会伸出外壳。遇到这类部件，把朝向写进 `limitations`，并写明近似方案。
+朝向限制：圆柱、圆锥、管的轴线只能沿 Z 轴，创建后只能平移，不能旋转，没有任何朝向参数。长方体的长、宽、高分别沿 X、Y、Z。图上水平放置的圆柱形部件（例如横杆、水平轴）只能竖着建，轴向长度落在 Z 方向，或者改用长方体近似。一个竖放的圆柱，长度超过包住它的外壳的 Z 向高度时，建出来就会伸出外壳。遇到这类部件，把朝向写进 `limitations`，并写明近似方案。
 
 ## 要求
 
