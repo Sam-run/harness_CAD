@@ -154,70 +154,44 @@ curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 
 - **安全校验**：解压之前先检查代码包，所有路径必须在上面三个目录之下，不能有绝对路径、`..`、符号链接和硬链接。部署账号的密钥泄露时，也写不出这三个目录以外的文件。
 - **备份与回滚**：每次部署前把这三个目录打成 `/opt/freecad-node/backup/code-<时间>.tar.gz`，保留最近 5 份。同步或重启失败时用它回滚。`data/` 和 FreeCAD 本体 `/opt/freecad` 不在同步范围内。
 
-### 节点上一次性准备
+### 首次配置的顺序
 
-用有 root 权限的账号登录节点（登录方式见节点的管理员记录，不要用 `FREECAD_NODE_KEY_PATH` 那把受限密钥）。
+第一次在节点上部署，需要按这个顺序准备，每步都要核对：
 
-```sh
-# 1. 依赖。脚本用 rsync 比较和同步
-command -v rsync || apt-get install -y rsync        # CentOS 系用 yum install -y rsync
+1. 节点上装 rsync，建 `nodedeploy` 账号和 `/opt/freecad-node/backup` 备份目录。
+2. 把 `deploy/freecad-node/node-deploy.sh` 装到 `/usr/local/sbin/freecad-node-deploy`（root 所有，权限 0755）。用 `sha256sum` 与本机 `shasum -a 256` 对比，必须一致。
+3. 写 sudoers：只放行 `nodedeploy` 免密执行这一个脚本，且只接受 `/tmp/freecad-node-*.tar.gz`。**先写到临时文件，用 `visudo -cf` 校验通过后再安装到 `/etc/sudoers.d/`**。语法错误的 sudoers 会让整台机器的 sudo 失效，不能先写到位再校验。
+4. 生成 CI 专用的 ed25519 密钥，公钥以 `restrict` 前缀装到 `nodedeploy` 的 `authorized_keys`。
+5. 节点的主机公钥要和 `FREECAD_NODE_KNOWN_HOSTS` 里记的指纹核对，不能直接信任 `ssh-keyscan` 的结果。
+6. 配 4 个 GitHub Secrets（`NODE_SSH_KEY`、`NODE_HOST`、`NODE_HOST_KEY`、`NODE_USER`），然后删除本机的私钥文件。
 
-# 2. 部署账号：只用于部署，不能交互登录以外的用途，没有密码
-useradd --system --create-home --home-dir /home/nodedeploy --shell /bin/sh nodedeploy
-install -d -m 700 -o nodedeploy -g nodedeploy /home/nodedeploy/.ssh
+> [!NOTE]
+> `restrict` 会关掉端口转发、X11、agent 转发和 pty，但仍允许执行命令。所以 `nodedeploy` 能执行的命令范围，靠的是 sudoers 只放行一个脚本，而不是 `restrict`。
 
-# 3. 安装脚本（在本机把 deploy/freecad-node/node-deploy.sh 传到节点的 /tmp 之后）
-install -m 0755 -o root -g root /tmp/node-deploy.sh /usr/local/sbin/freecad-node-deploy
-sh -n /usr/local/sbin/freecad-node-deploy && echo 语法OK
-sha256sum /usr/local/sbin/freecad-node-deploy        # 与本机 shasum -a 256 deploy/freecad-node/node-deploy.sh 对比，应一致
+> [!WARNING]
+> 首次部署会重启 `freecad-node`（若节点上的 `worker.py` 与仓库不同），中断正在执行的建模任务。选空闲时间做，先确认 `data/freecad/jobs/queue` 和 `running` 为空。
+> 手动触发 `deploy` 也会重新部署 CVM 上的 Web 服务，线上会有短暂中断。
 
-# 4. 只允许 nodedeploy 免密执行这一个脚本
-cat > /etc/sudoers.d/freecad-node-deploy <<'SUDO'
-nodedeploy ALL=(root) NOPASSWD: /usr/local/sbin/freecad-node-deploy /tmp/freecad-node-*.tar.gz
-SUDO
-chmod 440 /etc/sudoers.d/freecad-node-deploy
-visudo -cf /etc/sudoers.d/freecad-node-deploy
-
-# 5. 备份目录
-install -d -m 700 -o root -g root /opt/freecad-node/backup
-```
-
-本机生成一对只给 CI 用的密钥，私钥只放进 GitHub Secrets，不留在本机：
-
-```sh
-ssh-keygen -t ed25519 -N '' -C 'github-actions-freecad-node' -f /tmp/node_deploy_key
-cat /tmp/node_deploy_key.pub        # 把这一行写进节点的 /home/nodedeploy/.ssh/authorized_keys
-```
-
-节点上 `authorized_keys` 里这一行前面加限制（只能执行 sudo 脚本和 scp 上传到 /tmp，不开终端和转发）：
-
-```
-restrict ssh-ed25519 AAAA...  github-actions-freecad-node
-```
-
-`restrict` 会关掉端口转发、X11、agent 转发和 pty，但保留 scp 和执行命令，足够 CI 使用。
-
-### GitHub Secrets
-
-仓库 Settings → Secrets and variables → Actions 里新增四个。四个没配全时 `deploy-node` 自动跳过，不影响 CVM 部署。
+### GitHub Secrets 说明
 
 | Secret | 内容 |
 | --- | --- |
-| `NODE_SSH_KEY` | 上面生成的私钥，整个文件内容 |
+| `NODE_SSH_KEY` | CI 专用私钥，完整文件内容 |
 | `NODE_HOST` | 节点地址，和 CVM 的 `.env` 里 `FREECAD_NODE_HOST` 相同 |
-| `NODE_HOST_KEY` | 节点的主机公钥一行，如 `ssh-ed25519 AAAA...`。在本机用 `ssh-keyscan -t ed25519 <节点地址>` 取，**要和 `FREECAD_NODE_KNOWN_HOSTS` 文件里记的指纹核对一致**，不要直接信任 keyscan 的结果 |
+| `NODE_HOST_KEY` | 节点的主机公钥一行，格式 `ssh-ed25519 AAAA...`（不含地址） |
 | `NODE_USER` | `nodedeploy` |
 
-配完删掉本机的 `/tmp/node_deploy_key*`。
+四个没配全时 `deploy-node` 自动跳过，不影响 CVM 部署。私钥只放进 GitHub Secrets，配完删除本机的私钥文件，不要留在 `/tmp`。
 
 ### 验证
 
-首次配置后，在 Actions 里手动运行 `deploy`（workflow_dispatch），看 `deploy-node` 的日志。节点上：
+首次配置后，在 Actions 里手动运行 `deploy`（workflow_dispatch），看 `deploy-node` 的日志，应出现 `节点部署完成`。节点上：
 
 ```sh
 ls -l /opt/freecad-node/backup/                              # 有 code-<时间>.tar.gz 说明脚本跑过
 sha256sum /opt/freecad-node/runtime/freecad/geometry/ops.py  # 与本机同一文件的 shasum -a 256 一致
 systemctl is-active freecad-node                             # active
+journalctl -u freecad-node -n 5 --no-pager                   # 最后有 executor ready
 ```
 
 ### 什么时候要重新安装节点上的脚本
