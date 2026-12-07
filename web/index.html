@@ -198,6 +198,23 @@
   .btn:disabled { opacity: .5; }
   .btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
   .btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+  .btn.danger { border-color: var(--bad); background: var(--bad); color: #fff; font-weight: 600; }
+  .btn.danger:hover:not(:disabled) { background: #b92f2f; border-color: #b92f2f; color: #fff; }
+
+  /* 确认对话框（替代 window.confirm） */
+  .dlg { width: min(400px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 20px 56px rgba(27, 33, 48, .28); }
+  .dlg::backdrop { background: rgba(27, 33, 48, .42); }
+  .dlg[open] { animation: dlg-in .16s ease-out; }
+  @keyframes dlg-in { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+  @media (prefers-reduced-motion: reduce) { .dlg[open] { animation: none; } }
+  .dlg-box { padding: 22px 22px 18px; }
+  .dlg-head { display: flex; align-items: center; gap: 12px; }
+  .dlg-ic { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--bad-soft); color: var(--bad); font-size: 18px; }
+  .dlg-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .dlg-name { margin: 14px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--line-soft); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dlg-msg { margin: 10px 0 0; color: var(--ink-2); }
+  .dlg-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  .dlg-foot .btn { min-width: 76px; }
 
   /* 输入框 */
   .composer { position: relative; margin: 12px 16px 16px; padding: 8px 10px; border: 1px solid #dbe0ea; border-radius: 16px; background: var(--surface); box-shadow: 0 2px 8px rgba(27, 33, 48, .04); }
@@ -365,6 +382,21 @@
     </div>
   </section>
 </div>
+
+<dialog class="dlg" id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgMsg">
+  <div class="dlg-box">
+    <div class="dlg-head">
+      <span class="dlg-ic" id="dlgIc" aria-hidden="true"></span>
+      <h2 id="dlgTitle"></h2>
+    </div>
+    <p class="dlg-name" id="dlgName" hidden></p>
+    <p class="dlg-msg" id="dlgMsg"></p>
+    <div class="dlg-foot">
+      <button type="button" class="btn" id="dlgCancel">取消</button>
+      <button type="button" class="btn" id="dlgOk"></button>
+    </div>
+  </div>
+</dialog>
 
 <script src="/static/viewer.js"></script>
 <script>
@@ -1181,10 +1213,46 @@
     $('text').focus();
   }
 
+  // 页面内确认框，替代 window.confirm。点“确定”返回 true，取消、Esc、点遮罩都返回 false。
+  // 默认焦点落在“取消”上，避免误按回车直接执行破坏性操作。
+  const dlgEl = $('dlg');
+  function confirmDialog({ title, name = '', message = '', okText = '确定', icon = 'warning', danger = false }) {
+    $('dlgIc').innerHTML = ic(icon);
+    $('dlgTitle').textContent = title;
+    $('dlgName').textContent = name;
+    $('dlgName').hidden = !name;
+    $('dlgMsg').textContent = message;
+    $('dlgMsg').hidden = !message;
+    $('dlgOk').textContent = okText;
+    $('dlgOk').className = `btn ${danger ? 'danger' : 'primary'}`;
+    return new Promise((resolve) => {
+      dlgEl.returnValue = '';
+      dlgEl.addEventListener('close', () => resolve(dlgEl.returnValue === 'ok'), { once: true });
+      dlgEl.showModal();
+      $('dlgCancel').focus();
+    });
+  }
+  $('dlgOk').addEventListener('click', () => dlgEl.close('ok'));
+  $('dlgCancel').addEventListener('click', () => dlgEl.close('cancel'));
+  // 点遮罩关闭；事件不再冒泡，避免顶栏的会话列表因点到弹框而被收起
+  dlgEl.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (event.target === dlgEl) dlgEl.close('cancel');
+  });
+  dlgEl.addEventListener('keydown', (event) => event.stopPropagation());
+
   // 软删除：后端只设置 deleted_at，列表不再返回该会话。删除当前会话后回到空白新会话。
   async function deleteSession(id, button) {
     const target = S.sessions.find((s) => s.id === id);
-    if (!window.confirm(`删除会话“${(target && target.title) || '未命名会话'}”？删除后不会再出现在历史会话中。`)) return;
+    const ok = await confirmDialog({
+      title: '删除这个会话？',
+      name: (target && target.title) || '未命名会话',
+      message: '删除后不会再出现在历史会话中。',
+      okText: '删除',
+      icon: 'trash',
+      danger: true,
+    });
+    if (!ok) return;
     button.disabled = true;
     try {
       await api('DELETE', `/api/sessions/${encodeURIComponent(id)}`);
