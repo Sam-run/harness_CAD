@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from app.contracts import check_repair
 from app.llm.agents import AgentResult, ImageInput
 from app.services import node_review, repair_flow
 
@@ -234,8 +235,22 @@ def test_未完成的后续步骤不算过期() -> None:
         )
 
 
+def fake_propose_returning(raw: dict[str, Any]) -> Any:
+    """模拟真实的 propose_repair：模型原始输出先过 agent 内的 check_repair，返回规范化后的方案。
+
+    规范化会补上 needs_user 和 reasons 字段，其中 reasons 不在 cad-repair.schema.json 里。
+    """
+
+    async def fake_propose(*, failed_step: dict[str, Any], document: str, **_: Any) -> AgentResult:
+        checked = check_repair(raw, failed_step=failed_step, document=document)
+        assert checked["errors"] == []
+        return AgentResult(value=checked["repair"], warnings=(), attempts=1, input_tokens=0, output_tokens=0)
+
+    return fake_propose
+
+
 def test_修复方案通过校验后返回记录项(monkeypatch: pytest.MonkeyPatch) -> None:
-    value = {
+    raw = {
         "diagnosis": "参数不合法",
         "strategy": "parameter",
         "can_auto_repair": True,
@@ -251,11 +266,7 @@ def test_修复方案通过校验后返回记录项(monkeypatch: pytest.MonkeyPa
             },
         },
     }
-
-    async def fake_propose(**_: Any) -> AgentResult:
-        return AgentResult(value=value, warnings=(), attempts=1, input_tokens=0, output_tokens=0)
-
-    monkeypatch.setattr(repair_flow, "propose_repair", fake_propose)
+    monkeypatch.setattr(repair_flow, "propose_repair", fake_propose_returning(raw))
     out = run(
         repair_flow.propose(
             plan=plan_fixture(),
@@ -270,34 +281,36 @@ def test_修复方案通过校验后返回记录项(monkeypatch: pytest.MonkeyPa
     assert out["step_id"] == "S2"
     assert out["entry"]["diagnosis"] == "参数不合法"
     assert out["entry"]["step_id"] == "S2"
+    # 回归：agent 内已经校验并规范化过，propose 不能再按原始 schema 校验一次而拒绝多出的 reasons 字段
+    assert len(out["repair"]["reasons"]) == 1
+    assert out["repair"]["needs_user"] is True
 
 
-def test_修复方案未通过校验时拒绝(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_propose(**_: Any) -> AgentResult:
-        # can_auto_repair 为 true 却没有任何动作，check_repair 会报错
-        value = {
-            "diagnosis": "x",
-            "strategy": "parameter",
-            "can_auto_repair": True,
-            "needs_user": False,
-            "user_question": None,
-            "actions": [],
-        }
-        return AgentResult(value=value, warnings=(), attempts=1, input_tokens=0, output_tokens=0)
-
-    monkeypatch.setattr(repair_flow, "propose_repair", fake_propose)
-    with pytest.raises(repair_flow.RepairRejected):
-        run(
-            repair_flow.propose(
-                plan=plan_fixture(),
-                steps=failed_steps(),
-                request="做一个圆柱",
-                repairs=0,
-                repair_log=[],
-                log="",
-                settings=None,
-            )
+def test_不能自动修复的方案也能返回(monkeypatch: pytest.MonkeyPatch) -> None:
+    """截图里的场景：校验失败只能说明实体数量不符，没有可自动执行的修复，方案仍要原样交给用户。"""
+    raw = {
+        "diagnosis": "实体数量 10，期望 8，需要用户确认部件数量",
+        "strategy": "none",
+        "can_auto_repair": False,
+        "needs_user": True,
+        "user_question": "实体数量与计划不符，是否调整期望值？",
+        "actions": [],
+    }
+    monkeypatch.setattr(repair_flow, "propose_repair", fake_propose_returning(raw))
+    out = run(
+        repair_flow.propose(
+            plan=plan_fixture(),
+            steps=failed_steps(),
+            request="做一个圆柱",
+            repairs=0,
+            repair_log=[],
+            log="",
+            settings=None,
         )
+    )
+    assert out["repair"]["can_auto_repair"] is False
+    assert out["repair"]["needs_user"] is True
+    assert repair_flow.consumes_repair(out["repair"]) is False
 
 
 def test_预览自评未通过校验时拒绝(monkeypatch: pytest.MonkeyPatch) -> None:

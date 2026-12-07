@@ -38,7 +38,7 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 
 from app.config import Settings, get_settings
-from app.llm.errors import LLMError, brief_message
+from app.llm.errors import LLMError, OutputRejected, brief_message
 from app.llm.transport import RetryingTransport
 from app.observability import cls as cls_log
 
@@ -161,7 +161,7 @@ def _to_llm_error(exc: Exception, *, secrets: tuple[str, ...], timeout_s: float)
     if isinstance(exc, ContentFilterError):
         return LLMError("Kimi 的内容过滤拦截了这次回答")
     if isinstance(exc, UnexpectedModelBehavior) and str(exc).startswith("Exceeded maximum output retries"):
-        return LLMError(f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验")
+        return OutputRejected(f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验")
     # 超时是 ModelConnectionError 的子类，必须先判断
     if isinstance(exc, ModelTimeoutError):
         return LLMError(f"Kimi 响应超时（{round(timeout_s)} 秒）")

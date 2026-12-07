@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from app.contracts import check_repair, check_review
+from app.contracts import check_review
 from app.llm.agents import AgentResult, ImageInput, propose_repair, review_preview
 from app.services.node_review import MAX_REPAIRS, repair_entry, scene_summary
 
@@ -20,7 +20,7 @@ REPAIR_LIMIT_MESSAGE = (
 
 
 class RepairRejected(Exception):
-    """修复方案没有通过 check_repair。消息是固定文案，不带模型原文。"""
+    """没有可修复的失败步骤。消息是固定文案，不带模型原文。"""
 
 
 class RepairLimit(Exception):
@@ -82,7 +82,8 @@ async def propose(
 ) -> dict[str, Any]:
     """生成并校验一次修复方案。通过校验才返回。
 
-    修复次数到上限时抛 RepairLimit；没有失败步骤或方案不过校验时抛 RepairRejected。
+    修复次数到上限时抛 RepairLimit；没有失败步骤时抛 RepairRejected。
+    方案不过 check_repair 时，由 propose_repair 内部重试，重试用尽后抛 LLMError。
     调用方负责在返回后把 entry 记入任务的修复记录。
     """
     if repairs >= MAX_REPAIRS:
@@ -102,14 +103,14 @@ async def propose(
         previous_attempts=previous,
         settings=settings,
     )
-    checked = check_repair(result.value, failed_step=failed_step, document=document)
-    if checked["errors"]:
-        raise RepairRejected("修复方案没有通过校验，请重试")
+    # propose_repair 的输出校验器已经跑过 check_repair，result.value 是规范化后的方案
+    # （多了 needs_user、reasons，不在 cad-repair.schema.json 里）。不能再校验一次，否则必然被拒。
+    repair = result.value
     now = datetime.now(UTC).isoformat()
     return {
-        "repair": checked["repair"],
+        "repair": repair,
         "step_id": failed_step["step_id"],
-        "entry": repair_entry(checked["repair"], failed_step["step_id"], now),
+        "entry": repair_entry(repair, failed_step["step_id"], now),
         "attempts": result.attempts,
     }
 

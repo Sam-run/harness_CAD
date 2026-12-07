@@ -14,6 +14,7 @@ import httpx2
 import pytest
 
 from app.config import Settings
+from app.llm import agents as agents_module
 from app.llm import client as client_module
 from app.llm import transport as transport_module
 from app.llm.agents import (
@@ -534,9 +535,64 @@ def test_连续两次校验失败后报中文错误(gateway_for, sleeps):
     bad["components"] = []
     gateway = FakeGateway(ok(json.dumps(bad)), ok(json.dumps(bad)))
     gateway_for(gateway)
-    with pytest.raises(LLMError, match=f"连续 {MAX_ATTEMPTS} 次"):
+    with pytest.raises(LLMError, match=f"连续 {MAX_ATTEMPTS} 次") as info:
         run(analyze_scene(request=REQUEST, settings=make_settings()))
     assert len(gateway.requests) == MAX_ATTEMPTS
+    # 只有修复方案的报错附校验错误；分析的文案保持原样
+    assert str(info.value) == f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验"
+
+
+def test_修复方案连续校验失败时报错带上具体错误(gateway_for, sleeps):
+    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
+    # can_auto_repair 为 true 却没有 actions 和 retry_step，两次都违反契约
+    bad = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
+    gateway = FakeGateway(ok(json.dumps(bad)), ok(json.dumps(bad)))
+    gateway_for(gateway)
+    with pytest.raises(LLMError) as info:
+        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
+    message = str(info.value)
+    assert message.startswith(f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验")
+    assert "can_auto_repair 为 true 时必须给出 actions 或 retry_step" in message
+    assert len(gateway.requests) == MAX_ATTEMPTS
+
+
+def test_修复方案报错只带最后一次的校验错误(gateway_for, sleeps):
+    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
+    first = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
+    # 第二次换成另一种错误：不能自动修复却给了 retry_step
+    second = {
+        "diagnosis": "半径太小",
+        "strategy": "parameter",
+        "can_auto_repair": False,
+        "actions": [],
+        "retry_step": {"step_id": "s2", "arguments": failed["arguments"]},
+    }
+    gateway_for(FakeGateway(ok(json.dumps(first)), ok(json.dumps(second))))
+    with pytest.raises(LLMError) as info:
+        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
+    message = str(info.value)
+    assert "can_auto_repair 为 false 时不能给出 actions 和 retry_step" in message
+    assert "can_auto_repair 为 true 时必须给出" not in message
+
+
+def test_修复方案最后一轮不是JSON时报错不带上一轮的校验错误(gateway_for, sleeps):
+    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
+    bad = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
+    gateway_for(FakeGateway(ok(json.dumps(bad)), ok("这不是 JSON")))
+    with pytest.raises(LLMError) as info:
+        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
+    assert str(info.value) == f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验"
+
+
+def test_校验错误展示最多列5条且单条截断():
+    errors = [f"错误{i}" for i in range(7)]
+    errors[0] = "长" * 300
+    text = agents_module._error_lines(errors)
+    lines = text.splitlines()
+    assert len(lines) == 6
+    assert lines[0] == "- " + "长" * 200 + "…"
+    assert lines[4] == "- 错误4"
+    assert lines[5] == "（另有 2 条未列出）"
 
 
 def test_输出不是JSON时修正重试(gateway_for, sleeps):

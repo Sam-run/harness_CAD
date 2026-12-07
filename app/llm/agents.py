@@ -50,7 +50,7 @@ from app.llm.client import (
     CallResult,
     call_agent,
 )
-from app.llm.errors import LLMError
+from app.llm.errors import LLMError, OutputRejected
 from app.llm.extract import extract_json
 from app.observability import cls as cls_log
 
@@ -61,6 +61,9 @@ PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 _PLAN_EXCLUDED_TOOLS = frozenset({"cad_get_job", "cad_run_steps"})
 # 修正说明最多列出的错误条数，超出的只写数量（与 lib/analysis.js 的 correction 一致）
 _CORRECTION_LIST_LIMIT = 12
+# 展示给用户的校验错误：最多几条、每条最多多少字符。页面空间有限，比给模型的修正说明短
+_DETAIL_LIST_LIMIT = 5
+_DETAIL_ITEM_LIMIT = 200
 # 日志和错误信息进入提示词前的长度上限（字符数）
 _ERROR_CLIP = 1000
 _LOG_CLIP = 1500
@@ -89,6 +92,9 @@ class RunState:
     # 当前是不是最后一次尝试（没有重试机会了）。校验器每轮开始时更新。
     # 只有“值得让模型再试一次”的软性要求（例如 unknown 太多）才看它：最后一次必须放行，不能让整个调用失败。
     last_attempt: bool = False
+    # 最后一次尝试没有通过的校验错误。只在最后一次尝试时记录：如果最后一轮连 JSON 都没解析出来，
+    # 校验器不会运行，这里保持为空，不会把上一轮已经过期的错误当成最终原因。
+    final_errors: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,16 @@ def _correction(errors: Sequence[str]) -> str:
     hidden = len(errors) - _CORRECTION_LIST_LIMIT
     more = f"\n（另有 {hidden} 条未列出）" if hidden > 0 else ""
     return f"你上一次的输出没有通过校验：\n{shown}{more}\n请修正这些问题，重新只输出完整的 JSON 对象。"
+
+
+def _error_lines(errors: Sequence[str]) -> str:
+    """校验错误的展示文字：最多列 _DETAIL_LIST_LIMIT 条，每条最多 _DETAIL_ITEM_LIMIT 个字符。"""
+    shown = [e if len(e) <= _DETAIL_ITEM_LIMIT else e[:_DETAIL_ITEM_LIMIT] + "…" for e in errors[:_DETAIL_LIST_LIMIT]]
+    hidden = len(errors) - _DETAIL_LIST_LIMIT
+    lines = [f"- {e}" for e in shown]
+    if hidden > 0:
+        lines.append(f"（另有 {hidden} 条未列出）")
+    return "\n".join(lines)
 
 
 def _tools_text() -> str:
@@ -208,6 +224,8 @@ def _contract_check(
             args[soft_flag] = state.last_attempt
         result = check(value, **args)
         if result["errors"]:
+            if state.last_attempt:
+                state.final_errors = list(result["errors"])
             raise ModelRetry(_correction(result["errors"]))
         if with_warnings:
             state.warnings = list(result.get("warnings", []))
@@ -225,18 +243,28 @@ async def _call(
     timeout_s: float,
     settings: Settings | None,
     progress: Callable[[str], None] | None = None,
+    show_errors: bool = False,
 ) -> AgentResult:
-    """运行 Agent，并把结果整理成 AgentResult。progress 见 RunState.progress。"""
+    """运行 Agent，并把结果整理成 AgentResult。progress 见 RunState.progress。
+
+    show_errors 为 True 时，重试用尽的报错里附上最后一次的具体校验错误，方便用户和排查的人看到原因。
+    默认不附：这些错误是给模型看的修正说明，不是所有调用方都适合直接展示。
+    """
     state = RunState(progress=progress)
-    result: CallResult = await call_agent(
-        agent,
-        user=user,
-        instructions=instructions,
-        deps=state,
-        max_tokens=max_tokens,
-        timeout_s=timeout_s,
-        settings=settings,
-    )
+    try:
+        result: CallResult = await call_agent(
+            agent,
+            user=user,
+            instructions=instructions,
+            deps=state,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
+            settings=settings,
+        )
+    except OutputRejected as exc:
+        if show_errors and state.final_errors:
+            raise OutputRejected(f"{exc}：\n{_error_lines(state.final_errors)}") from None
+        raise
     return AgentResult(
         value=result.value,
         warnings=tuple(state.warnings),
@@ -428,6 +456,7 @@ async def propose_repair(
         max_tokens=REVIEW_MAX_TOKENS,
         timeout_s=REVIEW_TIMEOUT_S,
         settings=settings,
+        show_errors=True,
     )
 
 

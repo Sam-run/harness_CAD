@@ -18,6 +18,10 @@ class LLMError(Exception):
     """Kimi 调用失败。message 是给用户看的中文说明，可以直接展示。"""
 
 
+class OutputRejected(LLMError):
+    """模型连续多次输出都没有通过校验。调用方可以在消息后面补上具体的校验错误。"""
+
+
 def redact(text: str, secrets: tuple[str, ...]) -> str:
     """把 secrets 里的每一项替换成 ***。空字符串不替换，避免把整段文字都抹掉。"""
     for secret in secrets:
