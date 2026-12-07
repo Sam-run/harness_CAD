@@ -49,6 +49,8 @@ ASSEMBLY_ID = "assembly"
 
 # Sources that need the user to confirm the value before modelling.
 NEEDS_CONFIRMATION = frozenset({"estimated", "unknown"})
+# 用户认可的估算值：确认时采用了候选值，没有改数。它仍是估算，只是用户看过了。只由 apply_confirmations 写入。
+USER_CONFIRMED = "user_confirmed"
 
 # Tools whose output is a component that can join the assembly.
 GEOMETRY_TOOLS = frozenset(
@@ -226,6 +228,11 @@ def check_scene(
         problem = _range_error(dim)
         if problem:
             errors.append(problem)
+        # user_confirmed 只能由确认环节写入。模型自己标的不可信，按估算处理，让用户确认。
+        if dim["source"] == USER_CONFIRMED:
+            dim["source"] = "estimated"
+            dim["confidence"] = min(dim["confidence"], 0.5)
+            warnings.append(f"{key} 标记为用户认可的估算值，但用户还没有确认过，已改为估算，需要确认")
         # JS quirk: a value counts as typed when it is within 1e-9 of any typed number, so 24.0000000001 matches 24.
         if dim["source"] == "user_input" and not any(abs(n - dim["value"]) < 1e-9 for n in typed):
             dim["source"] = "estimated"
@@ -399,7 +406,13 @@ def scene_envelope(scene: dict[str, Any]) -> dict[str, float]:
 
 
 def apply_confirmations(scene: dict[str, Any], confirmations: list[Any] | tuple[Any, ...] = ()) -> dict[str, Any]:
-    """Write user-confirmed values back to the scene and mark them `user_input`.
+    """Write user-confirmed values back to the scene.
+
+    来源按用户做了什么来写，不一律写成 user_input：
+    - 原来是 estimated，提交值等于候选值（用户采用了估算值）：user_confirmed，置信度保持原值；
+    - 提交值与原值不同（用户改了数），或原来是 unknown：user_input，置信度 1；
+    - 原来已是确定来源（user_input、image_label、user_confirmed）且值没变：保持原样。
+    这里与 lib/contracts.js 的 applyConfirmations 不同，插件路径仍一律写 user_input。
 
     A confirmation for a dimension that is not in the scene is an error, so the user cannot add
     dimensions the model did not list. Returns {"errors", "scene"}.
@@ -424,9 +437,13 @@ def apply_confirmations(scene: dict[str, Any], confirmations: list[Any] | tuple[
         if existing is None:
             errors.append(f"确认项 {key} 不在尺寸清单里。需要新增尺寸时请先重新分析，或在需求里写明")
             continue
+        unchanged = existing["source"] != "unknown" and abs(existing["value"] - value) < 1e-9
+        if not unchanged:
+            existing["source"] = "user_input"
+            existing["confidence"] = 1
+        elif existing["source"] == "estimated":
+            existing["source"] = USER_CONFIRMED
         existing["value"] = value
-        existing["source"] = "user_input"
-        existing["confidence"] = 1
         problem = _range_error(existing)
         if problem:
             errors.append(problem)

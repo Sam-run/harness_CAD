@@ -12,7 +12,7 @@
 - `dimensions`：尺寸数组。每项含 `component_id`、`name`、`value`、`unit`、`source`、`confidence`。
   - 整体尺寸（例如整机总长、最大外径）的 `component_id` 写 `assembly`。
   - `unit` 只能是 `mm`、`deg`、`count`。
-  - `source` 只能是 `image_label`、`user_input`、`estimated`、`unknown`，规则见下。
+  - `source` 只能是 `image_label`、`user_input`、`estimated`、`unknown`，规则见下。你不要输出 `user_confirmed`：它表示用户认可了你的估算值，只由确认环节写入。
   - `confidence` 是 0 到 1 的数。
 - `relations`：关系数组，每项含 `type`、`from`、`to`，可选 `note`。`type` 只能是 `coaxial`、`connected`、`contains`、`adjacent`、`rotates_about`、`pattern_of`。
 - `assumptions`：你做出的假设，字符串数组。

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from collections.abc import Callable
@@ -20,10 +21,13 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
+from app.api.analysis import reference_images
 from app.api.deps import SessionId, SessionRepo, SettingsDep, require_active_session
 from app.config import Settings
 from app.contracts import (
     check_plan,
+    component_size_conflicts,
+    connectivity_conflicts,
     layout_conflicts,
     normalize_plan,
     pending_confirmations,
@@ -37,6 +41,11 @@ from app.services import node_jobs, repair_flow
 from app.services.analysis_jobs import COMPLETED, FAILED, RUNNING, AnalysisTaskRegistry
 from app.services.build_admission import BuildRejected, check_build_admission
 from app.services.build_failure import describe_failure
+from app.services.export_gate import split_exports
+from app.services.limitations import (
+    LIMITATIONS_NOT_ACCEPTED_MESSAGE,
+    pending_limitations,
+)
 from app.services.node_review import MAX_REPAIRS, load_preview_images, review_gate
 from app.services.plan_fallbacks import (
     fill_scene_defaults,
@@ -45,6 +54,7 @@ from app.services.plan_fallbacks import (
 )
 from app.storage.attachments import sniff_media_type
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/sessions", tags=["build"])
 
 BUILD_TASK_ID_PATTERN = r"^(plan|build)-[0-9a-f]{12}$"
@@ -63,6 +73,7 @@ _PLAN_INVALID_MESSAGE = "规划没有通过校验，请重新生成"
 _BUILD_FAILED_MESSAGE = "建模失败，请稍后重试"
 _NODE_FAILED_MESSAGE = "FreeCAD 节点暂时不可用，请稍后重试"
 _BUILD_TIMEOUT_MESSAGE = "建模超时，节点可能仍在执行，请稍后查看节点状态"
+EXPORT_BLOCKED_MESSAGE = "预览自评还没有放行：自评通过，或选择接受现状、跳过检查后才能导出"
 
 POLL_INTERVAL_S = 2.0
 # 整批建模的总等待上限。单步默认超时 600 秒，这里给一个宽松的上限。
@@ -91,6 +102,15 @@ class BuildTaskStatus(BaseModel):
     ok: bool | None = None
     error: str | None = None
     queue_ahead: int | None = None
+    # 建模任务的预览自评与导出（复盘 P5）。gate 是导出闸门状态，review 是最近一次自评结论。
+    gate: str | None = None
+    review: dict[str, Any] | None = None
+    # 交付文件（FCStd、STEP、STL）是否已导出。旧任务建模时一起导出，为 true。
+    exported: bool | None = None
+    reviewing: bool = False
+    exporting: bool = False
+    review_error: str | None = None
+    export_error: str | None = None
 
 
 class _PlanInvalid(Exception):
@@ -176,17 +196,26 @@ async def start_plan_for_session(request: Request, repo: Any, session_id: str, s
     scene = _latest_scene(messages)
     if scene is None:
         raise HTTPException(status_code=409, detail=_NO_SCENE_MESSAGE)
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    # Scene 里有做不到或只能近似的部分时，用户必须先看到并接受（复盘 P1）。排在尺寸确认之前检查。
+    if pending_limitations(scene, registry.latest_analysis_record(session_id), messages):
+        raise HTTPException(status_code=409, detail=LIMITATIONS_NOT_ACCEPTED_MESSAGE)
     # 待确认的估算或未知尺寸必须先由用户确认，否则规划会用未经确认的数值。自动规划在清零后调用，不受影响。
     if pending_confirmations(scene):
         raise HTTPException(status_code=409, detail=_PENDING_DIMENSIONS_MESSAGE)
     request_text = _latest_user_text(messages)
-    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
     holder: dict[str, Any] = {}
+    # 规划看原图（复盘 P3b）默认关闭，AICAD_PLAN_WITH_IMAGES=1 打开。图只用来判断相对位置和连接关系。
+    with_images = settings.plan_with_images
+    storage = getattr(request.app.state, "storage", None)
 
     async def work() -> dict[str, Any]:
         # 代码兜底 1：Scene 里不可用的尺寸补成估算的正值，避免模型把 0 原样写进工具参数。
         filled_scene, _ = fill_scene_defaults(scene)
-        result = await create_plan(scene=filled_scene, request=request_text, settings=settings)
+        # 只在开启且读到图时才传 images，关闭时调用与原来完全一致。
+        images = await reference_images(repo, storage, session_id) if with_images else []
+        extra = {"images": images} if images else {}
+        result = await create_plan(scene=filled_scene, request=request_text, settings=settings, **extra)
         # 代码兜底 2：装配约束只保留 coaxial、fixed、offset，去掉 contains 等关系。
         candidate, _ = filter_assembly_constraints(result.value)
         checked = check_plan(candidate)
@@ -196,7 +225,12 @@ async def start_plan_for_session(request: Request, repo: Any, session_id: str, s
         # 并补上包含检查。跳过它会让模型写的错误期望原样进入节点。
         plan = normalize_plan(checked["plan"], filled_scene)["plan"]
         # 布局预检只提示，不拦截建模，也不改计划。在任务标为完成前写入记录，轮询到完成时一定能读到。
-        holder["record"].layout_warnings = layout_conflicts(plan)
+        # 依次是：放不进容器、关系要求相连却分开了（P3a）、部件尺寸与 Scene 对不上（P4）。
+        holder["record"].layout_warnings = [
+            *layout_conflicts(plan),
+            *connectivity_conflicts(plan, filled_scene),
+            *component_size_conflicts(plan, filled_scene),
+        ]
         return plan
 
     record = registry.start(session_id, work, _plan_fail_message, kind="plan")
@@ -241,18 +275,30 @@ async def start_build(
 
     # 每次建模使用新的文档名，避免覆盖节点上已有的 FCStd（cad_create_document 默认 overwrite=false）。
     build_plan, document = with_unique_document(plan)
+    # 交付格式的导出等预览自评放行后再提交（复盘 P5）。第一批只有建模、渲染、校验和查看器用的 GLB。
+    run_plan, deferred = split_exports(build_plan)
+    cut = deferred[0] if deferred else len(run_plan["steps"])
+    storage = getattr(request.app.state, "storage", None)
 
     async def work() -> dict[str, Any]:
-        steps = [(step["tool"], step["arguments"]) for step in build_plan["steps"]]
+        steps = [(step["tool"], step["arguments"]) for step in run_plan["steps"][:cut]]
         _, jobs = await node_jobs.submit_steps(client, data_root, steps)
-        return await _wait_for_jobs(client, data_root, jobs, on_queue=lambda ahead: setattr(holder["record"], "queue_ahead", ahead))
+        result = await _wait_for_jobs(client, data_root, jobs, on_queue=lambda ahead: setattr(holder["record"], "queue_ahead", ahead))
+        current = holder["record"]
+        if result["ok"] and current.pending_export is not None:
+            # 建模成功后自动自评，放行后自动导出。标记在任务标为完成之前写入，轮询到完成时一定能看到“正在自评”。
+            # 后台工作在本任务结束后才开始运行，那时 record.result 已经是这次的结果。
+            current.reviewing = True
+            registry.spawn(lambda: _review_then_export(registry, current, settings, repo, storage))
+        return result
 
     holder: dict[str, Any] = {}
     record = registry.start(session_id, work, _build_fail_message, kind="build")
     holder["record"] = record
     record.client = client_addr
-    record.plan = build_plan
+    record.plan = run_plan
     record.document = document
+    record.pending_export = cut if deferred else None
     # 修复和预览自评需要的需求原文与 Scene，从生成规划时保存的记录上取，建模后用户新发的消息不影响。
     planned = registry.latest_plan_record(session_id)
     record.request = planned.request if planned else ""
@@ -396,6 +442,7 @@ async def get_build_task(
     if record.kind == "build":
         if done and isinstance(record.result, dict):
             steps = record.result.get("steps", [])
+            last = _last_review(record)
             return {
                 "task_id": record.task_id,
                 "status": record.status,
@@ -404,6 +451,13 @@ async def get_build_task(
                 "failure": describe_failure(steps, record.plan),
                 "ok": record.result.get("ok"),
                 "error": None,
+                "gate": review_gate(last, record.review_decision)["status"],
+                "review": last,
+                "exported": record.pending_export is None,
+                "reviewing": record.reviewing,
+                "exporting": record.exporting,
+                "review_error": record.review_error,
+                "export_error": record.export_error,
             }
         return {
             "task_id": record.task_id,
@@ -536,6 +590,121 @@ async def propose_repair_route(
     }
 
 
+def _last_review(record: Any) -> dict[str, Any] | None:
+    """最近一次自评结论。reviews 里每条还带 views，这里只给结论字段，与 /review 的返回一致。"""
+    if not record.reviews:
+        return None
+    return {k: v for k, v in record.reviews[-1].items() if k != "views"}
+
+
+def _gate_of(record: Any) -> str:
+    return review_gate(_last_review(record), record.review_decision)["status"]
+
+
+async def _run_review(
+    record: Any,
+    settings: Settings,
+    repo: Any,
+    storage: Any | None,
+    session_id: str,
+) -> tuple[bool, str | None]:
+    """读预览图，连同用户原图一起做视觉自评，结论记入任务。返回 (是否完成, 没完成的原因)。
+
+    原图放在第一张（复盘 P5）：只看渲染图时，弧形耳挂变成方棒阶梯也看不出和原图不一样。
+    原图读不到时退回只看渲染图，不让自评因此失败。
+    """
+    steps = _build_steps(record)
+    files = _render_files(record)
+    if not files:
+        return False, "还没有渲染过预览，先渲染预览再检查"
+    render_index = max(s["index"] for s in steps if s.get("tool") == "cad_render_preview" and s.get("state") == "COMPLETED")
+    if repair_flow.stale_render(steps, render_index):
+        return False, "预览之后模型又被修改过，这些图已经过时，请重新渲染预览"
+    client = SshSandboxClient(_node_target(settings))
+    data_root = _node_data_root()
+
+    async def read(path: str) -> bytes:
+        return await node_jobs.read_file(client, path)
+
+    images = await load_preview_images(read, data_root, files, sniff_media_type)
+    if not images:
+        return False, "预览文件读不到或不是有效的 PNG，请重新渲染预览"
+    references = await reference_images(repo, storage, session_id)
+    try:
+        out = await repair_flow.review(
+            request=record.request, scene=_scene_of(record), images=images, references=references, settings=settings
+        )
+    except repair_flow.ReviewRejected as exc:
+        return False, str(exc)
+    except LLMError as exc:
+        return False, str(exc) or _PLAN_FAILED_MESSAGE
+    entry = {"views": out["views"], **out["review"]}
+    record.reviews = [*record.reviews, entry][-10:]
+    return True, None
+
+
+async def _submit_export(record: Any, settings: Settings) -> None:
+    """提交延后的导出步骤并等它们结束，结果并入任务的步骤列表。失败时记 export_error，不影响已建好的模型。"""
+    cut = record.pending_export
+    if cut is None or record.plan is None:
+        return
+    client = SshSandboxClient(_node_target(settings))
+    data_root = _node_data_root()
+    pending = record.plan["steps"][cut:]
+    steps = [(step["tool"], step["arguments"]) for step in pending]
+    try:
+        _, jobs = await node_jobs.submit_steps(client, data_root, steps)
+        # 导出批的步骤序号接在第一批后面，与 plan["steps"] 的下标一一对应。
+        for job in jobs:
+            job["index"] += cut
+        out = await _wait_for_jobs(client, data_root, jobs)
+    except (SandboxError, TimeoutError) as exc:
+        record.export_error = _build_fail_message(exc)
+        return
+    result = record.result if isinstance(record.result, dict) else {"ok": True, "steps": []}
+    record.result = {"ok": result["ok"] and out["ok"], "steps": [*result["steps"], *out["steps"]]}
+    if out["ok"]:
+        record.pending_export = None
+        record.export_error = None
+    else:
+        record.export_error = "导出没有全部完成，可以重试导出"
+
+
+async def _export_if_open(registry: AnalysisTaskRegistry, record: Any, settings: Settings) -> None:
+    """闸门放行且还有导出没做时，提交导出。同一任务同时只有一个导出在跑。"""
+    if record.exporting or record.pending_export is None or not review_gate(_last_review(record), record.review_decision)["open"]:
+        return
+    record.exporting = True
+    try:
+        await _submit_export(record, settings)
+    finally:
+        record.exporting = False
+        registry.persist(record)
+
+
+async def _review_then_export(
+    registry: AnalysisTaskRegistry,
+    record: Any,
+    settings: Settings,
+    repo: Any,
+    storage: Any | None,
+) -> None:
+    """建模成功后的后台工作：自评，通过则导出；不通过则停在闸门，等用户决定。"""
+    try:
+        record.review_error = None
+        done, reason = await _run_review(record, settings, repo, storage, record.session_id)
+        if not done:
+            record.review_error = reason
+            return
+        await _export_if_open(registry, record, settings)
+    except Exception:
+        logger.exception("建模任务 %s 自动自评失败", record.task_id)
+        record.review_error = "自评没有完成，请重试"
+    finally:
+        record.reviewing = False
+        registry.persist(record)
+
+
 @router.post("/{session_id}/build/{task_id}/review", response_model=ReviewOut)
 async def review_preview_route(
     session_id: SessionId,
@@ -546,40 +715,28 @@ async def review_preview_route(
 ) -> dict[str, Any]:
     """对建模结果的预览图做视觉自评，经 check_review 校验后记入任务记录。
 
-    自评只记录结论，不改变任务状态。导出闸门由 gate 字段给出。
+    建模成功后后台会自动自评一次；这个接口用于自动自评没完成时重试，或用户想再评一次。
+    自评通过且还有导出没做时，同时触发导出。导出闸门由 gate 字段给出。
     """
     await require_active_session(repo, session_id)
     record = _build_record(request, session_id, task_id)
     if record.status != COMPLETED or record.plan is None:
         raise HTTPException(status_code=409, detail="请等建模完成后再做预览检查")
-    files = _render_files(record)
-    if not files:
-        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": "还没有渲染过预览，先渲染预览再检查"}
-    steps = _build_steps(record)
-    render_index = max(s["index"] for s in steps if s.get("tool") == "cad_render_preview" and s.get("state") == "COMPLETED")
-    if repair_flow.stale_render(steps, render_index):
-        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": "预览之后模型又被修改过，这些图已经过时，请重新渲染预览"}
-    target = _node_target(settings)
-    client = SshSandboxClient(target)
-    data_root = _node_data_root()
-
-    async def read(path: str) -> bytes:
-        return await node_jobs.read_file(client, path)
-
-    images = await load_preview_images(read, data_root, files, sniff_media_type)
-    if not images:
-        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": "预览文件读不到或不是有效的 PNG，请重新渲染预览"}
+    if record.reviewing:
+        raise HTTPException(status_code=409, detail="正在自评，请稍候")
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    storage = getattr(request.app.state, "storage", None)
+    record.reviewing = True
     try:
-        out = await repair_flow.review(request=record.request, scene=_scene_of(record), images=images, settings=settings)
-    except repair_flow.ReviewRejected as exc:
-        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": str(exc)}
-    except LLMError as exc:
-        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": str(exc) or _PLAN_FAILED_MESSAGE}
-
-    entry = {"views": out["views"], **out["review"]}
-    record.reviews = [*record.reviews, entry][-10:]
-    gate = review_gate(out["review"], record.review_decision)
-    return {"ok": True, "task_id": record.task_id, "review": out["review"], "gate": gate["status"]}
+        done, reason = await _run_review(record, settings, repo, storage, session_id)
+    finally:
+        record.reviewing = False
+    record.review_error = None if done else reason
+    gate = _gate_of(record)
+    if not done:
+        return {"ok": False, "task_id": record.task_id, "gate": review_gate(None, record.review_decision)["status"], "error": reason}
+    registry.spawn(lambda: _export_if_open(registry, record, settings))
+    return {"ok": True, "task_id": record.task_id, "review": _last_review(record), "gate": gate}
 
 
 @router.post("/{session_id}/build/{task_id}/review-decision", response_model=ReviewOut)
@@ -589,17 +746,50 @@ async def review_decision_route(
     body: ReviewDecisionIn,
     request: Request,
     repo: SessionRepo,
+    settings: SettingsDep,
 ) -> dict[str, Any]:
-    """用户对预览自评的决定：accepted 接受现状，skipped 跳过检查。两者都放行导出闸门。"""
+    """用户对预览自评的决定：accepted 接受现状，skipped 跳过检查。两者都放行导出闸门，并触发导出。"""
     await require_active_session(repo, session_id)
     record = _build_record(request, session_id, task_id)
     record.review_decision = body.decision
-    last = record.reviews[-1] if record.reviews else None
+    last = _last_review(record)
     gate = review_gate(last, body.decision)
+    if gate["open"]:
+        registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+        registry.spawn(lambda: _export_if_open(registry, record, settings))
     return {"ok": True, "task_id": record.task_id, "review": last, "gate": gate["status"]}
 
 
+@router.post("/{session_id}/build/{task_id}/export", status_code=202, response_model=ReviewOut)
+async def export_route(
+    session_id: SessionId,
+    task_id: Annotated[str, Path(pattern=BUILD_TASK_ID_PATTERN)],
+    request: Request,
+    repo: SessionRepo,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """提交交付文件的导出。闸门没放行（没自评、或自评有问题且用户还没决定）返回 409。
+
+    自评放行或用户决定后后台会自动导出，这个接口用于导出失败后重试。已经导出时直接返回。
+    """
+    await require_active_session(repo, session_id)
+    record = _build_record(request, session_id, task_id)
+    if record.status != COMPLETED or record.plan is None:
+        raise HTTPException(status_code=409, detail="请等建模完成后再导出")
+    gate = review_gate(_last_review(record), record.review_decision)
+    if record.pending_export is None:
+        return {"ok": True, "task_id": record.task_id, "review": _last_review(record), "gate": gate["status"]}
+    if not gate["open"]:
+        raise HTTPException(status_code=409, detail=EXPORT_BLOCKED_MESSAGE)
+    if record.exporting:
+        raise HTTPException(status_code=409, detail="正在导出，请稍候")
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    registry.spawn(lambda: _export_if_open(registry, record, settings))
+    return {"ok": True, "task_id": record.task_id, "review": _last_review(record), "gate": gate["status"]}
+
+
 # 公开给其他路由模块（如 app/api/files.py）使用。内部名保留，行为不变。
+latest_scene = _latest_scene
 build_record = _build_record
 node_data_root = _node_data_root
 node_target = _node_target

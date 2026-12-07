@@ -360,6 +360,8 @@ def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
         ("POST", "/api/sessions/{session_id}/build/{task_id}/repair"),
         ("POST", "/api/sessions/{session_id}/build/{task_id}/review"),
         ("POST", "/api/sessions/{session_id}/build/{task_id}/review-decision"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/export"),
+        ("POST", "/api/sessions/{session_id}/accept-limitations"),
     }
 
 
@@ -842,7 +844,7 @@ def test_error_bodies_never_contain_traceback(harness: Harness) -> None:
 
     assert "Traceback" not in response.text
     assert set(response.json()) == {
-        "task_id", "status", "result", "error", "stage", "attempt", "max_attempts", "stats",
+        "task_id", "status", "result", "error", "stage", "attempt", "max_attempts", "stats", "limitations_accepted",
     }
 
 

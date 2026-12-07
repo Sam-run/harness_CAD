@@ -127,6 +127,10 @@
   .dock.ok .dock-head { background: var(--ok-soft); } .dock.ok .dock-ic { color: var(--ok); }
   .dock.bad .dock-head { background: var(--bad-soft); } .dock.bad .dock-ic { color: var(--bad); }
   .dock.warn .dock-head { background: var(--warn-soft); } .dock.warn .dock-ic { color: var(--warn); }
+  .limit-card { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--warn-soft); font-size: 13px; color: var(--ink-2); }
+  .limit-card b { color: var(--warn); font-weight: 600; }
+  .limit-card ol { margin: 6px 0 0; padding-left: 20px; }
+  .limit-card li { margin: 3px 0; word-break: break-word; }
   .layout-note { margin: 0; padding: 8px 0 6px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
   .layout-note:first-child { border-top: 0; }
   .layout-note.tail { color: var(--ink-3); font-size: 12px; }
@@ -412,7 +416,8 @@
     length: '长度', axial_length: '轴向长度', total_axial_length: '总轴向长度', overall_length: '总长',
     diameter: '直径', outer_diameter: '外径', inner_diameter: '内径', base_diameter: '底部直径', hub_diameter: '轮毂直径',
     fan_diameter: '风扇外径', overall_diameter: '总外径', maximum_outer_diameter: '最大外径', max_casing_diameter: '机匣最大外径',
-    wall_thickness: '壁厚', thickness: '厚度', height: '厚度', radius: '半径', window_angle: '窗口角度',
+    wall_thickness: '壁厚', thickness: '厚度', height: '高度', width: '宽度', depth: '深度', projection: '凸出量',
+    radius: '半径', window_angle: '窗口角度',
     twist_angle: '扭转角', root_chord: '根部弦长', tip_chord: '梢部弦长', count: '数量', blade_count: '叶片数',
     segment_count: '段数', stage_spacing: '级间距', spacing: '间距',
   };
@@ -435,6 +440,7 @@
     layoutWarnings: [],
     queueAhead: null,
     envelope: { length: '', width: '', height: '' },
+    limitsPending: false,
   };
 
   // ───────────── 基础工具 ─────────────
@@ -491,7 +497,13 @@
     const comp = scene && scene.components.find((c) => c.id === id);
     return comp ? comp.name : id;
   }
-  const dimLabel = (dim) => DIM_LABELS[dim.name] || dim.name;
+  // 整机尺寸名带前缀时按后缀翻译，例如 single_earphone_overall_height -> 整机高度。未收录的名字原样显示。
+  const OVERALL_SUFFIXES = { _overall_height: '整机高度', _overall_width: '整机宽度', _overall_depth: '整机深度' };
+  function dimLabel(dim) {
+    if (DIM_LABELS[dim.name]) return DIM_LABELS[dim.name];
+    const suffix = Object.keys(OVERALL_SUFFIXES).find((key) => String(dim.name).endsWith(key));
+    return suffix ? OVERALL_SUFFIXES[suffix] : dim.name;
+  }
   const unitOf = (dim) => UNIT_LABELS[dim.unit] || dim.unit || '';
   const valueText = (dim, value) => `${Number(value)}${dim.unit === 'deg' ? '°' : ` ${unitOf(dim)}`}`.trim();
 
@@ -528,6 +540,24 @@
 
   const gateOpen = () => ['passed', 'accepted', 'skipped'].includes(S.gate);
 
+  // 当前工具做不到或只能近似的部分（复盘 P1）。模型写了 limitations 就逐条列出；
+  // 没写但有外形不是基本体的组件（other、loft）时，按组件各列一条。与后端 app/services/limitations.py 同一口径。
+  function limitationItems(scene) {
+    if (!scene) return [];
+    const written = (scene.limitations || []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim());
+    if (written.length) return written;
+    return scene.components.filter((c) => c.geometry_type === 'other' || c.geometry_type === 'loft')
+      .map((c) => `${c.name || c.id} 的外形不是基本体（${c.geometry_type}），当前工具只能用圆柱、长方体等基本体近似`);
+  }
+  // 接受记录是会话里一条系统消息，内容与后端 accepted_message 一致。
+  const LIMITS_ACCEPTED_PREFIX = '用户已接受当前工具做不到的部分，按近似方案继续：';
+  function limitsAccepted(scene) {
+    const items = limitationItems(scene);
+    if (!items.length) return true;
+    const expected = LIMITS_ACCEPTED_PREFIX + items.join('；');
+    return S.messages.some((m) => m.role === 'system' && m.content === expected);
+  }
+
   function phaseOf() {
     if (S.busy.analyze) return 'analyzing';
     if (!S.scenes.length) return 'idle';
@@ -536,13 +566,14 @@
     if (S.busy.plan) return 'planning';
     if (S.plan) return 'ready-build';
     if (pendingOf(currentScene()).length > 0) return S.waiting ? 'ask' : 'confirm';
+    if (!limitsAccepted(currentScene())) return 'limits';
     return 'ready-plan';
   }
 
   function stageIndexOf(phase) {
     switch (phase) {
       case 'idle': case 'analyzing': return 0;
-      case 'confirm': case 'ask': return 1;
+      case 'confirm': case 'ask': case 'limits': return 1;
       case 'ready-plan': case 'planning': return 2;
       case 'ready-build': case 'building': case 'build-failed': return 3;
       case 'built': return gateOpen() ? 5 : 4;
@@ -551,7 +582,7 @@
   }
 
   const STATUS_OF = {
-    analyzing: ['分析中', ''], confirm: ['等待你确认', ''], ask: ['等待你确认', ''],
+    analyzing: ['分析中', ''], confirm: ['等待你确认', ''], ask: ['等待你确认', ''], limits: ['等待你确认', ''],
     'ready-plan': ['待规划', ''], planning: ['规划中', ''], 'ready-build': ['待建模', ''],
     building: ['建模中', ''], 'build-failed': ['建模未完成', 'bad'], built: ['已完成', 'ok'],
   };
@@ -634,7 +665,12 @@
 
   function sceneEntries(scene, previous, at) {
     if (!previous) {
-      return [{ kind: 'done', title: `已分析：识别 ${scene.components.length} 个部件、${scene.dimensions.length} 项尺寸`, text: scene.summary || '', at }];
+      const extra = [];
+      const limits = limitationItems(scene);
+      if (limits.length) extra.push(`当前工具做不到或只能近似的部分：\n${limits.map((t, i) => `${i + 1}. ${t}`).join('\n')}`);
+      const unknowns = (scene.unknowns || []).filter((t) => typeof t === 'string' && t.trim());
+      if (unknowns.length) extra.push(`还不能确定的信息：\n${unknowns.map((t, i) => `${i + 1}. ${t}`).join('\n')}`);
+      return [{ kind: 'done', title: `已分析：识别 ${scene.components.length} 个部件、${scene.dimensions.length} 项尺寸`, text: [scene.summary || '', ...extra].filter(Boolean).join('\n\n'), at }];
     }
     const changed = scene.dimensions.filter((dim) => {
       const before = previous.dimensions.find((x) => dimKey(x) === dimKey(dim));
@@ -675,6 +711,10 @@
       out.push(...(byAfter.get(index + 1) || []));
     });
     if (S.localUser) out.push({ kind: 'quote', title: S.scenes.length ? '补充' : '用户需求', text: S.localUser.text, at: S.localUser.at, images: S.localUser.images });
+    if (phase === 'limits') {
+      const n = limitationItems(currentScene()).length;
+      out.push({ kind: 'ask', title: `有 ${n} 条要求当前工具做不到`, text: '请在下面查看，并选择接受近似方案，或修改需求后重新分析。', at: Date.now() });
+    }
     if (phase === 'confirm' || phase === 'ask') {
       const scene = currentScene();
       const pending = pendingOf(scene);
@@ -826,8 +866,66 @@
     return envelopeBlock(pending) + '<div class="drow dhead"><span>参数</span><span>候选值（置信度）</span><span>你的值</span><span></span></div>' + rows.join('');
   }
 
+  function limitsCardHtml(scene) {
+    const items = limitationItems(scene);
+    if (!items.length) return '';
+    return `<div class="limit-card"><b>当前工具做不到的部分</b>（共 ${items.length} 条）` +
+      `<ol>${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` +
+      '<p style="margin:6px 0 0">这些要求只能用圆柱、长方体等基本体近似，建出来的模型会和原图有明显差别。</p></div>';
+  }
+
   function confirmLabel(count, total) {
     return count === total || count === 0 ? '确认并开始规划' : `确认已采用的 ${count} 项`;
+  }
+
+  // 自评的问题列表，给 built 阶段的面板用。
+  function reviewIssuesHtml(review) {
+    if (!review) return '';
+    const issues = (review.issues || []).map((i) => `<p class="layout-note"><b>${i.severity === 'major' ? '主要' : '次要'}</b> ${esc(i.description)}</p>`).join('');
+    const tip = review.suggestion ? `<p class="layout-note tail">${esc(review.suggestion)}</p>` : '';
+    return issues + tip;
+  }
+
+  // 建模成功后的面板：自评中、自评没通过要用户决定、已放行（含导出中和导出结果）。
+  function builtDock(sid) {
+    const b = S.build || {};
+    const exportStep = (b.steps || []).find((st) => st.tool === 'cad_export' && st.state === 'COMPLETED'
+      && ((st.result && st.result.files) || []).some((f) => f.format !== 'GLB'));
+    const formats = ((exportStep && exportStep.result && exportStep.result.files) || []).map((f) => f.format).filter((f, i, all) => all.indexOf(f) === i);
+    const links = formats.length ? `<div class="links">${ic('download-simple')}导出文件` +
+      formats.map((f) => `<a href="/api/sessions/${esc(sid)}/build/${esc(S.buildTaskId)}/files/${esc(f)}" download>${esc(f)}</a>`).join('') + '</div>' : '';
+    const exported = b.exported !== false;
+    const retryExport = '<button type="button" class="btn" data-act="export">重试导出</button>';
+    if (b.reviewing || S.busy.review) {
+      return dockShell({ icon: 'circle-notch', title: '建模完成，正在自评', sub: '对照原图检查模型的轮廓和部件布局，通常需要一分钟。', body: '<div class="bar bar-run"></div>' });
+    }
+    if (gateOpen()) {
+      let sub = S.gate === 'passed' ? '自评通过，模型与需求一致。' : S.gate === 'accepted' ? '已接受当前结果。' : '已跳过预览检查。';
+      let title = S.gate === 'passed' ? '建模完成 · 自评通过' : '建模完成';
+      let foot = dockMsgHtml();
+      if (!exported) {
+        if (b.exporting) { sub += ' 正在导出文件…'; } else if (b.export_error) { sub += ` 导出没有完成：${b.export_error}`; foot += retryExport; } else { sub += ' 正在导出文件…'; }
+      }
+      const tone = !exported && b.export_error ? 'warn' : 'ok';
+      return dockShell({ icon: tone === 'warn' ? 'warning-circle-fill' : 'check-circle-fill', tone, title, sub, body: links, foot });
+    }
+    if (S.gate === 'blocked') {
+      return dockShell({
+        icon: 'warning-circle-fill', tone: 'warn', title: '自评发现问题，还没有导出',
+        sub: '模型和原图有差别。接受现状后才会导出文件；也可以重新建模，或放弃这次结果。',
+        body: reviewIssuesHtml(S.review),
+        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查，直接导出</button>` +
+          '<button type="button" class="btn" data-act="build">重新建模</button><button type="button" class="btn primary" data-act="decide" data-decision="accepted">接受并导出</button>',
+      });
+    }
+    // 没有结论：自动自评没跑完或失败。给出原因，让用户重试，或跳过检查。
+    const why = b.review_error ? `自评没有完成：${esc(b.review_error)}` : '预览自评还没有结果。';
+    return dockShell({
+      icon: 'warning-circle-fill', tone: 'warn', title: '建模完成，还没有自评', sub: why,
+      body: '<p class="layout-note tail">自评通过，或你选择跳过后，才会导出文件。</p>',
+      foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查，直接导出</button>` +
+        '<button type="button" class="btn primary" data-act="review">重新自评</button>',
+    });
   }
 
   function renderDock(phase) {
@@ -842,7 +940,7 @@
         html = dockShell({
           icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
           sub: '核对候选值，也可以直接修改。确认后我会进入「规划」阶段。',
-          body: confirmTable(pending, scene),
+          body: limitsCardHtml(scene) + confirmTable(pending, scene),
           foot: `<button type="button" class="btn" data-act="adopt-all">全部采用候选值</button>${dockMsgHtml()}` +
             `<button type="button" class="btn primary" data-act="confirm" ${count ? '' : 'disabled'}>${confirmLabel(count, pending.length)}</button>`,
         });
@@ -852,9 +950,17 @@
         html = dockShell({
           icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
           sub: '这是之前的会话，请让 Agent 在对话里逐项向你确认。',
-          body: list, foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="chat-confirm">让 Agent 逐项确认</button>`,
+          body: limitsCardHtml(scene) + list, foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="chat-confirm">让 Agent 逐项确认</button>`,
         });
       }
+    } else if (phase === 'limits') {
+      html = dockShell({
+        icon: 'warning-circle-fill', tone: 'warn', title: '先确认：有些要求当前工具做不到',
+        sub: '接受近似方案后才会生成建模规划；不接受可以补充或修改需求，重新分析。',
+        body: limitsCardHtml(scene),
+        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="cancel-limits">取消，修改需求</button>` +
+          `<button type="button" class="btn primary" data-act="accept-limits" ${S.busy.limits ? 'disabled' : ''}>${S.busy.limits ? '正在保存…' : '接受近似，继续'}</button>`,
+      });
     } else if (phase === 'ask') {
       const pending = pendingOf(scene);
       const body = S.waiting.map((q) => {
@@ -872,7 +978,7 @@
       html = dockShell({
         icon: warned ? 'warning-circle-fill' : 'check-circle-fill', tone: warned ? 'warn' : 'ok',
         title: `规划已就绪 · 共 ${S.plan.steps.length} 步`,
-        sub: warned ? `预检发现 ${S.layoutWarnings.length} 处部件可能放不进外壳，仍可以建模。` : '确认后把这些步骤提交到 FreeCAD 节点建模。',
+        sub: warned ? `预检发现 ${S.layoutWarnings.length} 处和 Scene 对不上的地方，仍可以建模。` : '确认后把这些步骤提交到 FreeCAD 节点建模。',
         body: `${layoutNoteHtml()}${planDetailsHtml(S.plan, null, 'plan-steps')}`,
         foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="build">${warned ? '仍然建模' : '开始建模'}</button>`,
       });
@@ -892,19 +998,7 @@
           '<button type="button" class="btn primary" data-act="build">仍然重新建模</button>',
       });
     } else if (phase === 'built') {
-      const exportStep = ((S.build && S.build.steps) || []).find((s) => s.tool === 'cad_export' && s.state === 'COMPLETED');
-      const formats = ((exportStep && exportStep.result && exportStep.result.files) || []).map((f) => f.format).filter((f, i, all) => all.indexOf(f) === i);
-      const links = formats.length ? `<div class="links">${ic('download-simple')}导出文件` +
-        formats.map((f) => `<a href="/api/sessions/${esc(sid)}/build/${esc(S.buildTaskId)}/files/${esc(f)}" download>${esc(f)}</a>`).join('') + '</div>' : '';
-      let title = '建模完成'; let sub = '预览自评可以帮你检查模型和需求是否一致。'; let tone = 'ok'; let foot = `${dockMsgHtml()}<button type="button" class="btn primary" data-act="review">预览自评</button>`;
-      if (S.gate === 'passed') { title = '建模完成 · 自评通过'; sub = '模型与需求一致，可以导出。'; foot = ''; }
-      else if (S.gate === 'accepted' || S.gate === 'skipped') { title = '建模完成'; sub = S.gate === 'accepted' ? '已接受当前结果。' : '已跳过预览检查。'; foot = ''; }
-      else if (S.gate === 'blocked') {
-        title = '自评发现问题'; sub = '可以接受现状或跳过检查，也可以重新建模。'; tone = 'warn';
-        foot = `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查</button>` +
-          '<button type="button" class="btn" data-act="build">重新建模</button><button type="button" class="btn primary" data-act="decide" data-decision="accepted">接受现状</button>';
-      }
-      html = dockShell({ icon: tone === 'warn' ? 'warning-circle-fill' : 'check-circle-fill', tone, title, sub, body: links, foot });
+      html = builtDock(sid);
     }
     wrap.innerHTML = html;
     wrap.hidden = !html;
@@ -1080,7 +1174,7 @@
 
   const STAGE_HINTS = {
     idle: '提交需求后，这里会显示建模结果。', analyzing: '正在分析需求…',
-    confirm: '确认尺寸并完成建模后，3D 模型会显示在这里。', ask: '确认尺寸并完成建模后，3D 模型会显示在这里。',
+    confirm: '确认尺寸并完成建模后，3D 模型会显示在这里。', limits: '接受近似并完成建模后，3D 模型会显示在这里。', ask: '确认尺寸并完成建模后，3D 模型会显示在这里。',
     'ready-plan': '规划和建模完成后，3D 模型会显示在这里。', planning: '正在生成规划…',
     'ready-build': '开始建模后，3D 模型会显示在这里。', building: '正在 FreeCAD 节点上建模…',
     'build-failed': '建模没有完成，暂时没有可查看的模型。', built: '正在加载模型…',
@@ -1192,7 +1286,7 @@
       sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
       waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
       plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [], modelState: '',
-      layoutWarnings: [], queueAhead: null, envelope: { length: '', width: '', height: '' },
+      layoutWarnings: [], queueAhead: null, envelope: { length: '', width: '', height: '' }, limitsPending: false,
     });
     disposeViewer();
     $('text').value = '';
@@ -1430,6 +1524,31 @@
 
   // ───────────── 动作：尺寸、规划、建模 ─────────────
 
+  // 接受近似方案后继续规划（复盘 P1）。后端在接受前拒绝规划，这里只负责告诉后端并往下走。
+  async function acceptLimits() {
+    const epoch = S.epoch;
+    S.busy.limits = true; S.dockMsg = null;
+    renderAll();
+    try {
+      await api('POST', `/api/sessions/${S.sessionId}/accept-limitations`);
+      if (epoch !== S.epoch) return;
+      await refreshMessages();
+      S.busy.limits = false;
+      renderAll();
+      await runPlan(null);
+    } catch (error) {
+      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
+    } finally {
+      if (epoch === S.epoch) { S.busy.limits = false; renderAll(); }
+    }
+  }
+
+  function cancelLimits() {
+    S.dockMsg = { text: '请在下面补充或修改需求，我会重新分析。' };
+    renderDock(phaseOf());
+    $('text').focus();
+  }
+
   async function confirmDimensions() {
     const pending = pendingOf(currentScene());
     const confirmations = pending
@@ -1446,6 +1565,7 @@
       if (!out.ok) { S.dockMsg = { text: `写回失败：${out.errors.join('；')}`, error: true }; return; }
       S.dockMsg = null;
       await refreshMessages();
+      // reason 为 limitations_not_accepted 时没有自动规划，刷新后的阶段会是 limits，页面显示限制卡片。
       if (out.planning) { S.busy.confirm = false; renderAll(); await runPlan(out.task_id); }
     } catch (error) {
       if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
@@ -1507,7 +1627,7 @@
         S.plan = done.plan;
         S.layoutWarnings = done.layout_warnings || [];
         addEvent('done', `规划完成 · 共 ${done.plan.steps.length} 步`, planSummary(done.plan));
-        if (S.layoutWarnings.length) addEvent('warn', `布局预检：${S.layoutWarnings.length} 处部件可能放不进外壳`, layoutWarningLines().join('\n'));
+        if (S.layoutWarnings.length) addEvent('warn', `布局预检：${S.layoutWarnings.length} 处和 Scene 对不上`, layoutWarningLines().join('\n'));
       } else {
         addEvent('error', '规划失败', done.error || '未知原因');
       }
@@ -1518,9 +1638,13 @@
     }
   }
 
-  // 预检里的名字是 FreeCAD 组件名，转成场景里的部件名给人看。
+  const LAYOUT_KIND_LABELS = { segment: '没有连在一起', disconnected: '该相连却分开', component_size: '尺寸对不上' };
+  const layoutKindLabel = (item) => LAYOUT_KIND_LABELS[item.kind] || '可能放不进';
+
+  // 预检里的名字是 FreeCAD 组件名，转成场景里的部件名给人看。后三类的 message 已经是场景里的部件名，原样显示。
   function layoutWarningLines() {
     return S.layoutWarnings.map((item) => {
+      if (LAYOUT_KIND_LABELS[item.kind]) return item.message;
       const part = partLabelOf(item.component, 1);
       const container = partLabelOf(String(item.container).split('、')[0], 1);
       const names = part === item.component && container === item.container ? '' : `${part} 与 ${container}：`;
@@ -1530,7 +1654,8 @@
 
   function layoutNoteHtml() {
     if (!S.layoutWarnings.length) return '';
-    const items = layoutWarningLines().map((line) => `<p class="layout-note"><b>可能放不进</b> ${esc(line)}</p>`).join('');
+    const lines = layoutWarningLines();
+    const items = S.layoutWarnings.map((item, i) => `<p class="layout-note"><b>${esc(layoutKindLabel(item))}</b> ${esc(lines[i])}</p>`).join('');
     return `${items}<p class="layout-note tail">这是建模前按参数做的估算，不拦截建模。冲突来自尺寸本身互相矛盾时，重新建模得到同样的结果。</p>`;
   }
 
@@ -1561,6 +1686,7 @@
       S.build = done;
       if (done.status === 'completed' && done.ok) {
         addEvent('done', '建模完成', `${done.steps.length} 步全部成功。`);
+        applyBuildReview(done);
       } else {
         const failure = failureOf(done);
         addEvent('error', '建模未全部成功', failure ? [failureSummary(failure), ...failureLines(failure)].join('\n') : '未知原因');
@@ -1570,8 +1696,59 @@
     } finally {
       if (epoch === S.epoch) {
         S.busy.build = false; S.activity = null; S.queueAhead = null; renderAll();
-        if (S.build && S.build.status === 'completed' && S.build.ok) await loadModel(S.buildTaskId, epoch);
+        if (S.build && S.build.status === 'completed' && S.build.ok) {
+          loadModel(S.buildTaskId, epoch);
+          await followReview(epoch);
+        }
       }
+    }
+  }
+
+  // 建模任务的自评结论和导出状态同步到页面。gate 为 not_reviewed 等没有结论的状态时 S.review 为 null。
+  function applyBuildReview(task) {
+    S.build = { ...S.build, ...task };
+    S.gate = task.gate || null;
+    S.review = task.review || null;
+  }
+
+  // 建模成功后服务端会自动自评，通过则自动导出。这里轮询到自评和导出都结束，期间页面显示进度。
+  async function followReview(epoch) {
+    const sid = S.sessionId;
+    const taskId = S.buildTaskId;
+    let announced = false;
+    for (let i = 0; i < 300; i += 1) {
+      const task = await api('GET', `/api/sessions/${sid}/build/${taskId}`);
+      if (epoch !== S.epoch || taskId !== S.buildTaskId) return;
+      const working = task.reviewing || task.exporting || (task.gate !== 'not_reviewed' && task.exported === false && !task.export_error && ['passed', 'accepted', 'skipped'].includes(task.gate));
+      applyBuildReview(task);
+      renderAll();
+      if (!working) break;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    if (epoch !== S.epoch) return;
+    const gate = S.gate;
+    if (!announced && S.review) {
+      announced = true;
+      const issues = (S.review.issues || []).map((i) => `${i.severity === 'major' ? '[主要]' : '[次要]'} ${i.description}`);
+      const lines = [...(S.review.observations || []), ...issues, S.review.suggestion || ''].filter(Boolean);
+      addEvent(gate === 'passed' ? 'done' : 'warn', gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题，还没有导出', lines.join('\n'));
+    } else if (S.build && S.build.review_error) {
+      addEvent('error', '预览自评没有完成', S.build.review_error);
+    }
+    renderAll();
+  }
+
+  async function runExport() {
+    const epoch = S.epoch;
+    S.dockMsg = null;
+    try {
+      await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/export`);
+      if (epoch !== S.epoch) return;
+      S.build = { ...S.build, exporting: true, export_error: null };
+      renderAll();
+      await followReview(epoch);
+    } catch (error) {
+      if (epoch === S.epoch) { S.dockMsg = { text: error.message, error: true }; renderAll(); }
     }
   }
 
@@ -1584,11 +1761,13 @@
       const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review`);
       if (epoch !== S.epoch) return;
       S.gate = out.gate;
-      if (!out.ok) { addEvent('error', '预览自评没有完成', out.error || '未知原因'); return; }
+      if (!out.ok) { S.build = { ...S.build, review_error: out.error || '未知原因' }; addEvent('error', '预览自评没有完成', out.error || '未知原因'); return; }
       S.review = out.review;
+      S.build = { ...S.build, review_error: null };
       const issues = (out.review.issues || []).map((i) => `${i.severity === 'major' ? '[主要]' : '[次要]'} ${i.description}`);
       const lines = [...(out.review.observations || []), ...issues, out.review.suggestion || ''].filter(Boolean);
-      addEvent(out.gate === 'passed' ? 'done' : 'warn', out.gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题', lines.join('\n'));
+      addEvent(out.gate === 'passed' ? 'done' : 'warn', out.gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题，还没有导出', lines.join('\n'));
+      if (['passed', 'accepted', 'skipped'].includes(out.gate)) { S.busy.review = false; await followReview(epoch); }
     } catch (error) {
       if (epoch === S.epoch) addEvent('error', '预览自评出错', error.message);
     } finally {
@@ -1600,6 +1779,10 @@
     try {
       const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review-decision`, { decision });
       S.gate = out.gate;
+      S.build = { ...S.build, exporting: true, export_error: null };
+      renderAll();
+      await followReview(S.epoch);
+      return;
     } catch (error) {
       S.dockMsg = { text: error.message, error: true };
     }
@@ -1849,6 +2032,8 @@
       const dim = pendingOf(currentScene()).find((d) => dimKey(d) === row.dataset.key);
       if (dim) runReestimate({ only: [{ component_id: dim.component_id, name: dim.name }] });
     } else if (act === 'confirm') confirmDimensions();
+    else if (act === 'accept-limits') acceptLimits();
+    else if (act === 'cancel-limits') cancelLimits();
     else if (act === 'chat-confirm') runChat('请逐项确认待确认的尺寸。');
     else if (act === 'answer') {
       S.choices[target.dataset.call] = target.dataset.answer;
@@ -1856,6 +2041,7 @@
     } else if (act === 'plan') runPlan(null);
     else if (act === 'build') runBuild();
     else if (act === 'review') runReview();
+    else if (act === 'export') runExport();
     else if (act === 'repair') runRepair();
     else if (act === 'copy-failure') copyFailure();
     else if (act === 'decide') decideReview(target.dataset.decision);

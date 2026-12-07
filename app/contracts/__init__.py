@@ -23,7 +23,11 @@ from app.contracts.checks import (
     plan_facts,
     scene_envelope,
 )
-from app.contracts.layout import layout_conflicts
+from app.contracts.layout import (
+    component_size_conflicts,
+    connectivity_conflicts,
+    layout_conflicts,
+)
 from app.contracts.schema import CAD_TOOLS, validate
 
 __all__ = [
@@ -43,6 +47,8 @@ __all__ = [
     "check_review",
     "check_scene",
     "component_names_by_id",
+    "component_size_conflicts",
+    "connectivity_conflicts",
     "diff_plans",
     "expected_solids",
     "layout_conflicts",

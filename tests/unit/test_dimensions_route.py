@@ -174,3 +174,146 @@ def test_空确认列表返回422(client) -> None:
     sid, task = _session_with_analysis(test_client, db, registry, SCENE)
     response = test_client.post(f"/api/sessions/{sid}/analyze/{task}/dimensions", json={"confirmations": []})
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------- 做不到的部分要先接受（复盘 P1）
+
+CONFIRM_ALL = [
+    {"component_id": "NoseCone", "name": "base_diameter", "value": 40},
+    {"component_id": "FanBlade", "name": "rotor_diameter", "value": 130},
+]
+
+
+def _scene_with(**extra: Any) -> dict[str, Any]:
+    scene = copy.deepcopy(SCENE)
+    scene.update(extra)
+    return scene
+
+
+def _confirm_all(test_client: TestClient, sid: str, task: str) -> dict[str, Any]:
+    response = test_client.post(f"/api/sessions/{sid}/analyze/{task}/dimensions", json={"confirmations": CONFIRM_ALL})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_有限制且未接受时全部确认后不自动规划(client) -> None:
+    test_client, db, registry, planner = client
+    scene = _scene_with(limitations=["弯曲耳挂只能用方棒近似"])
+    sid, task = _session_with_analysis(test_client, db, registry, scene)
+
+    body = _confirm_all(test_client, sid, task)
+
+    assert body["pending"] == 0
+    assert body["planning"] is False
+    assert body["reason"] == "limitations_not_accepted"
+    assert planner.calls == 0
+
+
+def test_有限制且未接受时手动规划返回409(client) -> None:
+    test_client, db, registry, planner = client
+    scene = _scene_with(limitations=["弯曲耳挂只能用方棒近似"])
+    sid, task = _session_with_analysis(test_client, db, registry, scene)
+    _confirm_all(test_client, sid, task)
+
+    response = test_client.post(f"/api/sessions/{sid}/plan")
+
+    assert response.status_code == 409
+    assert "做不到" in response.json()["detail"]
+    assert planner.calls == 0
+
+
+def test_接受后可以规划_并在会话里留下含条目的系统消息(client) -> None:
+    test_client, db, registry, _planner = client
+    scene = _scene_with(limitations=["弯曲耳挂只能用方棒近似", "左右耳机不能镜像"])
+    sid, task = _session_with_analysis(test_client, db, registry, scene)
+    _confirm_all(test_client, sid, task)
+
+    accepted = test_client.post(f"/api/sessions/{sid}/accept-limitations")
+    plan = test_client.post(f"/api/sessions/{sid}/plan")
+
+    assert accepted.status_code == 200
+    assert accepted.json() == {"ok": True, "items": ["弯曲耳挂只能用方棒近似", "左右耳机不能镜像"]}
+    assert plan.status_code == 202
+    recorded = [m["content"] for m in db.messages if m["role"] == "system" and "已接受" in m["content"]]
+    assert len(recorded) == 1
+    assert "弯曲耳挂只能用方棒近似" in recorded[0] and "左右耳机不能镜像" in recorded[0]
+    assert registry.get(task, sid).limitations_accepted is True
+
+
+def test_重复接受只写一条系统消息(client) -> None:
+    test_client, db, registry, _ = client
+    sid, task = _session_with_analysis(test_client, db, registry, _scene_with(limitations=["x"]))
+    _confirm_all(test_client, sid, task)
+
+    for _ in range(3):
+        test_client.post(f"/api/sessions/{sid}/accept-limitations")
+
+    assert len([m for m in db.messages if m["role"] == "system" and "已接受" in m["content"]]) == 1
+
+
+def test_没有限制时行为不变_接受接口直接返回空(client) -> None:
+    test_client, db, registry, _planner = client
+    sid, task = _session_with_analysis(test_client, db, registry, SCENE)
+
+    body = _confirm_all(test_client, sid, task)
+    accepted = test_client.post(f"/api/sessions/{sid}/accept-limitations")
+
+    assert body["planning"] is True and body.get("reason") is None
+    assert accepted.json() == {"ok": True, "items": []}
+    assert not [m for m in db.messages if m["role"] == "system" and "已接受" in m["content"]]
+
+
+def test_limitations为空但有other组件时同样要接受(client) -> None:
+    test_client, db, registry, _planner = client
+    scene = _scene_with(limitations=[])
+    scene["components"] = [{"id": "NoseCone", "name": "进气锥", "geometry_type": "other"}, scene["components"][1]]
+    sid, task = _session_with_analysis(test_client, db, registry, scene)
+
+    body = _confirm_all(test_client, sid, task)
+    accepted = test_client.post(f"/api/sessions/{sid}/accept-limitations").json()
+
+    assert body["planning"] is False and body["reason"] == "limitations_not_accepted"
+    assert len(accepted["items"]) == 1 and "进气锥" in accepted["items"][0]
+
+
+def test_任务记录过期后靠系统消息仍算已接受(client) -> None:
+    """分析任务只在内存里留一小时。过期后接受记录要从会话消息里认出来，旧会话不能因此永远进不了规划。"""
+    test_client, db, registry, _planner = client
+    sid, task = _session_with_analysis(test_client, db, registry, _scene_with(limitations=["x"]))
+    _confirm_all(test_client, sid, task)
+    test_client.post(f"/api/sessions/{sid}/accept-limitations")
+    registry._tasks.pop(task)
+
+    assert test_client.post(f"/api/sessions/{sid}/plan").status_code == 202
+
+
+def test_新分析得到不同限制时旧的接受不算数(client) -> None:
+    test_client, db, registry, _planner = client
+    sid, task = _session_with_analysis(test_client, db, registry, _scene_with(limitations=["旧限制"]))
+    _confirm_all(test_client, sid, task)
+    test_client.post(f"/api/sessions/{sid}/accept-limitations")
+    # 重新分析：新的 Scene 作为最新的助手消息，限制不同
+    db.messages.append(
+        {"id": 99, "session_id": sid, "role": "assistant", "content": json.dumps(_scene_with(limitations=["新限制"])), "tool_calls": None, "created_at": "2026-12-07T00:00:00Z"}
+    )
+
+    response = test_client.post(f"/api/sessions/{sid}/plan")
+
+    assert response.status_code == 409
+
+
+def test_没有分析结果时接受返回409(client) -> None:
+    test_client, _db, _registry, _ = client
+    sid = test_client.post("/api/sessions", json={"title": "t"}).json()["id"]
+
+    assert test_client.post(f"/api/sessions/{sid}/accept-limitations").status_code == 409
+
+
+def test_旧记录没有limitations_accepted字段时按未接受处理() -> None:
+    from app.services.analysis_jobs import AnalysisTask
+
+    old = AnalysisTask.from_dict({"task_id": "ana-aaaaaaaaaaaa", "session_id": "s", "kind": "analysis"})
+    assert old.limitations_accepted is False
+    assert AnalysisTask.from_dict(old.to_dict()).limitations_accepted is False
+    old.limitations_accepted = True
+    assert AnalysisTask.from_dict(old.to_dict()).limitations_accepted is True

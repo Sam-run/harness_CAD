@@ -264,7 +264,9 @@ def test_再估一次后用户采用时才写回为确认值(chat_env, monkeypat
     assert done["status"] == "done"
     assert done["confirmed"] == [{"component_id": "Roller", "name": "length", "value": 38.0}]
     roller = next(d for d in env.record.result["dimensions"] if (d["component_id"], d["name"]) == ("Roller", "length"))
-    assert (roller["value"], roller["source"], roller["confidence"]) == (38.0, "user_input", 1)
+    # 用户采用的是再估出来的候选值，没有自己改数：来源是“用户认可的估算值”，置信度保持估算时的值（复盘 P2）。
+    assert (roller["value"], roller["source"]) == (38.0, "user_confirmed")
+    assert roller["confidence"] < 1
 
 
 def test_没有候选值的尺寸选再估一次后得到候选值(chat_env, monkeypatch: pytest.MonkeyPatch) -> None:

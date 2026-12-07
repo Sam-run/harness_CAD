@@ -36,6 +36,12 @@ from app.llm import ImageInput, analyze_scene, reestimate_scene
 from app.llm.client import MAX_ATTEMPTS, require_config
 from app.llm.errors import LLMError
 from app.services.analysis_jobs import COMPLETED, RUNNING, AnalysisTaskRegistry
+from app.services.limitations import (
+    accepted_in_messages,
+    accepted_message,
+    limitation_items,
+    pending_limitations,
+)
 from app.services.reestimate import reestimate_and_merge
 from app.storage.attachments import attachment_id, sniff_media_type
 from app.storage.errors import ObjectNotFound
@@ -84,6 +90,8 @@ class AnalysisTaskStatus(BaseModel):
     max_attempts: int = MAX_ATTEMPTS
     # 完成后的用时和用量，没有数据时为 None。
     stats: dict[str, Any] | None = None
+    # 用户是否已接受 Scene 里做不到的部分（复盘 P1）。
+    limitations_accepted: bool = False
 
 
 class AnalyzeIn(BaseModel):
@@ -141,6 +149,20 @@ async def load_original_request(repo: Any, storage: Any | None, session_id: str)
         return str(original["content"]), []
     images = [await _load_image(storage, session_id, aid) for aid in attachment_ids]
     return str(original["content"]), images
+
+
+async def reference_images(repo: Any, storage: Any | None, session_id: str) -> list[ImageInput]:
+    """用户最初上传的原图，给规划（P3b）和预览自评（P5）做参照。
+
+    读不到时返回空列表，不让规划或自评因此失败：原图只是参照，缺了仍能按 Scene 继续。
+    """
+    if storage is None:
+        return []
+    try:
+        _, images = await load_original_request(repo, storage, session_id)
+    except HTTPException:
+        return []
+    return images
 
 
 @router.post("/{session_id}/analyze", status_code=202, response_model=AnalysisTaskOut)
@@ -222,6 +244,7 @@ async def get_analysis(
         "stage": record.stage if record.status == RUNNING else None,
         "attempt": record.attempt,
         "stats": record.stats if record.status == COMPLETED else None,
+        "limitations_accepted": record.limitations_accepted,
     }
 
 
@@ -379,6 +402,8 @@ class DimensionsOut(BaseModel):
     pending: int = 0
     planning: bool = False
     task_id: str | None = None
+    # 尺寸已清零但没有自动规划时的原因。limitations_not_accepted：做不到的部分还没被接受。
+    reason: str | None = None
 
 
 @router.post("/{session_id}/analyze/{task_id}/dimensions", response_model=DimensionsOut)
@@ -424,9 +449,53 @@ async def confirm_dimensions_route(
     if pending:
         return {"ok": True, "errors": [], "pending": len(pending), "planning": False, "task_id": None}
 
+    # 做不到的部分还没被接受：不自动规划，页面据 reason 展示限制卡片（复盘 P1）。
+    messages = await repo.list_messages(session_id)
+    if pending_limitations(scene, registry.latest_analysis_record(session_id), messages):
+        return {"ok": True, "errors": [], "pending": 0, "planning": False, "task_id": None, "reason": "limitations_not_accepted"}
+
     # 待确认尺寸已清零：自动开始规划。规划的实际执行与校验在 build 路由中完成。
     from app.api.build import start_plan_for_session
 
     plan_task_id = await start_plan_for_session(request, repo, session_id, settings)
     return {"ok": True, "errors": [], "pending": 0, "planning": True, "task_id": plan_task_id}
+
+
+class LimitationsOut(BaseModel):
+    """接受限制的结果。items 是被接受的条目。"""
+
+    ok: bool
+    items: list[str] = Field(default_factory=list)
+
+
+@router.post("/{session_id}/accept-limitations", response_model=LimitationsOut)
+async def accept_limitations_route(
+    session_id: SessionId,
+    request: Request,
+    repo: SessionRepo,
+) -> dict[str, Any]:
+    """用户接受 Scene 里做不到或只能近似的部分（复盘 P1），之后才能规划。
+
+    按会话而不是按分析任务：重新打开的旧会话页面上没有分析任务 ID，也要能接受。
+    Scene 取会话里最近的一份，和规划用的是同一份。接受记录写成一条系统消息（内容含被接受的条目），
+    最近的分析任务还在时同时标记 limitations_accepted 并持久化。没有需要接受的条目时直接返回 ok。
+    """
+    from app.api.build import latest_scene
+
+    await require_active_session(repo, session_id)
+    messages = await repo.list_messages(session_id)
+    scene = latest_scene(messages)
+    if scene is None:
+        raise HTTPException(status_code=409, detail="请先完成看图分析")
+    items = limitation_items(scene)
+    if not items:
+        return {"ok": True, "items": []}
+    if not accepted_in_messages(messages, items):
+        await repo.append_message(session_id, role="system", content=accepted_message(items))
+    registry: AnalysisTaskRegistry = request.app.state.analysis_tasks
+    record = registry.latest_analysis_record(session_id)
+    if record is not None and limitation_items(record.result) == items:
+        record.limitations_accepted = True
+        registry.persist(record)
+    return {"ok": True, "items": items}
 

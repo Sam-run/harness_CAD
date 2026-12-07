@@ -6,6 +6,8 @@ import copy
 import json
 from pathlib import Path
 
+import pytest
+
 from app.contracts import check_plan, layout_conflicts
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "mini_engine_plan.json"
@@ -249,3 +251,190 @@ def test_precheck_does_not_modify_the_plan():
 def test_regression_fixture_has_no_conflicts():
     """已知能建成的样例不能被误报。"""
     assert layout_conflicts(json.loads(FIXTURE.read_text(encoding="utf-8"))) == []
+
+
+# ---------------------------------------------------------------- 连通性与按组件尺寸（复盘 P3a、P4）
+
+from app.contracts import component_size_conflicts, connectivity_conflicts
+
+
+def comp_step(step_id, component_id, name, kind, parameters, position=None):
+    step = primitive(step_id, name, kind, parameters, position)
+    step["component_id"] = component_id
+    return step
+
+
+def scene_of(components, dimensions, relations=()):
+    return {
+        "machine_type": "t",
+        "components": [{"id": c, "name": n, "geometry_type": "box", **extra} for c, n, extra in components],
+        "dimensions": [
+            {"component_id": c, "name": name, "value": v, "unit": "mm", "source": "user_input", "confidence": 1}
+            for c, name, v in dimensions
+        ],
+        "relations": [{"type": t, "from": a, "to": b} for t, a, b in relations],
+    }
+
+
+def hook_plan(gap):
+    """耳挂三段方棒，每段高 20、相邻两段在 Z 上相隔 gap：gap 为负是重叠，为 0 是刚好接触，为正是断开。"""
+    steps = [
+        comp_step("s1", "Hook", "HookLower", "box", {"length": 4, "width": 4, "height": 20}, {"x": 0, "y": 0, "z": 0}),
+        comp_step("s2", "Hook", "HookMiddle", "box", {"length": 4, "width": 4, "height": 20}, {"x": 0, "y": 0, "z": 20 + gap}),
+        comp_step("s3", "Hook", "HookUpper", "box", {"length": 4, "width": 4, "height": 20}, {"x": 0, "y": 0, "z": 40 + 2 * gap}),
+    ]
+    return plan_of(steps, ["HookLower"], ["HookMiddle"])
+
+
+HOOK_SCENE = scene_of([("Hook", "耳挂", {})], [("Hook", "length", 4), ("Hook", "width", 4), ("Hook", "height", 60)])
+
+
+def test_同一组件相邻两段隔2mm报断开():
+    found = connectivity_conflicts(hook_plan(2), HOOK_SCENE)
+    assert [c["kind"] for c in found] == ["segment", "segment"]
+    assert found[0]["gap"] == 2 and "耳挂" in found[0]["message"]
+
+
+def test_同一组件相邻两段重叠或刚好接触不报():
+    assert connectivity_conflicts(hook_plan(-1), HOOK_SCENE) == []
+    assert connectivity_conflicts(hook_plan(0), HOOK_SCENE) == []
+
+
+def test_connected关系的两个组件相距超过半毫米报断开_接触不报():
+    def plan(button_x):
+        return plan_of(
+            [
+                comp_step("s1", "Housing", "Housing", "box", {"length": 12, "width": 10, "height": 39}),
+                comp_step("s2", "Button", "Button", "box", {"length": 2, "width": 1, "height": 13}, {"x": button_x, "y": 0, "z": 10}),
+            ],
+            ["Housing"], ["Button"],
+        )
+
+    scene = scene_of([("Housing", "壳", {}), ("Button", "按键", {})], [], [("connected", "Button", "Housing")])
+    near = connectivity_conflicts(plan(12), scene)
+    far = connectivity_conflicts(plan(16.8), scene)
+    assert near == []
+    assert [c["kind"] for c in far] == ["disconnected"] and far[0]["gap"] == 4.8
+    assert "按键" in far[0]["message"] and "壳" in far[0]["message"]
+
+
+def test_没有component_id的步骤不参与连通性检查():
+    plan = hook_plan(2)
+    for step in plan["steps"]:
+        step.pop("component_id", None)
+    assert connectivity_conflicts(plan, HOOK_SCENE) == []
+
+
+def test_被cad_modify_component改过的部件不比较():
+    plan = hook_plan(2)
+    plan["steps"].insert(4, {"step_id": "m", "tool": "cad_modify_component", "arguments": {"document": DOC, "component_name": "HookMiddle", "parameters": {"height": 30}}})
+    assert connectivity_conflicts(plan, HOOK_SCENE) == []
+
+
+def test_count大于1的组件不查分段_多级部件本来就分开摆():
+    scene = scene_of([("Hook", "耳挂", {"count": 3})], [])
+    assert connectivity_conflicts(hook_plan(2), scene) == []
+    staged = scene_of([("Hook", "级", {})], [("Hook", "stage_count", 3)])
+    staged["dimensions"][0]["unit"] = "count"
+    assert connectivity_conflicts(hook_plan(2), staged) == []
+
+
+def test_叶片和阵列轴向取不到时不比较():
+    steps = [
+        comp_step("s1", "Hub", "Hub", "cylinder", {"radius": 10, "height": 10}),
+        {"step_id": "b", "tool": "cad_create_blade", "component_id": "Blade", "arguments": {"document": DOC, "component_name": "Blade", "tip_radius": 100, "hub_radius": 10}},
+    ]
+    scene = scene_of([("Hub", "轮毂", {}), ("Blade", "叶片", {})], [], [("connected", "Blade", "Hub")])
+    assert connectivity_conflicts(plan_of(steps, ["Hub"], ["Hub"]), scene) == []
+
+
+def test_缺scene或计划时返回空列表():
+    assert connectivity_conflicts({}, None) == []
+    assert connectivity_conflicts(hook_plan(2), None) != []  # 同组件分段不依赖 Scene
+    assert component_size_conflicts({}, None) == []
+    assert component_size_conflicts(hook_plan(2), None) == []
+
+
+# ---- 按组件尺寸
+
+
+def base_plan(radius, height):
+    return plan_of([comp_step("s1", "Base", "Base", "cylinder", {"radius": radius, "height": height})], ["Base"], ["Base"])
+
+
+BASE_SCENE = scene_of([("Base", "底座", {})], [("Base", "length", 22), ("Base", "width", 17), ("Base", "thickness", 5)])
+
+
+def test_椭圆被建成正圆_宽度偏29pct时报尺寸偏差():
+    found = component_size_conflicts(base_plan(11, 5), BASE_SCENE)
+    assert len(found) == 1 and found[0]["kind"] == "component_size"
+    assert found[0]["actual"] == [22, 22, 5] and found[0]["expected"] == [22, 17, 5]
+    assert found[0]["deviation"] == pytest.approx(0.294, abs=1e-3)
+
+
+def test_偏差在10pct以内不报_超过才报():
+    def box(width):
+        return plan_of([comp_step("s1", "Base", "Base", "box", {"length": 22, "width": width, "height": 5})], ["Base"], ["Base"])
+
+    assert component_size_conflicts(box(17.6), BASE_SCENE) == []  # 17.6 比 17 大 3.5%
+    assert component_size_conflicts(box(18.6), BASE_SCENE) == []  # 9.4%
+    assert len(component_size_conflicts(box(19), BASE_SCENE)) == 1  # 11.8%
+
+
+def test_朝向不同但三边一致不报():
+    """规划可以决定哪个尺寸落在哪个轴上：只比排序后的三条边。"""
+    steps = [comp_step("s1", "B", "B", "box", {"length": 5, "width": 22, "height": 17})]
+    scene = scene_of([("B", "块", {})], [("B", "length", 22), ("B", "width", 17), ("B", "thickness", 5)])
+    assert component_size_conflicts(plan_of(steps, ["B"], ["B"]), scene) == []
+
+
+def test_直径按两条边算_内径不参与():
+    scene = scene_of([("Tip", "耳塞套", {})], [("Tip", "outer_diameter", 13), ("Tip", "height", 7), ("Tip", "inner_diameter", 3)])
+    plan = plan_of([comp_step("s1", "Tip", "Tip", "cone", {"radius1": 6.5, "radius2": 4, "height": 7})], ["Tip"], ["Tip"])
+    assert component_size_conflicts(plan, scene) == []
+    wrong = plan_of([comp_step("s1", "Tip", "Tip", "cone", {"radius1": 3, "radius2": 2, "height": 7})], ["Tip"], ["Tip"])
+    assert len(component_size_conflicts(wrong, scene)) == 1
+
+
+def test_推不出恰好三条边的组件不比较():
+    scene = scene_of([("Base", "底座", {})], [("Base", "length", 22), ("Base", "width", 17)])
+    assert component_size_conflicts(base_plan(11, 5), scene) == []
+    four = scene_of([("Base", "底座", {})], [("Base", n, 22) for n in ("length", "width", "thickness", "depth")])
+    assert component_size_conflicts(base_plan(11, 5), four) == []
+
+
+def test_没有component_id或组件被改过时不比较():
+    plan = base_plan(11, 5)
+    plan["steps"][1].pop("component_id")
+    assert component_size_conflicts(plan, BASE_SCENE) == []
+    modified = base_plan(11, 5)
+    modified["steps"].insert(2, {"step_id": "m", "tool": "cad_modify_component", "arguments": {"document": DOC, "component_name": "Base", "parameters": {"height": 9}}})
+    assert component_size_conflicts(modified, BASE_SCENE) == []
+
+
+def test_自定义容差():
+    plan = plan_of([comp_step("s1", "Base", "Base", "box", {"length": 22, "width": 17.6, "height": 5})], ["Base"], ["Base"])
+    assert component_size_conflicts(plan, BASE_SCENE) == []
+    assert component_size_conflicts(plan, BASE_SCENE, tolerance=0.02) != []
+
+
+# ---- 回放真实数据
+
+REPLAY = Path(__file__).resolve().parents[2] / "data"
+
+
+def _historical_plans():
+    return sorted((REPLAY / "plans").glob("job-*.json")) if (REPLAY / "plans").is_dir() else []
+
+
+@pytest.mark.skipif(not _historical_plans(), reason="本机没有历史计划（data/plans 不进 git）")
+def test_历史涡扇计划不产生分段断开和尺寸偏差的误报():
+    for path in _historical_plans():
+        scene_path = REPLAY / "scenes" / path.name
+        if not scene_path.exists():
+            continue
+        scene = json.loads(scene_path.read_text(encoding="utf-8"))
+        scene = scene.get("scene", scene)
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        assert [c for c in connectivity_conflicts(plan, scene) if c["kind"] == "segment"] == [], path.name
+        assert component_size_conflicts(plan, scene) == [], path.name

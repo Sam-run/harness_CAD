@@ -120,12 +120,17 @@ async def review(
     scene: dict[str, Any],
     images: list[ImageInput],
     settings: Any,
+    references: list[ImageInput] | None = None,
 ) -> dict[str, Any]:
-    """对已渲染的预览做视觉自评，并经 check_review 校验。"""
+    """对已渲染的预览做视觉自评，并经 check_review 校验。
+
+    references 是用户的原图，作为第一批图传给模型，用来对照轮廓和部件布局。返回的 views 只含预览视角。
+    """
     result: AgentResult = await review_preview(
         request=request,
         scene_summary=scene_summary(scene),
         images=images,
+        references=references or [],
         settings=settings,
     )
     checked = check_review(result.value)

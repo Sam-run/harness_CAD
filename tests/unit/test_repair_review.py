@@ -108,6 +108,12 @@ def test_用户接受后放行() -> None:
     assert node_review.review_gate(review_of(False, "major"), "accepted") == {"open": True, "status": "accepted"}
 
 
+def test_没有自评结论时只有跳过才放行() -> None:
+    """自评调用失败时没有结论：跳过放行；accepted 是接受自评发现的问题，没有自评就不放行。"""
+    assert node_review.review_gate(None, "skipped") == {"open": True, "status": "skipped"}
+    assert node_review.review_gate(None, "accepted") == {"open": False, "status": "not_reviewed"}
+
+
 def test_用户跳过后放行() -> None:
     assert node_review.review_gate(review_of(False, "major"), "skipped") == {"open": True, "status": "skipped"}
 

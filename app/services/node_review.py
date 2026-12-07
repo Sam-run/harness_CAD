@@ -74,9 +74,13 @@ def review_gate(review: dict[str, Any] | None, decision: str | None) -> dict[str
 
     - 自评通过（matches 为 true，且没有 major 问题）放行；
     - 自评有问题时，只有用户明确接受（accepted）或跳过（skipped）才放行；
-    - 没有自评结论时，闸门关闭。
+    - 没有自评结论时，闸门关闭；只有用户明确跳过（skipped）才放行。
     """
     if review is None:
+        # 自评没有结论（模型调用失败、预览读不到）时，只有用户明确决定跳过才放行，与 lib/progress.js 一致。
+        # accepted 是“接受自评发现的问题”，没有自评就没有问题可接受，不放行。
+        if decision == "skipped":
+            return {"open": True, "status": "skipped"}
         return {"open": False, "status": "not_reviewed"}
     has_major = any(i.get("severity") == "major" for i in review.get("issues", []))
     if review.get("matches") is True and not has_major:

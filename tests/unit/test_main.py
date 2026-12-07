@@ -50,4 +50,6 @@ def test_only_agreed_routes_are_registered() -> None:
         ("POST", "/api/sessions/{session_id}/build/{task_id}/repair"),
         ("POST", "/api/sessions/{session_id}/build/{task_id}/review"),
         ("POST", "/api/sessions/{session_id}/build/{task_id}/review-decision"),
+        ("POST", "/api/sessions/{session_id}/build/{task_id}/export"),
+        ("POST", "/api/sessions/{session_id}/accept-limitations"),
     }

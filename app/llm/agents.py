@@ -361,15 +361,24 @@ async def create_plan(
     *,
     scene: dict[str, Any],
     request: str,
+    images: Sequence[ImageInput] = (),
     settings: Settings | None = None,
 ) -> AgentResult:
-    """把已确认的 Scene 转成 CADPlan。对应 lib/analysis.js 的 createPlan。"""
+    """把已确认的 Scene 转成 CADPlan。对应 lib/analysis.js 的 createPlan。
+
+    images 可选，是用户的原图（复盘 P3b）。只用来判断部件的相对位置和连接关系，不用来读尺寸。
+    """
     system = _load_prompt("plan").replace("{{TOOLS}}", _tools_text())
     user = f"用户需求原文：\n{request}\n\nScene：\n{_js(scene)}"
+    if images:
+        user += (
+            f"\n\n附带 {len(images)} 张用户的原图。图只用来判断部件的相对位置、朝向和连接关系，"
+            "不要从图里读尺寸，尺寸以 Scene 为准。"
+        )
     agent = _build_agent(_contract_check(check_plan, "plan"))
     return await _call(
         agent,
-        user=[user],
+        user=[user, *_image_parts(images)],
         instructions=system,
         max_tokens=PLAN_MAX_TOKENS,
         timeout_s=PLAN_TIMEOUT_S,
@@ -427,9 +436,14 @@ async def review_preview(
     request: str,
     scene_summary: str,
     images: Sequence[ImageInput],
+    references: Sequence[ImageInput] = (),
     settings: Settings | None = None,
 ) -> AgentResult:
-    """看渲染出的预览图，判断模型是否符合需求。对应 lib/analysis.js 的 reviewPreview。"""
+    """看渲染出的预览图，判断模型是否符合需求。对应 lib/analysis.js 的 reviewPreview。
+
+    references 是用户提供的原图（复盘 P5），排在预览图前面。有它时，除了看渲染图本身，
+    还要对照原图的轮廓和部件布局；没有时只看渲染图。
+    """
     if not images:
         raise LLMError("没有可供检查的预览图")
     labels = "、".join(image.view for image in images)
@@ -437,10 +451,16 @@ async def review_preview(
         f"用户需求原文：\n{request}\n\nScene 摘要：\n{scene_summary}\n\n"
         f"下面依次是 {len(images)} 张预览图，视角：{labels}。"
     )
+    if references:
+        text = (
+            f"用户需求原文：\n{request}\n\nScene 摘要：\n{scene_summary}\n\n"
+            f"图片共 {len(references) + len(images)} 张。前 {len(references)} 张是用户提供的原图，"
+            f"后 {len(images)} 张是模型的渲染预览，视角依次是：{labels}。"
+        )
     agent = _build_agent(_contract_check(check_review, "review"))
     return await _call(
         agent,
-        user=[text, *_image_parts(images)],
+        user=[text, *_image_parts(references), *_image_parts(images)],
         instructions=_load_prompt("review"),
         max_tokens=REVIEW_MAX_TOKENS,
         timeout_s=REVIEW_TIMEOUT_S,

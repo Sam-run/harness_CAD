@@ -65,6 +65,18 @@ class AnalysisTask:
     attempt: int = 1
     # 分析完成后的用时和用量（elapsed_s、attempts、input_tokens、output_tokens），只在内存里。
     stats: dict[str, Any] | None = None
+    # 分析任务：用户是否已接受 Scene 里做不到的部分（见 app/services/limitations.py）。没接受不能规划。
+    limitations_accepted: bool = False
+    # 建模任务：等预览自评放行后才提交的导出（复盘 P5），值是这些步骤在 plan["steps"] 里的起始下标。
+    # None 表示交付文件已导出，或这是改动前的旧任务（当时建模时一起导出）。
+    pending_export: int | None = None
+    # 建模任务：自动自评没有完成时的原因（模型调用失败、预览读不到等），给页面显示。
+    review_error: str | None = None
+    # 建模任务：自评放行后导出失败的原因。导出失败不影响已建好的模型。
+    export_error: str | None = None
+    # 建模任务：自评、导出是否正在进行。只给页面显示，不写入数据库；重启后为 False，页面会提供手动重试。
+    reviewing: bool = False
+    exporting: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可存入 async_tasks.data 的字典。"""
@@ -85,6 +97,10 @@ class AnalysisTask:
             "review_decision": self.review_decision,
             "document": self.document,
             "layout_warnings": self.layout_warnings,
+            "limitations_accepted": self.limitations_accepted,
+            "pending_export": self.pending_export,
+            "review_error": self.review_error,
+            "export_error": self.export_error,
         }
 
     @classmethod
@@ -106,6 +122,12 @@ class AnalysisTask:
             review_decision=data.get("review_decision"),
             document=data.get("document"),
             layout_warnings=list(data.get("layout_warnings") or []),
+            # 旧记录没有这个字段，按未接受处理：有限制的旧会话再规划时会被拦一次。
+            limitations_accepted=bool(data.get("limitations_accepted", False)),
+            # 旧任务没有这个字段，当时建模时一起导出了，按已导出处理。
+            pending_export=data.get("pending_export"),
+            review_error=data.get("review_error"),
+            export_error=data.get("export_error"),
         )
 
 
@@ -185,7 +207,33 @@ class AnalysisTaskRegistry:
         task_id = f"{prefix}-{secrets.token_hex(6)}"
         record = AnalysisTask(task_id=task_id, session_id=session_id, kind=kind)
         self._tasks[task_id] = record
+        self._launch(record, work, fail_message)
+        return record
 
+    def spawn(self, work: Callable[[], Awaitable[None]]) -> None:
+        """在后台跑一段不改任务状态的工作（建模完成后的自评和导出）。
+
+        work 自己负责把结果写进记录并调用 persist；这里只持有引用，并记录漏掉的异常。
+        """
+
+        async def run() -> None:
+            try:
+                await work()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("后台工作失败")
+
+        handle = asyncio.ensure_future(run())
+        self._handles.add(handle)
+        handle.add_done_callback(self._handles.discard)
+
+    def _launch(
+        self,
+        record: AnalysisTask,
+        work: Callable[[], Awaitable[Any]],
+        fail_message: Callable[[Exception], str],
+    ) -> None:
         async def run() -> None:
             try:
                 record.result = await work()
@@ -205,7 +253,6 @@ class AnalysisTaskRegistry:
         handle = asyncio.ensure_future(run())
         self._handles.add(handle)
         handle.add_done_callback(self._handles.discard)
-        return record
 
     def add_completed(self, session_id: str, kind: str, result: Any) -> AnalysisTask:
         """直接放入一条已完成的记录，不启动后台任务。只给测试和固定数据使用。"""

@@ -22,6 +22,7 @@ from app.contracts import (
     plan_facts,
     validate,
 )
+from app.contracts.checks import _confirmed_outer_diameter
 from app.contracts.jsfmt import js_json, js_number, js_str, object_is
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -422,3 +423,75 @@ def test_component_names_map_ids_to_assembled_parts_and_drop_pattern_sources():
         "Shaft": ["Shaft"],
         "Tail": ["TailCone"],
     }
+
+
+# ---------------------------------------------------------------- 确认时保留来源（复盘 P2）
+
+
+def _scene_with_estimates():
+    scene = check_scene(good_scene(), REQUEST)["scene"]
+    scene["dimensions"].append(dim("Shaft", "length", 300, "mm", "estimated", 0.4))
+    scene["dimensions"].append(dim("Hub", "height", 0, "mm", "unknown", 0))
+    return scene
+
+
+def _source_of(scene, component_id, name):
+    return next(d for d in scene["dimensions"] if d["component_id"] == component_id and d["name"] == name)
+
+
+def test_采用候选值时来源是user_confirmed_置信度保持原值():
+    out = apply_confirmations(_scene_with_estimates(), [{"component_id": "Shaft", "name": "diameter", "value": 120}])
+    d = _source_of(out["scene"], "Shaft", "diameter")
+    assert (d["value"], d["source"], d["confidence"]) == (120, "user_confirmed", 0.4)
+
+
+def test_改了数时来源是user_input_置信度为1():
+    out = apply_confirmations(_scene_with_estimates(), [{"component_id": "Shaft", "name": "diameter", "value": 100}])
+    d = _source_of(out["scene"], "Shaft", "diameter")
+    assert (d["value"], d["source"], d["confidence"]) == (100, "user_input", 1)
+
+
+def test_unknown填数时来源是user_input():
+    out = apply_confirmations(_scene_with_estimates(), [{"component_id": "Hub", "name": "height", "value": 80}])
+    d = _source_of(out["scene"], "Hub", "height")
+    assert (d["source"], d["confidence"]) == ("user_input", 1)
+
+
+def test_unknown填0也不会被当成采用候选值():
+    """unknown 的 value 是占位的 0，用户填的数恰好等于它时（0 本身会被范围检查拒绝），也不能算采用候选值。"""
+    out = apply_confirmations(_scene_with_estimates(), [{"component_id": "Hub", "name": "height", "value": 0}])
+    assert out["errors"]
+
+
+def test_已确定的来源在值没变时保持原样():
+    scene = _scene_with_estimates()
+    out = apply_confirmations(scene, [{"component_id": "Hub", "name": "diameter", "value": 500}])
+    d = _source_of(out["scene"], "Hub", "diameter")
+    assert (d["source"], d["confidence"]) == ("user_input", 1)
+
+
+def test_user_confirmed不再待确认():
+    scene = _scene_with_estimates()
+    confirmed = apply_confirmations(scene, [{"component_id": "Shaft", "name": "diameter", "value": 120}])["scene"]
+    assert "Shaft.diameter" not in [f"{p['component_id']}.{p['name']}" for p in pending_confirmations(confirmed)]
+    # 还没确认的另一项仍在待确认里
+    assert "Shaft.length" in [f"{p['component_id']}.{p['name']}" for p in pending_confirmations(confirmed)]
+
+
+def test_模型自己输出user_confirmed时降级为估算():
+    raw = good_scene()
+    raw["dimensions"][4] = dim("Shaft", "diameter", 120, "mm", "user_confirmed", 1)
+    result = check_scene(raw, REQUEST)
+    d = _source_of(result["scene"], "Shaft", "diameter")
+    assert d["source"] == "estimated" and d["confidence"] <= 0.5
+    assert any("Shaft.diameter" in w for w in result["warnings"])
+
+
+def test_user_confirmed的整机外径可用于校验():
+    """用户认可过的整机尺寸可以当作校验依据（复盘 P2 第 3 项，有意的行为）。"""
+    scene = _scene_with_estimates()
+    scene["machine_type"] = "turbofan"
+    scene["dimensions"].append(dim("assembly", "overall_diameter", 400, "mm", "estimated", 0.5))
+    confirmed = apply_confirmations(scene, [{"component_id": "assembly", "name": "overall_diameter", "value": 400}])["scene"]
+    assert _source_of(confirmed, "assembly", "overall_diameter")["source"] == "user_confirmed"
+    assert _confirmed_outer_diameter(confirmed)["value"] == 400

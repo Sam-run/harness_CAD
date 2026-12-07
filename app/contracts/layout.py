@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 from app.contracts.jsfmt import coalesce
@@ -271,4 +272,237 @@ def layout_conflicts(plan: dict[str, Any]) -> list[dict[str, Any]]:
                     "（单位 mm），平移解决不了，要缩小部件或加大内孔",
                 }
             )
+    return conflicts[:MAX_CONFLICTS]
+
+
+# ---------------------------------------------------------------- 连通性与按组件尺寸（复盘 P3a、P4）
+#
+# 两项检查都按 Scene 的组件对账：计划步骤上的 component_id 把同一组件的多个基础件归到一起，
+# 它们的估算范围取并集。口径与上面一致，宁可漏报，不误报：
+# - 步骤没有 component_id、范围有取不到的方向（叶片、阵列的轴向）、被 cad_modify_component 改过的，都不比较；
+# - 只提示，不拦截建模，不改计划。
+
+# 关系要求相连的两个组件，包围盒间距超过这个值才报断开（mm）。
+CONNECT_SLACK_MM = 0.5
+# 同一组件相邻两段的包围盒间距超过这个值就算断开（mm），只留数值误差。
+SEGMENT_SLACK_MM = 1e-6
+# 按组件尺寸对账的默认容差。跨坐标轴、按大小排序后比较，比 cad_validate 的包围盒容差放宽。
+COMPONENT_SIZE_TOLERANCE = 0.10
+# 尺寸名含这些片段的不是外形包络的一条边（内径、壁厚、间距、叶片参数等），不参与对账。
+_NON_ENVELOPE_NAME_PARTS = (
+    "inner", "wall", "spacing", "pitch", "offset", "clearance", "gap", "chord",
+    "hub", "root", "tip", "fillet", "chamfer", "hole", "bolt", "angle", "count",
+)
+# 回转体的径向尺寸：一个直径对应包围盒的两条边。
+_DIAMETER_SUFFIXES = ("diameter",)
+_RADIUS_SUFFIXES = ("radius",)
+
+
+def _created_name(step: dict[str, Any]) -> str | None:
+    """这一步创建的组件名，与 _estimate_parts 的取名一致。不创建组件时返回 None。"""
+    tool, args = step.get("tool"), step.get("arguments")
+    if not isinstance(args, dict):
+        return None
+    if tool in ("cad_create_primitive", "cad_create_blade"):
+        name = args.get("component_name")
+    elif tool in ("cad_create_pattern", "cad_create_linear_pattern"):
+        suffix = "_Pattern" if tool == "cad_create_pattern" else "_LinearPattern"
+        name = coalesce(args.get("component_name"), f"{args.get('source_component')}{suffix}")
+    else:
+        return None
+    return name if isinstance(name, str) else None
+
+
+def _parts_by_component(steps: list[dict[str, Any]]) -> tuple[dict[str, _Part], dict[str, list[str]]]:
+    """估算范围，以及每个 component_id 下按步骤顺序创建的组件名。"""
+    parts = _estimate_parts(steps)
+    groups: dict[str, list[str]] = {}
+    for step in steps:
+        component_id, name = step.get("component_id"), _created_name(step)
+        if not isinstance(component_id, str) or not component_id or name is None or name not in parts:
+            continue
+        names = groups.setdefault(component_id, [])
+        if name not in names:
+            names.append(name)
+    return parts, groups
+
+
+def _union(parts: list[_Part]) -> dict[str, tuple[float, float]] | None:
+    """几个部件范围的并集。有部件被改过几何、或任一方向取不到时返回 None。"""
+    if not parts or any(part.unknown for part in parts):
+        return None
+    box: dict[str, tuple[float, float]] = {}
+    for axis in _AXES:
+        spans = [part.box.get(axis) for part in parts]
+        if any(span is None for span in spans):
+            return None
+        box[axis] = (min(span[0] for span in spans), max(span[1] for span in spans))
+    return box
+
+
+def _gap(a: dict[str, tuple[float, float]], b: dict[str, tuple[float, float]]) -> float:
+    """两个包围盒之间的最短距离。接触或重叠时为 0。"""
+    total = 0.0
+    for axis in _AXES:
+        (a0, a1), (b0, b1) = a[axis], b[axis]
+        apart = max(0.0, max(a0, b0) - min(a1, b1))
+        total += apart * apart
+    return total ** 0.5
+
+
+def _repeated(scene: dict[str, Any] | None) -> set[str]:
+    """count 大于 1 的组件（多级压气机、多个涡轮盘等）。
+
+    它们的各份本来就分开摆放，Scene 的尺寸也是单份的，所以不做分段连通和按组件尺寸对账。
+    """
+    if not isinstance(scene, dict):
+        return set()
+    repeated = {
+        c["id"]
+        for c in scene.get("components") or []
+        if isinstance(c, dict) and isinstance(c.get("id"), str) and _is_number(c.get("count")) and c["count"] > 1
+    }
+    # 没写 count、但有计数尺寸（stage_count、count 等，单位 count）大于 1 的组件，同样是多份。
+    for dim in scene.get("dimensions") or []:
+        if isinstance(dim, dict) and dim.get("unit") == "count" and _is_number(dim.get("value")) and dim["value"] > 1:
+            repeated.add(dim.get("component_id"))
+    return repeated
+
+
+def _component_names(scene: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(scene, dict):
+        return {}
+    return {
+        c["id"]: str(c.get("name") or c["id"])
+        for c in scene.get("components") or []
+        if isinstance(c, dict) and isinstance(c.get("id"), str)
+    }
+
+
+def connectivity_conflicts(plan: dict[str, Any], scene: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """计划里该连着却分开的部件（复盘 P3a）。
+
+    两类：
+    - segment：同一组件的相邻两段（例如耳挂的三段方棒）包围盒不接触。count 大于 1 的组件不查；
+    - disconnected：Scene 里 connected 或 contains 关系的两个组件，包围盒间距超过 CONNECT_SLACK_MM。
+    每条含 kind、component、other（组件名或 FreeCAD 组件名）、gap（mm）和一句 message。
+    """
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list):
+        return []
+    parts, groups = _parts_by_component([step for step in steps if isinstance(step, dict)])
+    labels = _component_names(scene)
+    repeated = _repeated(scene)
+    conflicts: list[dict[str, Any]] = []
+
+    for component_id, names in groups.items():
+        if component_id in repeated:
+            continue
+        label = labels.get(component_id, component_id)
+        for first, second in pairwise(names):
+            a, b = _union([parts[first]]), _union([parts[second]])
+            if a is None or b is None:
+                continue
+            gap = _gap(a, b)
+            if gap > SEGMENT_SLACK_MM:
+                conflicts.append({
+                    "kind": "segment",
+                    "component": first,
+                    "other": second,
+                    "gap": round(gap, 3),
+                    "message": f"{label} 的 {first} 与 {second} 相距 {_fmt(round(gap, 3))} mm，没有连在一起",
+                })
+
+    relations = scene.get("relations") if isinstance(scene, dict) else None
+    for relation in relations or []:
+        if not isinstance(relation, dict) or relation.get("type") not in ("connected", "contains"):
+            continue
+        source, target = relation.get("from"), relation.get("to")
+        if source == target or source not in groups or target not in groups:
+            continue
+        a = _union([parts[name] for name in groups[source]])
+        b = _union([parts[name] for name in groups[target]])
+        if a is None or b is None:
+            continue
+        gap = _gap(a, b)
+        if gap > CONNECT_SLACK_MM:
+            word = "相连" if relation["type"] == "connected" else "包含"
+            conflicts.append({
+                "kind": "disconnected",
+                "component": labels.get(source, source),
+                "other": labels.get(target, target),
+                "gap": round(gap, 3),
+                "message": f"{labels.get(source, source)} 与 {labels.get(target, target)} 相距 {_fmt(round(gap, 3))} mm，"
+                f"Scene 里它们是{word}关系",
+            })
+    return conflicts[:MAX_CONFLICTS]
+
+
+def _envelope_values(dims: list[dict[str, Any]]) -> list[float] | None:
+    """组件外形包络的三条边（按 Scene 尺寸推出）。推不出恰好三条时返回 None，不比较。"""
+    values: list[float] = []
+    for dim in dims:
+        name = str(dim.get("name", "")).lower()
+        if any(part in name for part in _NON_ENVELOPE_NAME_PARTS):
+            continue
+        value = dim.get("value")
+        if not _is_number(value) or value <= 0:
+            continue
+        if name.endswith(_DIAMETER_SUFFIXES):
+            values += [float(value), float(value)]
+        elif name.endswith(_RADIUS_SUFFIXES):
+            values += [2.0 * float(value), 2.0 * float(value)]
+        else:
+            values.append(float(value))
+    return values if len(values) == 3 else None
+
+
+def component_size_conflicts(
+    plan: dict[str, Any],
+    scene: dict[str, Any] | None,
+    tolerance: float = COMPONENT_SIZE_TOLERANCE,
+) -> list[dict[str, Any]]:
+    """计划里组件的外形与 Scene 尺寸对不上的地方（复盘 P4）。
+
+    每个组件：计划里同一 component_id 的部件范围取并集，三条边按大小排序；Scene 里该组件的 mm 尺寸
+    推出三条边（直径、半径各算两条），也按大小排序，逐条比较。排序后比较绕开了朝向：规划可以决定
+    哪个尺寸落在哪个轴上。偏差超过 tolerance 报 kind 为 component_size。
+    推不出恰好三条边（尺寸缺项、多出内径壁厚之类）的组件、count 大于 1 的组件不比较。
+    """
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list) or not isinstance(scene, dict):
+        return []
+    parts, groups = _parts_by_component([step for step in steps if isinstance(step, dict)])
+    labels = _component_names(scene)
+    by_component: dict[str, list[dict[str, Any]]] = {}
+    for dim in scene.get("dimensions") or []:
+        if isinstance(dim, dict) and dim.get("unit") == "mm":
+            by_component.setdefault(dim.get("component_id"), []).append(dim)
+
+    repeated = _repeated(scene)
+    conflicts: list[dict[str, Any]] = []
+    for component_id, names in groups.items():
+        if component_id in repeated:
+            continue
+        expected = _envelope_values(by_component.get(component_id, []))
+        box = _union([parts[name] for name in names])
+        if expected is None or box is None:
+            continue
+        actual = sorted((box[axis][1] - box[axis][0] for axis in _AXES), reverse=True)
+        expected = sorted(expected, reverse=True)
+        worst = max(range(3), key=lambda i: abs(actual[i] - expected[i]) / expected[i])
+        deviation = (actual[worst] - expected[worst]) / expected[worst]
+        if abs(deviation) <= tolerance:
+            continue
+        label = labels.get(component_id, component_id)
+        conflicts.append({
+            "kind": "component_size",
+            "component": label,
+            "actual": [round(v, 3) for v in actual],
+            "expected": [round(v, 3) for v in expected],
+            "deviation": round(deviation, 3),
+            "message": f"{label} 建出来是 {' × '.join(_fmt(round(v, 3)) for v in actual)} mm，"
+            f"Scene 里是 {' × '.join(_fmt(v) for v in expected)} mm，"
+            f"相差 {deviation:+.0%}（三边按大小排序后比较）",
+        })
     return conflicts[:MAX_CONFLICTS]
