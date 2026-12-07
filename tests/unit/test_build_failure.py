@@ -42,6 +42,50 @@ def test_items_keep_their_inner_colon_and_the_full_text():
     assert "；".join(items) == VALIDATE_ERROR.split("：", 1)[1]
 
 
+# 旧版节点把同一部件几个方向的详情也用“；”连接（会话 sess-ff7cf4b70a2c9560 的实际报错）
+OLD_MULTI_AXIS_ERROR = (
+    "几何检查未通过：ChargingContact_R1 在 MainHousing_R、MainHousing_L 之外：X 方向 [-5, -3] 超出 [0, 67]；"
+    "Y 方向 [-1, 1] 超出 [0, 22]（单位 mm）；"
+    "ChargingContact_R2 在 MainHousing_R、MainHousing_L 之外：Y 方向 [-1, 1] 超出 [0, 22]（单位 mm）；"
+    "SensorWindow_R 在 MainHousing_R、MainHousing_L 之外：Y 方向 [-6, -3] 超出 [0, 22]（单位 mm）"
+)
+
+
+def test_old_format_multi_axis_detail_stays_with_its_component():
+    """同一部件的第二个方向不能被拆成没有部件名的单独一项。"""
+    headline, items = split_error(OLD_MULTI_AXIS_ERROR)
+    assert headline == "几何检查未通过"
+    assert len(items) == 3
+    assert items[0].startswith("ChargingContact_R1 在 MainHousing_R、MainHousing_L 之外：X 方向 [-5, -3]")
+    assert items[0].endswith("Y 方向 [-1, 1] 超出 [0, 22]（单位 mm）")
+    assert all("之外：" in item for item in items)
+
+
+def test_new_format_multi_axis_detail_is_one_item_per_component():
+    """节点现在用“，”连接同一部件的多个方向，按“；”拆就是每个部件一项。"""
+    error = (
+        "几何检查未通过：A 在 B 之外：X 方向 [-5, -3] 超出 [0, 67]，Y 方向 [-1, 1] 超出 [0, 22]（单位 mm）；"
+        "C 在 B 之外：Y 方向 [-6, -3] 超出 [0, 22]（单位 mm）；另有 2 个部件也在 B 之外"
+    )
+    _, items = split_error(error)
+    assert items == [
+        "A 在 B 之外：X 方向 [-5, -3] 超出 [0, 67]，Y 方向 [-1, 1] 超出 [0, 22]（单位 mm）",
+        "C 在 B 之外：Y 方向 [-6, -3] 超出 [0, 22]（单位 mm）",
+        "另有 2 个部件也在 B 之外",
+    ]
+
+
+def test_old_format_radial_detail_is_merged_and_other_items_are_not():
+    error = (
+        "几何检查未通过：A 在 B 之外：Z 方向 [0, 30] 超出 [0, 10]；径向最大半径 80 超过内孔半径 68（Z=5 处），平移解决不了，要缩小部件或加大内孔（单位 mm）；"
+        "实体数量 3，期望 1"
+    )
+    _, items = split_error(error)
+    assert len(items) == 2
+    assert items[0].startswith("A 在 B 之外：Z 方向") and "径向最大半径 80" in items[0]
+    assert items[1] == "实体数量 3，期望 1"
+
+
 def test_error_without_item_separator_is_one_item():
     assert split_error("几何检查未通过：Shape 无效") == ("几何检查未通过", ["Shape 无效"])
 

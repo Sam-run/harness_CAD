@@ -185,6 +185,19 @@ def test_校验_部件在机匣外面_失败并写出范围_移回后通过(fc):
     assert fc.ok("cad_validate", document=d, expect_within=spec)["passed"] is True
 
 
+def test_校验_同一部件多个方向越界_合成一项_不被分号拆开(fc):
+    """页面按“；”拆失败项。同一部件 X、Y 都越界时，两个方向写在同一项里，用“，”连接。"""
+    d = _doc(fc)
+    fc.ok("cad_create_primitive", document=d, component_name="Housing", primitive_type="box", parameters={"length": 67, "width": 22, "height": 10})
+    fc.ok("cad_create_primitive", document=d, component_name="Contact", primitive_type="cylinder", parameters={"radius": 1, "height": 4}, position={"x": -4, "y": 0, "z": 3})
+    fc.ok("cad_create_primitive", document=d, component_name="Window", primitive_type="box", parameters={"length": 5, "width": 3, "height": 2}, position={"x": 10, "y": -6, "z": 3})
+    got = fc.run("cad_validate", document=d, expect_within={"container": ["Housing"], "components": ["Contact", "Window"]}, bbox_tolerance_ratio=0.0)
+    assert got["state"] == "FAILED"
+    items = got["error"].split("：", 1)[1].split("；")
+    assert len(items) == 2 and all("在 Housing 之外：" in item and item.endswith("（单位 mm）") for item in items)
+    assert "X 方向 [-5, -3] 超出 [0, 67]，Y 方向 [-1, 1] 超出 [0, 22]" in items[0]
+
+
 def test_校验_包含关系的容差来自容器尺寸(fc):
     d = _doc(fc)
     _tube(fc, d, "Box", height=1000)

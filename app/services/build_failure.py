@@ -13,6 +13,23 @@ from typing import Any
 _PREFIX_SEPARATORS = ("：", ":")
 _MAX_PREFIX_CHARS = 20
 _ITEM_SEPARATOR = "；"
+# 包含检查的失败项形如“部件 在 容器 之外：详情（单位 mm）”。旧版节点把同一部件几个方向的详情也用“；”连接，
+# 按“；”切开后，开头带“之外：”却没有以“（单位 mm）”结尾的一段，要和后面的段合回同一项。
+_WITHIN_MARK = "之外："
+_WITHIN_END = "（单位 mm）"
+
+
+def _merge_open_items(pieces: list[str]) -> list[str]:
+    """把被“；”切断的包含检查失败项合回去。没有这种项时原样返回。"""
+    items: list[str] = []
+    open_item = False
+    for piece in pieces:
+        if open_item:
+            items[-1] = f"{items[-1]}{_ITEM_SEPARATOR}{piece}"
+        else:
+            items.append(piece)
+        open_item = _WITHIN_MARK in items[-1] and not items[-1].endswith(_WITHIN_END)
+    return items
 
 
 def split_error(error: Any) -> tuple[str, list[str]]:
@@ -31,7 +48,7 @@ def split_error(error: Any) -> tuple[str, list[str]]:
     cut = min(positions) if positions else -1
     if 0 < cut <= _MAX_PREFIX_CHARS:
         headline, body = text[:cut].strip(), text[cut + 1 :].strip()
-    items = [item.strip() for item in body.split(_ITEM_SEPARATOR) if item.strip()]
+    items = _merge_open_items([item.strip() for item in body.split(_ITEM_SEPARATOR) if item.strip()])
     if not items:
         return "", [text]
     return headline, items

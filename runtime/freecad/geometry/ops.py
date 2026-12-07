@@ -623,7 +623,8 @@ def _within_failures(doc, spec: dict, tol: float) -> list[str]:
             continue
         outside += 1
         if len(failures) < MAX_WITHIN_FAILURES:
-            failures.append(f"{name} 在 {container} 之外：{'；'.join(details)}（单位 mm）")
+            # 同一部件的多个方向用“，”连接：“；”是 validate 汇总各失败项的分隔，页面按它拆项
+            failures.append(f"{name} 在 {container} 之外：{'，'.join(details)}（单位 mm）")
     if outside > len(failures):
         failures.append(f"另有 {outside - len(failures)} 个部件也在 {container} 之外")
     return failures

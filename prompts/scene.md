@@ -40,7 +40,8 @@
 
 - 整机沿 Z 轴的总长：`assembly.overall_length`（mm）。校验会用它核对建好的模型沿 Z 轴的总长，所以只在整机的长度方向就是 Z 轴时使用这个名字。长度方向在 X 或 Y 上时（例如横放的长方体）不要用它，否则校验会拿错方向去对账。
 - 整机绕 Z 轴的最大外径：`assembly.overall_diameter`（mm），只在整机是绕 Z 轴的回转体时使用。校验会用它核对外径。
-- `contains` 关系的 `from` 是容器（外壳、机匣等），`to` 是被它包住的部件。校验据此核对部件是否在容器里面。
+- `contains` 关系的 `from` 是容器（外壳、机匣等），`to` 是被它包住的部件。校验据此核对部件是否在容器里面：部件的整个包围盒必须落在容器的包围盒内，露出一点都算失败。
+- 贴在容器表面或从表面凸出、嵌在表面的部件（触点、传感窗、按键、接口、孔口、卡扣等）不是被包住的部件，用 `connected`，不要用 `contains`。拿不准时用 `connected`：它只要求两者相接，不要求部件整个在容器里面。
 
 `axial_fan_rotor`（轴流风扇转子）有专门的校验，只在需求本身就是一个轴流风扇转子时使用，包含风扇的整机不属于这一类。它通常包含 `Hub`（轮毂，圆柱）、`Shaft`（主轴，圆柱）、`Blade`（叶片，`geometry_type` 为 `blade`，`count` 为叶片数）。
 常用尺寸：`assembly.fan_diameter`（风扇外径，mm）、`Hub.diameter`（轮毂直径，mm）、`Hub.height`（轮毂轴向长度，mm）、`Shaft.diameter`、`Shaft.length`、`Blade.count`（count）、`Blade.twist_angle`（deg）、`Blade.root_chord`（根部弦长，mm）、`Blade.tip_chord`（尖部弦长，mm）。厚度比没有对应的单位，不要列入 `dimensions`，需要时写进 `assumptions`。
