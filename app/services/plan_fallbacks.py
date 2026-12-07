@@ -3,6 +3,8 @@
 两件事：
 1. fill_scene_defaults：Scene 里 unknown 或 estimated 且值为 0 的尺寸，补成确定的正值。
    规则与 prompts/plan.md 第 3 条一致：估算值，不是图纸尺寸。
+   长度的默认值只有轴流风扇转子有（见 FAN_ROTOR_DEFAULT_DIMENSION_MM），其他机型不在代码里猜，
+   交给规划提示词第 3 条，由模型按 Scene 的其他尺寸和装配关系估算。
 2. filter_assembly_constraints：装配约束只保留 coaxial、fixed、offset，并去掉契约之外的字段。
    Scene 的其他关系（contains、connected 等）由 normalize_plan 的包含检查处理，不作为装配约束。
 
@@ -19,9 +21,12 @@ from typing import Any
 ALLOWED_CONSTRAINT_TYPES = ("coaxial", "fixed", "offset")
 _CONSTRAINT_FIELDS = ("type", "components", "value")
 
-# 没有尺寸依据时的默认估算值（mm），与同类轴流风扇转子的常见比例一致。
+# 只有这个机型有按尺寸名查表的默认值。把风扇的数值套到别的机型上（例如把整机外径补成 300 mm）会改变设计意图。
+FAN_ROTOR_MACHINE_TYPE = "axial_fan_rotor"
+
+# 没有尺寸依据时的默认估算值（mm），与同类轴流风扇转子的常见比例一致，只用于 FAN_ROTOR_MACHINE_TYPE。
 # 只用于避免 0 或负数导致的校验失败。这些值不是工程尺寸。
-DEFAULT_DIMENSION_MM: dict[str, float] = {
+FAN_ROTOR_DEFAULT_DIMENSION_MM: dict[str, float] = {
     "fan_diameter": 300.0,
     "hub_diameter": 90.0,
     "hub_height": 60.0,
@@ -39,12 +44,14 @@ def _is_positive(value: Any) -> bool:
 def fill_scene_defaults(scene: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """补齐 Scene 里不可用的尺寸。返回 (新的 scene, 说明列表)。原对象不修改。
 
+    长度（mm）只在 machine_type 为轴流风扇转子时补，其他机型原样保留。
     只处理 source 为 unknown 或 estimated、且 value 不为正数的尺寸。
-    count 小于 2 的 Blade 或其他阵列组件，补为 DEFAULT_BLADE_COUNT。
+    geometry_type 为 blade 的组件，count 缺失或小于 2 时补为 DEFAULT_BLADE_COUNT，与机型无关。
     """
     out = copy.deepcopy(scene)
     notes: list[str] = []
-    for dim in out.get("dimensions", []) or []:
+    dimensions = (out.get("dimensions", []) or []) if out.get("machine_type") == FAN_ROTOR_MACHINE_TYPE else []
+    for dim in dimensions:
         if dim.get("source") not in ("unknown", "estimated"):
             continue
         if _is_positive(dim.get("value")):
@@ -55,7 +62,7 @@ def fill_scene_defaults(scene: dict[str, Any]) -> tuple[dict[str, Any], list[str
         key = _dimension_key(dim.get("component_id", ""), dim.get("name", ""))
         if key is None:
             continue
-        value = DEFAULT_DIMENSION_MM[key]
+        value = FAN_ROTOR_DEFAULT_DIMENSION_MM[key]
         dim["value"] = value
         dim["source"] = "estimated"
         notes.append(f"{dim.get('component_id')}.{dim.get('name')} 无可靠尺寸，补为估算值 {value:g} mm（非图纸尺寸）")
@@ -69,7 +76,7 @@ def fill_scene_defaults(scene: dict[str, Any]) -> tuple[dict[str, Any], list[str
 
 
 def _dimension_key(component_id: str, name: str) -> str | None:
-    """把 Scene 的 (组件, 尺寸名) 映射到 DEFAULT_DIMENSION_MM 的键。不认识的返回 None。"""
+    """把轴流风扇转子 Scene 的 (组件, 尺寸名) 映射到 FAN_ROTOR_DEFAULT_DIMENSION_MM 的键。不认识的返回 None。"""
     text = f"{component_id}.{name}".lower()
     has_diameter = "diameter" in text
     if has_diameter and ("fan" in text or "assembly" in text):
