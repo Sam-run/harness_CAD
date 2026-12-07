@@ -135,3 +135,99 @@ sudo journalctl -u cad-agent2agent -n 80 --no-pager
 curl -I https://cad.agent2agent.chat/healthz            # 未带门禁账号应返回 401
 curl -u <用户名>:<密码> https://cad.agent2agent.chat/healthz   # 应返回 {"status":"ok"}
 ```
+
+## 九、FreeCAD 执行节点的自动部署
+
+节点（地址由 `FREECAD_NODE_HOST` 指定，不是生产机 43.143.216.99）上跑的是 `/opt/freecad-node/{mcp,runtime,deploy}`，和 CVM 上的 `/opt/harness_CAD` 是两份独立的代码。CVM 的 `cad-deploy` 不碰节点，节点由 [deploy.yml](../.github/workflows/deploy.yml) 的 `deploy-node` job 单独更新。
+
+### 流程
+
+推送到 `deploy/combined` 后，`deploy-node` 与 `deploy` 同时运行。它只打包 `mcp/freecad-mcp/freecad_mcp`、`runtime/freecad`、`deploy/freecad-node` 三个目录，上传到节点，再执行 `sudo -n /usr/local/sbin/freecad-node-deploy <代码包>`。脚本源文件是 [freecad-node/node-deploy.sh](freecad-node/node-deploy.sh)，节点上运行的是安装到 `/usr/local/sbin/` 的那份副本，root 所有，部署账号不能改，原因同第七节。
+
+脚本的行为：
+
+- **只改 `runtime/`**（几何、校验、导出等 FreeCAD 侧代码）：同步文件，不重启。执行器每个任务新起一个 `freecadcmd` 子进程，下一个任务就加载新文件。排队和执行中的任务不受影响。
+- **改了 `mcp/` 或 `deploy/freecad-node/worker.py`**：要重启 `freecad-node`，worker 才会加载新代码。重启会中断正在执行的任务，所以队列或执行中不为空时脚本退出（退出码 3），不改任何文件，空闲后在 Actions 里重新运行即可。重启后等日志出现 `executor ready`，30 秒内没出现就回滚。
+- **只改 `guard.py` 或 `cleanup.py`**：同步文件，不重启。它们每次被 SSH 连接或定时器新起进程。
+- **改了 `.service` 或 `.timer`**：同步到仓库副本，但不自动安装到 `/etc/systemd/system/`，日志里提示人工处理。单元里有内存限制等，换之前要人看过。
+- **没有变化**：直接退出，不备份。
+- **安全校验**：解压之前先检查代码包，所有路径必须在上面三个目录之下，不能有绝对路径、`..`、符号链接和硬链接。部署账号的密钥泄露时，也写不出这三个目录以外的文件。
+- **备份与回滚**：每次部署前把这三个目录打成 `/opt/freecad-node/backup/code-<时间>.tar.gz`，保留最近 5 份。同步或重启失败时用它回滚。`data/` 和 FreeCAD 本体 `/opt/freecad` 不在同步范围内。
+
+### 节点上一次性准备
+
+用有 root 权限的账号登录节点（登录方式见节点的管理员记录，不要用 `FREECAD_NODE_KEY_PATH` 那把受限密钥）。
+
+```sh
+# 1. 依赖。脚本用 rsync 比较和同步
+command -v rsync || apt-get install -y rsync        # CentOS 系用 yum install -y rsync
+
+# 2. 部署账号：只用于部署，不能交互登录以外的用途，没有密码
+useradd --system --create-home --home-dir /home/nodedeploy --shell /bin/sh nodedeploy
+install -d -m 700 -o nodedeploy -g nodedeploy /home/nodedeploy/.ssh
+
+# 3. 安装脚本（在本机把 deploy/freecad-node/node-deploy.sh 传到节点的 /tmp 之后）
+install -m 0755 -o root -g root /tmp/node-deploy.sh /usr/local/sbin/freecad-node-deploy
+sh -n /usr/local/sbin/freecad-node-deploy && echo 语法OK
+sha256sum /usr/local/sbin/freecad-node-deploy        # 与本机 shasum -a 256 deploy/freecad-node/node-deploy.sh 对比，应一致
+
+# 4. 只允许 nodedeploy 免密执行这一个脚本
+cat > /etc/sudoers.d/freecad-node-deploy <<'SUDO'
+nodedeploy ALL=(root) NOPASSWD: /usr/local/sbin/freecad-node-deploy /tmp/freecad-node-*.tar.gz
+SUDO
+chmod 440 /etc/sudoers.d/freecad-node-deploy
+visudo -cf /etc/sudoers.d/freecad-node-deploy
+
+# 5. 备份目录
+install -d -m 700 -o root -g root /opt/freecad-node/backup
+```
+
+本机生成一对只给 CI 用的密钥，私钥只放进 GitHub Secrets，不留在本机：
+
+```sh
+ssh-keygen -t ed25519 -N '' -C 'github-actions-freecad-node' -f /tmp/node_deploy_key
+cat /tmp/node_deploy_key.pub        # 把这一行写进节点的 /home/nodedeploy/.ssh/authorized_keys
+```
+
+节点上 `authorized_keys` 里这一行前面加限制（只能执行 sudo 脚本和 scp 上传到 /tmp，不开终端和转发）：
+
+```
+restrict ssh-ed25519 AAAA...  github-actions-freecad-node
+```
+
+`restrict` 会关掉端口转发、X11、agent 转发和 pty，但保留 scp 和执行命令，足够 CI 使用。
+
+### GitHub Secrets
+
+仓库 Settings → Secrets and variables → Actions 里新增四个。四个没配全时 `deploy-node` 自动跳过，不影响 CVM 部署。
+
+| Secret | 内容 |
+| --- | --- |
+| `NODE_SSH_KEY` | 上面生成的私钥，整个文件内容 |
+| `NODE_HOST` | 节点地址，和 CVM 的 `.env` 里 `FREECAD_NODE_HOST` 相同 |
+| `NODE_HOST_KEY` | 节点的主机公钥一行，如 `ssh-ed25519 AAAA...`。在本机用 `ssh-keyscan -t ed25519 <节点地址>` 取，**要和 `FREECAD_NODE_KNOWN_HOSTS` 文件里记的指纹核对一致**，不要直接信任 keyscan 的结果 |
+| `NODE_USER` | `nodedeploy` |
+
+配完删掉本机的 `/tmp/node_deploy_key*`。
+
+### 验证
+
+首次配置后，在 Actions 里手动运行 `deploy`（workflow_dispatch），看 `deploy-node` 的日志。节点上：
+
+```sh
+ls -l /opt/freecad-node/backup/                              # 有 code-<时间>.tar.gz 说明脚本跑过
+sha256sum /opt/freecad-node/runtime/freecad/geometry/ops.py  # 与本机同一文件的 shasum -a 256 一致
+systemctl is-active freecad-node                             # active
+```
+
+### 什么时候要重新安装节点上的脚本
+
+只有 `deploy/freecad-node/node-deploy.sh` 本身有改动时。和第七节一样，改了它的提交要在说明里写"需要在节点重新安装 freecad-node-deploy"，并在推送前先装好，否则推送触发的部署仍跑旧脚本。安装后用 `sha256sum` 与仓库里的文件对比。
+
+### 回滚
+
+```sh
+ls -1t /opt/freecad-node/backup/                              # 选一份
+tar -xzf /opt/freecad-node/backup/code-<时间>.tar.gz -C /opt/freecad-node
+systemctl restart freecad-node                                # 只有当时改了 mcp/ 或 worker.py 才需要
+```

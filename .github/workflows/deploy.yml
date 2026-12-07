@@ -1,6 +1,12 @@
-# 推送到 deploy/combined 后，部署到腾讯云 CVM（cad.agent2agent.chat）。
-# CI 打包当前提交的代码，通过 SSH 上传到服务器，由 root 所有的 cad-deploy 脚本部署并回滚失败版本。
+# 推送到 deploy/combined 后，部署到腾讯云 CVM（cad.agent2agent.chat）和 FreeCAD 执行节点。
+# CI 打包当前提交的代码，通过 SSH 上传到服务器，由 root 所有的部署脚本部署并回滚失败版本。
 # 服务器不需要访问 GitHub，也不需要 GitHub 凭据。
+#
+# 两个 job 互相独立：
+#   deploy       CVM 上的 Web 服务，脚本 /usr/local/sbin/cad-deploy。
+#   deploy-node  FreeCAD 执行节点，脚本 /usr/local/sbin/freecad-node-deploy。
+# 节点的四个 Secrets（NODE_SSH_KEY、NODE_HOST、NODE_HOST_KEY、NODE_USER）没配置时 deploy-node 跳过，
+# 不影响 CVM 的部署。节点上的脚本和账号怎么装见 deploy/DEPLOY.md 第九节。
 name: deploy
 
 on:
@@ -12,13 +18,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-cvm
-  cancel-in-progress: false
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-cvm
+      cancel-in-progress: false
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -58,3 +63,62 @@ jobs:
       - name: 清理私钥
         if: always()
         run: rm -f ~/.ssh/deploy_key
+
+  deploy-node:
+    runs-on: ubuntu-latest
+    # 不等 CVM：节点上 runtime 的更新和 Web 服务互不依赖，CVM 部署失败时节点仍应更新，反过来也一样。
+    concurrency:
+      group: deploy-freecad-node
+      cancel-in-progress: false
+    env:
+      NODE_HOST: ${{ secrets.NODE_HOST }}
+    steps:
+      - name: 检查节点部署配置
+        id: config
+        env:
+          NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
+          NODE_HOST_KEY: ${{ secrets.NODE_HOST_KEY }}
+          NODE_USER: ${{ secrets.NODE_USER }}
+        run: |
+          if [ -z "$NODE_SSH_KEY" ] || [ -z "$NODE_HOST" ] || [ -z "$NODE_HOST_KEY" ] || [ -z "$NODE_USER" ]; then
+            echo "节点部署的 Secrets 没有配置完整，跳过节点部署" >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 检出代码
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v7
+
+      - name: 打包节点代码
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          # 只打节点用到的三个目录。节点上的脚本也会校验：包里出现这三个目录以外的路径就拒绝。
+          git archive --format=tar.gz -o "$RUNNER_TEMP/freecad-node-${GITHUB_SHA}.tar.gz" HEAD \
+            mcp/freecad-mcp/freecad_mcp runtime/freecad deploy/freecad-node
+          echo "NODE_PKG=$RUNNER_TEMP/freecad-node-${GITHUB_SHA}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: 写入节点密钥和主机指纹
+        if: steps.config.outputs.configured == 'true'
+        env:
+          NODE_SSH_KEY: ${{ secrets.NODE_SSH_KEY }}
+          NODE_HOST_KEY: ${{ secrets.NODE_HOST_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$NODE_SSH_KEY" > ~/.ssh/node_key
+          chmod 600 ~/.ssh/node_key
+          printf '%s %s\n' "$NODE_HOST" "$NODE_HOST_KEY" >> ~/.ssh/known_hosts
+
+      - name: 上传并部署到节点
+        if: steps.config.outputs.configured == 'true'
+        env:
+          NODE_USER: ${{ secrets.NODE_USER }}
+        run: |
+          scp -i ~/.ssh/node_key -o BatchMode=yes "$NODE_PKG" "$NODE_USER@$NODE_HOST:/tmp/$(basename "$NODE_PKG")"
+          ssh -i ~/.ssh/node_key -o BatchMode=yes "$NODE_USER@$NODE_HOST" \
+            "sudo -n /usr/local/sbin/freecad-node-deploy /tmp/$(basename "$NODE_PKG")"
+
+      - name: 清理私钥
+        if: always()
+        run: rm -f ~/.ssh/node_key
