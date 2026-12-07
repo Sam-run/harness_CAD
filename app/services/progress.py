@@ -12,12 +12,18 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from app.contracts import pending_confirmations, plan_facts
+from app.contracts import (
+    TUNABLE_ARGUMENTS,
+    expected_solids,
+    pending_confirmations,
+    plan_facts,
+)
 from app.services.jobs import JobError, list_jobs, load_job, mutate_job, state_path
 
 MAX_REPAIRS = 3
@@ -144,10 +150,11 @@ def _same(expected: Any, actual: Any) -> bool:
     return expected == actual
 
 
-def covers(expected: Any, actual: Any) -> bool:
+def covers(expected: Any, actual: Any, ignore: frozenset[str] = frozenset()) -> bool:
     """expected 的每一项都出现在 actual 里且相等（对象递归，数组要求等长逐项）。actual 可以有额外的键。
 
     用来判断计划步骤的参数是否被某次 FreeCAD 任务覆盖：MCP 会补默认值（如 overwrite=false），这些额外键不影响匹配。
+    ignore 是最外层对象里不比较的键，只对最外层生效，嵌套的对象仍然逐项比较。
     """
     if isinstance(expected, list):
         return (
@@ -158,7 +165,7 @@ def covers(expected: Any, actual: Any) -> bool:
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return False
-        return all(key in actual and covers(value, actual[key]) for key, value in expected.items())
+        return all(key in ignore or (key in actual and covers(value, actual[key])) for key, value in expected.items())
     return _same(expected, actual)
 
 
@@ -185,10 +192,13 @@ def derive_progress(plan: dict[str, Any], all_records: list[dict[str, Any]]) -> 
     assigned: list[list[dict[str, Any]]] = [[] for _ in steps]
     extra: list[dict[str, Any]] = []
     for record in records:
+        # 修复可以自行调整的参数（见 TUNABLE_ARGUMENTS）不参与认领：重做用了新值，仍然是计划里的这一步。
+        # 校验期望、尺寸、数量这些不在名单里，仍然要和计划一致
         candidates = [
             index
             for index, step in enumerate(steps)
-            if step.get("tool") == record.get("tool") and covers(step.get("arguments"), record.get("arguments"))
+            if step.get("tool") == record.get("tool")
+            and covers(step.get("arguments"), record.get("arguments"), TUNABLE_ARGUMENTS)
         ]
         # 计划里有完全相同的两步（例如两次校验）时，按顺序各认领一条已完成的记录
         open_index = next(
@@ -445,6 +455,42 @@ def limit_message() -> str:
     )
 
 
+def _with_repaired_step(plan: dict[str, Any] | None, retry: dict[str, Any]) -> tuple[dict[str, Any], list[str]] | None:
+    """把 retry_step 的参数写进计划里对应的步骤，返回 (计划副本, 说明)，原计划不改。找不到步骤时返回 None。
+
+    装配方式（cad_assemble 的 mode）变了，最终实体数跟着变：校验的期望实体数按新计划重新推算，规则和 normalize_plan 相同。
+    推算不出来（融合装配的实体数取决于几何）时保持原值，说明里写明，不悄悄放宽也不删除。
+    """
+    steps = (plan or {}).get("steps") or []
+    index = next((i for i, s in enumerate(steps) if s.get("step_id") == retry.get("step_id")), None)
+    if index is None:
+        return None
+    nxt = copy.deepcopy(plan)
+    step = nxt["steps"][index]
+    old_mode = _or(_args(step).get("mode"), "fuse")
+    new_mode = _or(retry["arguments"].get("mode"), "fuse")
+    step["arguments"] = copy.deepcopy(retry["arguments"])
+    notes: list[str] = []
+    validate_idx = next((i for i, s in enumerate(nxt["steps"]) if s.get("tool") == "cad_validate"), -1)
+    if step.get("tool") == "cad_assemble" and old_mode != new_mode and validate_idx >= 0:
+        validate = nxt["steps"][validate_idx]
+        validation = nxt.get("validation")
+        written = _or(_args(validate).get("expect_solids"), (validation or {}).get("expect_solids"))
+        derived = expected_solids(nxt["steps"][:validate_idx], _args(validate).get("component_name"))
+        if derived is not None:
+            validate["arguments"]["expect_solids"] = derived
+            if isinstance(validation, dict):
+                validation["expect_solids"] = derived
+            if written != derived:
+                notes.append(f"装配方式 {old_mode} -> {new_mode}，实体数期望 {_or(written, '未写')} -> {derived}")
+        else:
+            notes.append(
+                f"装配方式 {old_mode} -> {new_mode}，新的实体数推算不出来（融合后的实体数取决于几何），"
+                f"校验仍按期望 {_or(written, '未写')} 检查；不符时要用户确认期望，不要自行放宽"
+            )
+    return nxt, notes
+
+
 async def start_repair(
     repo: Any,
     job_id: str,
@@ -464,18 +510,51 @@ async def start_repair(
         if repairs >= MAX_REPAIRS:
             raise JobError(limit_message())
         now = _now_iso()
+        # 不需要用户确认的方案会直接执行，计划里这一步的参数随之改成重做用的那一组。
+        # 需要确认的方案还没有获批，不动计划
+        retry = entry.get("retry_step")
+        written = _with_repaired_step(job.get("plan"), retry) if retry and entry.get("needs_user") is not True else None
         return {
             "patch": {
                 "repairs": repairs + 1,
                 "repair_at": now,
                 "repair_baseline": list(baseline or []),
                 "repair_log": [*job.get("repair_log", []), {"at": now, **entry}][-10:],
+                **({"plan": written[0]} if written is not None else {}),
             },
             "states": ["REPAIRING"],
             "note": f"第 {repairs + 1} 次修复",
         }
 
     return await mutate_job(repo, job_id, change)
+
+
+async def approve_repair(repo: Any, job_id: str, note: str = "") -> dict[str, Any]:
+    """用户同意了需要确认的修复方案：把方案里重做步骤的参数写回计划，并在修复记录里留下同意的时间和原话。
+
+    返回 {"job", "step_id", "notes"}：step_id 是写回的步骤（方案没有重做步骤或找不到时为 None），notes 是对校验期望做的调整。
+    只有停在 REPAIRING、最近一次方案需要确认且还没批准过时才能调用。不需要确认的方案在 start_repair 里已经写回。
+    """
+    outcome: dict[str, Any] = {"step_id": None, "notes": []}
+
+    def change(current: dict[str, Any]) -> dict[str, Any]:
+        if current["state"] != "REPAIRING":
+            raise JobError(f"任务 {job_id} 当前是 {current['state']}，只有等待执行修复方案的任务（REPAIRING）才能记录用户的同意")
+        log = current.get("repair_log") or []
+        entry = log[-1] if log else None
+        if not entry or entry.get("can_auto_repair") is not True or entry.get("needs_user") is not True:
+            raise JobError("最近一次修复方案不需要用户确认，直接按方案执行")
+        if entry.get("approved_at"):
+            raise JobError("最近一次修复方案已经记录过用户的同意")
+        retry = entry.get("retry_step")
+        written = _with_repaired_step(current.get("plan"), retry) if retry else None
+        outcome["step_id"] = retry["step_id"] if written is not None else None
+        outcome["notes"] = written[1] if written is not None else []
+        approved = {**entry, "approved_at": _now_iso(), "approval_note": str(note or "")[:300]}
+        return {"patch": {"repair_log": [*log[:-1], approved], **({"plan": written[0]} if written is not None else {})}}
+
+    job = await mutate_job(repo, job_id, change)
+    return {"job": job, **outcome}
 
 
 def repairs_total(job: dict[str, Any]) -> int:
@@ -636,6 +715,12 @@ def _hint(job: dict[str, Any], summary: dict[str, Any]) -> str:
         last = summary["last_repair"]
         if last is not None and last.get("can_auto_repair") is False:
             return "最近一次修复没有可行的方案，没有动作可执行。停止重试，向用户报告失败的步骤、错误和诊断，由用户决定下一步"
+        # 方案要用户确认而还没记录同意：先问用户。执行和重做都要等同意之后
+        if last is not None and last.get("needs_user") is True and not last.get("approved_at"):
+            return (
+                "最近一次修复方案需要用户确认，还没有记录同意。先用 ask_user 把 last_repair 的 diagnosis 和要改的内容告诉用户；"
+                "同意后调用 cad_approve_repair，再按方案执行；不同意就停止并报告。用户同意前不要执行任何动作"
+            )
         return "先按最近一次修复方案（last_repair）依次执行动作，再重做失败的步骤。重做后再调用 cad_job_status 确认"
     if state == "REVIEWING":
         return _reviewing_hint((summary["review"] or {}).get("status"))

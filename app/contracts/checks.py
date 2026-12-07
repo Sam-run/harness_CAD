@@ -75,7 +75,8 @@ OUTER_DIAMETER_NAMES = (
 )
 
 # Repair arguments the model may change on its own. Any other change needs user confirmation.
-TUNABLE_ARGUMENTS = frozenset({"sections", "overlap_into_hub", "thickness_ratio", "root_chord", "tip_chord", "mode"})
+# The assembly mode is not one of them: it decides the final solid count, so the expectation has to change with it.
+TUNABLE_ARGUMENTS = frozenset({"sections", "overlap_into_hub", "thickness_ratio", "root_chord", "tip_chord"})
 # Blade attributes cad_modify_component may change on its own (the blade's internal parameters).
 TUNABLE_PROPERTIES = frozenset({"Sections", "OverlapIntoHub", "ThicknessRatio", "RootChord", "TipChord"})
 MAX_REPAIR_ACTIONS = 5
@@ -844,6 +845,12 @@ def _guarded_changes(original: dict[str, Any], nxt: dict[str, Any], tunable: fro
             continue
         if key == "overwrite" and strict_equal(new, True):
             reasons.append("要覆盖已有文件，需要用户确认")
+        elif key == "mode":
+            old_mode, new_mode = coalesce(old, "fuse"), coalesce(new, "fuse")  # 缺省就是 fuse，写不写 fuse 不算改动
+            if old_mode != new_mode:
+                reasons.append(
+                    f"要把装配方式从 {old_mode} 改成 {new_mode}：最终实体数会变，校验的期望实体数要一起调整，需要用户确认"
+                )
         elif key not in tunable:
             reasons.append(f"改动了 {key}（{show_json(old)} -> {show_json(new)}），这不是可以自行调整的内部参数")
     return reasons

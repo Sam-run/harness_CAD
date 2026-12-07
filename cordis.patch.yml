@@ -3,6 +3,7 @@
 # 这个 preset 没有 bash、write、edit：模型能调用的只有下面列出的工具。
 #   - Node 侧（本 bundle）：cad_analyze_image / cad_confirm_dimensions / cad_create_plan（Kimi），
 #     cad_job_status / cad_list_jobs（读 FreeCAD 任务记录），cad_propose_repair / cad_review_preview（Kimi），
+#     cad_approve_repair（记录用户同意了需要确认的修复方案，并把方案写回计划），
 #     cad_review_decision（记录用户对预览自评的决定）
 #   - FreeCAD 侧：mcp__freecad__cad_*（mcp/freecad-mcp，Python，经 dsh-mcp-client 的 stdio 挂载）
 # 把 bash 之类的行加回来，"建模只走受控工具"的约束就不成立了。tests/js/preset.test.js 会检查这一点。

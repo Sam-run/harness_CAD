@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from app.contracts import check_repair
 from app.services.jobs import (
     JobError,
     MemoryJobRepository,
@@ -30,6 +31,7 @@ from app.services.jobs import (
 from app.services.progress import (
     MAX_ATTEMPTS_PER_STEP,
     MAX_REPAIRS,
+    approve_repair,
     archive_plan,
     covers,
     derive_progress,
@@ -299,6 +301,15 @@ def review_record(fc_job_id: str, verdict: dict[str, Any], at_ms: float | None =
 GATE_RENDER_STEP = GATE_PLAN["steps"][2]
 GATE_VALIDATE_STEP = GATE_PLAN["steps"][3]
 GATE_EXPORT_STEP = GATE_PLAN["steps"][4]
+
+
+def test_covers_ignore只对最外层生效_其余键仍然逐项比较():
+    ignore = frozenset({"root_chord"})
+    assert covers({"a": 1, "root_chord": 120}, {"a": 1, "root_chord": 100}, ignore)
+    assert covers({"a": 1, "root_chord": 120}, {"a": 1}, ignore), "忽略的键在入参里缺失也算覆盖"
+    assert not covers({"a": 1, "root_chord": 120}, {"a": 2, "root_chord": 120}, ignore)
+    assert not covers({"p": {"root_chord": 120}}, {"p": {"root_chord": 100}}, ignore), "嵌套里的同名键不忽略"
+    assert not covers({"root_chord": 120}, {"root_chord": 100}), "默认不忽略任何键"
 
 
 def test_covers_计划参数是任务入参的子集():
@@ -811,6 +822,37 @@ def test_闸门_目标状态_没有闸门的失败修复中_不受影响():
     assert target_state(job, rows) == "FAILED"
 
 
+# 装配计划：三个单实体部件。compound 时最终实体数是 3；fuse 时取决于几何，推算不出来
+def assembly_plan(mode: str, expect_solids: int) -> dict[str, Any]:
+    def prim(name: str) -> dict[str, Any]:
+        args = {"document": DOC, "component_name": name, "primitive_type": "cylinder", "parameters": {"radius": 5, "height": 10}}
+        return {"step_id": f"p_{name}", "tool": "cad_create_primitive", "arguments": args, "depends_on": ["s1"]}
+
+    return {
+        "plan_id": "asm-1",
+        "units": "mm",
+        "steps": [
+            PLAN["steps"][0],
+            prim("A"),
+            prim("B"),
+            prim("C"),
+            {
+                "step_id": "asm",
+                "tool": "cad_assemble",
+                "arguments": {"document": DOC, "assembly_name": "Asm", "components": ["A", "B", "C"], "mode": mode},
+                "depends_on": ["p_A", "p_B", "p_C"],
+            },
+            {
+                "step_id": "val",
+                "tool": "cad_validate",
+                "arguments": {"document": DOC, "component_name": "Asm", "expect_solids": expect_solids},
+                "depends_on": ["asm"],
+            },
+        ],
+        "validation": {"expect_solids": expect_solids},
+    }
+
+
 # ---------------------------------------------------------------- 修复
 
 
@@ -887,6 +929,202 @@ async def test_修复_修复期间旧的失败不会让任务回到FAILED_新失
     assert r.job["state"] == "VALIDATING"
     assert r.job["error"] is None
     assert r.job["repairs"] == 1
+
+
+@arun
+async def test_修复_改了计划里已写的参数_重做被认领_校验作废后回到VALIDATING():
+    """修复允许调 root_chord、tip_chord、thickness_ratio，它们在 cad_create_blade 里都是必填，计划一定写了值。
+    重做用了新值，记录和计划步骤的参数就不再相等；认领不上，s2 一直是 FAILED，任务卡在 REPAIRING。
+    """
+    t, fail_id = await failed_blade_task()
+    retry = {**BLADE_ARGS, "root_chord": 100}  # 计划里是 120
+    await start_repair(t.repo, t.job_id, repair_entry(retry_step={"step_id": "s2", "arguments": retry}), baseline=[fail_id])
+
+    t.fc.done("cad_create_blade", retry)
+    r = await t.sync()
+    assert [row["status"] for row in r.derived.rows if row["step_id"] == "s2"] == ["COMPLETED"], "重做没有被认领到 s2"
+    assert r.derived.extra == []
+    assert r.job["state"] == "VALIDATING"
+    assert r.job["error"] is None
+
+
+@arun
+async def test_修复_开始修复把重做参数写回计划_需要确认的方案不动计划():
+    t, fail_id = await failed_blade_task()
+    retry = {**BLADE_ARGS, "root_chord": 100}
+    original = copy.deepcopy((await t.load())["plan"])
+
+    # 需要用户确认：方案还没获批，计划保持原样
+    await start_repair(t.repo, t.job_id, repair_entry(needs_user=True, retry_step={"step_id": "s2", "arguments": retry}), baseline=[fail_id])
+    assert (await t.load())["plan"] == original
+
+    # 不需要确认：s2 的参数改成重做用的那一组，其他步骤不变
+    t2, fail_id2 = await failed_blade_task()
+    await start_repair(t2.repo, t2.job_id, repair_entry(retry_step={"step_id": "s2", "arguments": retry}), baseline=[fail_id2])
+    plan = (await t2.load())["plan"]
+    assert plan["steps"][1]["arguments"] == retry
+    assert [s for i, s in enumerate(plan["steps"]) if i != 1] == [s for i, s in enumerate(original["steps"]) if i != 1]
+
+
+@arun
+async def test_修复_方案里的步骤不在计划里_不改计划也不报错():
+    t, fail_id = await failed_blade_task()
+    original = copy.deepcopy((await t.load())["plan"])
+    await start_repair(t.repo, t.job_id, repair_entry(retry_step={"step_id": "s99", "arguments": BLADE_ARGS}), baseline=[fail_id])
+    assert (await t.load())["plan"] == original
+
+
+@arun
+async def test_修复_不在可调名单里的参数改了_重做不被认领_不会绕过用户确认():
+    """tip_radius 是用户给定的尺寸。计划没被改过（方案要用户确认，不写回），模型却直接按这个值重做：不能当作完成了 s2。"""
+    t, fail_id = await failed_blade_task()
+    await start_repair(t.repo, t.job_id, repair_entry(), baseline=[fail_id])
+    t.fc.done("cad_create_blade", {**BLADE_ARGS, "tip_radius": 800})
+    r = await t.sync()
+    assert [row["status"] for row in r.derived.rows if row["step_id"] == "s2"] == ["FAILED"]
+    assert len(r.derived.extra) == 1
+    assert r.job["state"] == "REPAIRING"
+
+
+@arun
+async def test_修复_认领放宽可调参数_方案没写回计划时重做也被认领():
+    """第二个修法单独起作用：计划保持原值（120），重做用了 100，仍然认领到 s2。"""
+    t, fail_id = await failed_blade_task()
+    await start_repair(t.repo, t.job_id, repair_entry(needs_user=True), baseline=[fail_id])  # 不写回
+    assert (await t.load())["plan"]["steps"][1]["arguments"]["root_chord"] == 120
+    t.fc.done("cad_create_blade", {**BLADE_ARGS, "root_chord": 100})
+    r = await t.sync()
+    assert [row["status"] for row in r.derived.rows if row["step_id"] == "s2"] == ["COMPLETED"]
+    assert r.job["state"] == "VALIDATING"
+
+
+def test_修复_装配方式不再是可自行调整的参数_改了要用户确认_缺省和显式fuse视为相同():
+    asm_args = assembly_plan("fuse", 1)["steps"][4]["arguments"]
+    base = {"diagnosis": "d", "strategy": "parameter", "can_auto_repair": True, "needs_user": False, "actions": []}
+
+    def check(original: dict[str, Any], retry: dict[str, Any]) -> dict[str, Any]:
+        failed = {"step_id": "asm", "tool": "cad_assemble", "arguments": original}
+        out = check_repair({**base, "retry_step": {"step_id": "asm", "arguments": retry}}, failed_step=failed, document=DOC)
+        return out
+
+    # fuse -> compound：要用户确认，原因里写明实体数会变
+    out = check(asm_args, {**asm_args, "mode": "compound"})
+    assert out["errors"] == []
+    assert out["repair"]["needs_user"] is True
+    assert any("fuse" in r and "compound" in r and "实体数" in r for r in out["repair"]["reasons"])
+
+    # compound -> fuse 同样要确认
+    compound = {**asm_args, "mode": "compound"}
+    assert check(compound, asm_args)["repair"]["needs_user"] is True
+
+    # 原来没写 mode（缺省就是 fuse），改成显式 fuse 不算改动：要变的是别的参数时才会有原因
+    no_mode = {k: v for k, v in asm_args.items() if k != "mode"}
+    explicit = check(no_mode, {**asm_args, "mode": "fuse", "assembly_name": "Asm2"})
+    assert not any("装配方式" in r for r in explicit["repair"]["reasons"])
+
+
+
+@arun
+async def test_修复_装配方式改了_同意后回写_实体数期望按新计划重算():
+    t = await setup(assembly_plan("fuse", 1))
+    for step in assembly_plan("fuse", 1)["steps"][:5]:
+        t.fc.done_step(step)
+    fail_id = t.fc.fail("cad_validate", assembly_plan("fuse", 1)["steps"][5]["arguments"], "几何检查未通过：实体数量 3，期望 1")
+    assert (await t.sync()).job["state"] == "FAILED"
+
+    new_args = {**assembly_plan("fuse", 1)["steps"][4]["arguments"], "mode": "compound"}
+    entry = repair_entry(step_id="asm", needs_user=True, retry_step={"step_id": "asm", "arguments": new_args})
+    await start_repair(t.repo, t.job_id, entry, baseline=[fail_id])
+    # 还没同意：计划原样，提示要求先问用户
+    job = await t.load()
+    assert job["plan"]["steps"][4]["arguments"]["mode"] == "fuse"
+    assert job["plan"]["steps"][5]["arguments"]["expect_solids"] == 1
+    assert "ask_user" in (await t.status())["hint"]
+    assert "cad_approve_repair" in (await t.status())["hint"]
+
+    done = await approve_repair(t.repo, t.job_id, "同意改成 compound")
+    assert done["step_id"] == "asm"
+    assert done["notes"] == ["装配方式 fuse -> compound，实体数期望 1 -> 3"]
+    plan = done["job"]["plan"]
+    assert plan["steps"][4]["arguments"] == new_args
+    assert plan["steps"][5]["arguments"]["expect_solids"] == 3
+    assert plan["validation"]["expect_solids"] == 3
+    logged = done["job"]["repair_log"][-1]
+    assert logged["approval_note"] == "同意改成 compound" and logged["approved_at"]
+    assert "ask_user" not in (await t.status())["hint"]  # 同意之后改为提示执行
+
+    # 按新参数重做 asm，仍然是计划里的 asm 步骤，校验作废回到待做
+    t.fc.done("cad_assemble", new_args)
+    r = await t.sync()
+    assert [row["status"] for row in r.derived.rows if row["step_id"] == "asm"] == ["COMPLETED"]
+    assert r.job["state"] == "VALIDATING"
+
+
+@arun
+async def test_修复_改成fuse时实体数推算不出来_期望保持原值并写明():
+    t = await setup(assembly_plan("compound", 3))
+    for step in assembly_plan("compound", 3)["steps"][:5]:
+        t.fc.done_step(step)
+    fail_id = t.fc.fail("cad_validate", assembly_plan("compound", 3)["steps"][5]["arguments"], "几何检查未通过：实体数量 1，期望 3")
+    await t.sync()
+    new_args = {**assembly_plan("compound", 3)["steps"][4]["arguments"], "mode": "fuse"}
+    await start_repair(
+        t.repo, t.job_id, repair_entry(step_id="asm", needs_user=True, retry_step={"step_id": "asm", "arguments": new_args}), baseline=[fail_id]
+    )
+    done = await approve_repair(t.repo, t.job_id)
+    assert done["job"]["plan"]["steps"][5]["arguments"]["expect_solids"] == 3, "不悄悄放宽，也不删除"
+    assert len(done["notes"]) == 1 and "推算不出来" in done["notes"][0] and "期望 3" in done["notes"][0]
+
+
+@arun
+async def test_同意修复_状态不对_方案不需要确认_重复同意都被拒绝_不改计划():
+    # 不在 REPAIRING
+    t, fail_id = await failed_blade_task()
+    with pytest.raises(JobError, match="REPAIRING"):
+        await approve_repair(t.repo, t.job_id)
+
+    # 方案不需要确认：不能用同意来改计划
+    await start_repair(t.repo, t.job_id, repair_entry(), baseline=[fail_id])
+    after_start = (await t.load())["plan"]
+    with pytest.raises(JobError, match="不需要用户确认"):
+        await approve_repair(t.repo, t.job_id)
+    assert (await t.load())["plan"] == after_start
+
+    # 需要确认的方案：同意一次之后不能再同意
+    t2, fail_id2 = await failed_blade_task()
+    await start_repair(t2.repo, t2.job_id, repair_entry(needs_user=True), baseline=[fail_id2])
+    await approve_repair(t2.repo, t2.job_id)
+    with pytest.raises(JobError, match="已经记录过"):
+        await approve_repair(t2.repo, t2.job_id)
+
+
+@arun
+async def test_同意修复_方案没有重做步骤或步骤不在计划里_只记录同意不改计划():
+    t, fail_id = await failed_blade_task()
+    original = copy.deepcopy((await t.load())["plan"])
+    await start_repair(t.repo, t.job_id, repair_entry(needs_user=True, retry_step=None), baseline=[fail_id])
+    done = await approve_repair(t.repo, t.job_id, "好")
+    assert done["step_id"] is None and done["notes"] == []
+    assert done["job"]["plan"] == original
+    assert done["job"]["repair_log"][-1]["approved_at"]
+
+
+@arun
+async def test_同意修复_需要确认的方案写回的是用户同意的那一组参数_计划里其他步骤不变():
+    t, fail_id = await failed_blade_task()
+    original = copy.deepcopy((await t.load())["plan"])
+    retry = {**BLADE_ARGS, "tip_radius": 800}  # 用户给定的尺寸，要确认
+    await start_repair(t.repo, t.job_id, repair_entry(needs_user=True, retry_step={"step_id": "s2", "arguments": retry}), baseline=[fail_id])
+    assert (await t.load())["plan"] == original
+    done = await approve_repair(t.repo, t.job_id)
+    plan = done["job"]["plan"]
+    assert plan["steps"][1]["arguments"] == retry
+    assert [s for i, s in enumerate(plan["steps"]) if i != 1] == [s for i, s in enumerate(original["steps"]) if i != 1]
+    # 同意之前按 800 重做不会被认领，同意之后会（计划已经是 800）
+    t.fc.done("cad_create_blade", retry)
+    r = await t.sync()
+    assert [row["status"] for row in r.derived.rows if row["step_id"] == "s2"] == ["COMPLETED"]
+    assert r.job["state"] == "VALIDATING"
 
 
 @arun

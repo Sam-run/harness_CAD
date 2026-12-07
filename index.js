@@ -21,7 +21,7 @@ import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setKimiOptions } from './lib/kimi.js'
 import { makeSkillProvider, parseSkill } from './lib/skill-provider.js'
-import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeReviewPreview, makeReviewDecision } from './lib/tools.js'
+import { makeAnalyzeImage, makeConfirmDimensions, makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeApproveRepair, makeReviewPreview, makeReviewDecision } from './lib/tools.js'
 import { resolveFreecadDir } from './lib/freecad-store.js'
 import { syncActiveJobs } from './lib/progress.js'
 
@@ -62,6 +62,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(makeJobStatus({ dataDir, fcDir }))
   ctx.tools.register(makeListJobs({ dataDir }))
   ctx.tools.register(makeProposeRepair({ dataDir, fcDir }))
+  ctx.tools.register(makeApproveRepair({ dataDir, fcDir }))
   ctx.tools.register(makeReviewPreview({ dataDir, fcDir }))
   ctx.tools.register(makeReviewDecision({ dataDir, fcDir }))
 

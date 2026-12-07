@@ -6,7 +6,7 @@ DeepSeek Harness 插件：把文字和机械图片转换为可编辑的参数化
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs`；用户决定：`cad_review_decision` |
+| Preset 与 Node 工具 | `cordis.patch.yml`、`index.js`、`lib/` | Node，无依赖。Kimi 侧：`cad_analyze_image`、`cad_confirm_dimensions`、`cad_create_plan`、`cad_propose_repair`、`cad_review_preview`；进度侧：`cad_job_status`、`cad_list_jobs`；用户决定：`cad_review_decision`、`cad_approve_repair` |
 | 右侧结果页 | `client-src/`、`client.js`、`lib/result.js` | 浏览器端，见下文“右侧结果页”。`client.js` 是构建产物，已提交 |
 | Kimi 配置 | `config/model.yaml`、`~/.dsh/.env` | 变量名 `llm_url`、`llm_model`、`llm_key`，只有 Node 侧读取 |
 | 契约 | `contracts/` | MechanicalScene、CADPlan 的 JSON Schema，FreeCAD 工具参数契约 |
@@ -170,7 +170,7 @@ cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q   # Python �
 ## 执行进度与恢复
 
 Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 的任务目录（`<数据目录>/jobs/{queue,running,results,logs}`），
-按“同一工具且计划参数是任务入参的子集”把每个 FreeCAD 任务对应到 CADPlan 的步骤，推导出每步状态，并推进任务状态
+按“同一工具且计划参数是任务入参的子集”把每个 FreeCAD 任务对应到 CADPlan 的步骤（修复可以自行调整的参数 `TUNABLE_ARGUMENTS`，如 `root_chord`、`sections`，不参与比较：重做用了新值仍是这一步），推导出每步状态，并推进任务状态
 `MODELING → VALIDATING → REVIEWING → EXPORTING → COMPLETED`（`REVIEWING` 见下文“预览自评闸门”）。后台每 5 秒同步一次（`syncIntervalMs`，0 关闭），工具调用时也会同步。
 
 - 模型做完之后又改了模型（追加修改），旧的校验和导出标记为 `STALE`，任务回到 `VALIDATING`，不会误报完成。
@@ -179,7 +179,8 @@ Node 侧不依赖模型上报进度：`cad_job_status` 直接只读 FreeCAD MCP 
 - 分析或规划阶段失败时任务是 `FAILED` 且还没有计划，`cad_job_status` 的提示按失败位置指向该重做的一步（重新分析、先确认尺寸、或直接重新规划），不会让模型去调只能修建模步骤的 `cad_propose_repair`。
 - 重新规划（`cad_create_plan` 带 `replan: true`，或失败后重新规划）会清零当前计划的 `repairs`、`repair_log` 和 `progress`。清零之前，被替换的计划存进任务记录的 `plan_history`（最近 10 份：计划 ID、当时的失败步骤和错误、修复次数和方案、装配部件、校验期望），并和新计划比较，把装配部件的增减、实体数、外径、总长、容差和包含检查的变化写进返回文本（`changes`）。`cad_job_status` 和结果页清单里，`repairs` 只算当前计划，`replans` 是重新规划次数，`repairs_total` 是整个任务累计的修复次数，`earlier_plans` 是被替换计划的失败。
 - 修改参数（`cad_modify_component`）区分“值已写入”和“几何已更新”：改 `Params` 时返回 `bindings`（每个全局参数驱动了哪些组件属性）、`unbound`（只写进表格、没有组件引用的参数）和 `geometry_changed`（修改前后最终组件的实际对比）；改组件属性时返回 `readback`。属性名写错时错误里列出该组件可写的数值属性（只读、隐藏的不列），并指出常见的对应关系，例如创建工具的 `tip_radius` 对应属性 `TipRadius`。
-- 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望由代码判定为需要用户确认。Kimi 判断没有可行的自动修复时，任务保持 `FAILED`，不消耗修复次数，也不进入 `REPAIRING`（那个状态是在等一个要执行的方案），工具返回的文字要求停止并向用户报告。
+- 失败后 `cad_propose_repair` 让 Kimi 给出参数补丁，最多 3 次；改用户给定尺寸、改全局参数、覆盖文件、放宽校验期望、改装配方式（`mode`，它决定最终实体数）由代码判定为需要用户确认。
+- 修复方案的重做参数要写回计划，计划才和实际建模对得上：不需要确认的方案在开始修复时写回；需要确认的方案在用户同意、模型调用 `cad_approve_repair` 时写回，并在修复记录里留下同意的时间和原话。同意之前任务停在 `REPAIRING`，`cad_job_status` 的提示要求先问用户。装配方式变了，校验的期望实体数按新计划重新推算（compound 是各部件实体数之和）；改成 fuse 时实体数取决于几何，推算不出来，期望保持原值并写明，不悄悄放宽也不删除。Kimi 判断没有可行的自动修复时，任务保持 `FAILED`，不消耗修复次数，也不进入 `REPAIRING`（那个状态是在等一个要执行的方案），工具返回的文字要求停止并向用户报告。
 - `cad_create_plan` 在 `MODELING`、`VALIDATING`、`REVIEWING`、`EXPORTING`、`COMPLETED` 下沿用已有计划，不请求 Kimi；`FAILED`、`REPAIRING` 下会重新规划并清空进度，失败要走 `cad_propose_repair`。
 - 会话中断后 `cad_list_jobs` 找回任务，`cad_job_status` 给出真实进度和下一步。
 - Node 与 MCP 必须指向同一个数据目录，现在由代码核对，不再靠人记得：MCP 启动时在 `<数据目录>/instances/<pid>.json` 登记自己实际使用的目录（设备号和 inode），

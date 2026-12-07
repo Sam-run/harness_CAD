@@ -5,9 +5,9 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createJob, loadJob, updateJob, listJobs, statePath, mutateJob } from '../../lib/jobs.js'
-import { covers, deriveProgress, syncJob, syncActiveJobs, MAX_REPAIRS } from '../../lib/progress.js'
+import { covers, deriveProgress, syncJob, syncActiveJobs, startRepair, approveRepair, MAX_REPAIRS } from '../../lib/progress.js'
 import { readRecords, previewPath, resolveFreecadDir, verifyFreecadDir } from '../../lib/freecad-store.js'
-import { makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeReviewPreview, makeConfirmDimensions, makeAnalyzeImage, statusText } from '../../lib/tools.js'
+import { makeCreatePlan, makeJobStatus, makeListJobs, makeProposeRepair, makeApproveRepair, makeReviewPreview, makeConfirmDimensions, makeAnalyzeImage, statusText } from '../../lib/tools.js'
 import { checkRepair, checkReview } from '../../lib/contracts.js'
 import { FAKE_ENV, makeFetch, GOOD_SCENE, GOOD_PLAN, FAN_REQUEST, PNG_BYTES } from './helpers/fake-kimi.js'
 import { FakeFreecad } from './helpers/fake-freecad.js'
@@ -47,6 +47,15 @@ async function setup(plan = PLAN) {
 }
 
 const statuses = (derived) => Object.fromEntries(derived.rows.map((r) => [r.step_id, r.status]))
+
+test('covers：ignore 只对最外层生效，其余键仍然逐项比较', () => {
+  const ignore = new Set(['root_chord'])
+  assert.ok(covers({ a: 1, root_chord: 120 }, { a: 1, root_chord: 100 }, ignore))
+  assert.ok(covers({ a: 1, root_chord: 120 }, { a: 1 }, ignore), '忽略的键在入参里缺失也算覆盖')
+  assert.ok(!covers({ a: 1, root_chord: 120 }, { a: 2, root_chord: 120 }, ignore))
+  assert.ok(!covers({ p: { root_chord: 120 } }, { p: { root_chord: 100 } }, ignore), '嵌套里的同名键不忽略')
+  assert.ok(!covers({ root_chord: 120 }, { root_chord: 100 }), '默认不忽略任何键')
+})
 
 test('covers：计划参数是任务入参的子集，MCP 补的默认值不影响匹配', () => {
   assert.ok(covers({ a: 1, b: { c: 2 } }, { a: 1, b: { c: 2, d: 3 }, overwrite: false }))
@@ -642,6 +651,254 @@ test('修复成功：REPAIRING 下重做通过，状态继续推进并清掉 err
     assert.equal(r.job.state, 'VALIDATING')
     assert.equal(r.job.error, null)
     assert.equal(r.job.repairs, 1)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+
+// 装配计划：三个单实体部件。compound 时最终实体数是 3；fuse 时取决于几何，推算不出来
+function assemblyPlan(mode, expectSolids) {
+  const prim = (name) => ({ step_id: `p_${name}`, tool: 'cad_create_primitive', arguments: { document: DOC, component_name: name, primitive_type: 'cylinder', parameters: { radius: 5, height: 10 } }, depends_on: ['s1'] })
+  return {
+    ...GOOD_PLAN,
+    steps: [
+      PLAN.steps[0],
+      prim('A'), prim('B'), prim('C'),
+      { step_id: 'asm', tool: 'cad_assemble', arguments: { document: DOC, assembly_name: 'Asm', components: ['A', 'B', 'C'], mode }, depends_on: ['p_A', 'p_B', 'p_C'] },
+      { step_id: 'val', tool: 'cad_validate', arguments: { document: DOC, component_name: 'Asm', expect_solids: expectSolids }, depends_on: ['asm'] },
+    ],
+    validation: { expect_solids: expectSolids },
+  }
+}
+
+// 装配计划跑到校验失败：返回任务和失败的 FreeCAD 任务 ID
+async function failedAssembly(mode, expectSolids) {
+  const plan = assemblyPlan(mode, expectSolids)
+  const t = await setup(plan)
+  for (const step of plan.steps.slice(0, 5)) await t.fc.doneStep(step)
+  const failId = await t.fc.fail('cad_validate', plan.steps[5].arguments, `几何检查未通过：实体数量 ${mode === 'fuse' ? 3 : 1}，期望 ${expectSolids}`)
+  await t.sync()
+  return { t, plan, failId }
+}
+
+// 修复允许调 root_chord、tip_chord、thickness_ratio，它们在 cad_create_blade 里都是必填，计划一定写了值。
+// 重做用了新值，记录和计划步骤的参数就不再相等；认领不上，s2 一直是 FAILED，任务卡在 REPAIRING
+test('修复成功：重做改了计划里已写的参数（root_chord），重做被认领，校验作废后回到 VALIDATING', async () => {
+  const t = await failedJob()
+  try {
+    const retry = { ...BLADE_ARGS, root_chord: 100 } // 计划里是 120
+    const plan = { ...REPAIR, retry_step: { step_id: 's2', arguments: retry } }
+    await withGateway([JSON.stringify(plan)], () => makeProposeRepair({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId }, {}))
+    await t.fc.done('cad_create_blade', retry)
+    const r = await t.sync()
+    assert.deepEqual(r.derived.rows.filter((row) => row.step_id === 's2').map((row) => row.status), ['COMPLETED'], '重做没有被认领到 s2')
+    assert.deepEqual(r.derived.extra, [])
+    assert.equal(r.job.state, 'VALIDATING')
+    assert.equal(r.job.error, null)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('cad_propose_repair：不需要确认的方案把重做参数写回计划，需要确认的不动计划', async () => {
+  const retry = { ...BLADE_ARGS, root_chord: 100 }
+  const propose = async (t, plan) => withGateway([JSON.stringify(plan)], () => makeProposeRepair({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId }, {}))
+
+  const t1 = await failedJob()
+  const t2 = await failedJob()
+  try {
+    const original = (await t1.load()).plan
+    // 方案要用户确认：还没获批，计划保持原样
+    const asked = await propose(t1, { ...REPAIR, needs_user: true, user_question: '要改叶根弦长吗？', retry_step: { step_id: 's2', arguments: retry } })
+    assert.equal(asked.ok, true, asked.error)
+    assert.deepEqual((await t1.load()).plan, original)
+
+    // 不需要确认：s2 改成重做用的参数，其他步骤不变
+    const done = await propose(t2, { ...REPAIR, retry_step: { step_id: 's2', arguments: retry } })
+    assert.equal(done.ok, true, done.error)
+    const plan = (await t2.load()).plan
+    assert.deepEqual(plan.steps[1].arguments, retry)
+    assert.deepEqual(plan.steps.filter((_, i) => i !== 1), original.steps.filter((_, i) => i !== 1))
+  } finally {
+    await Promise.all([t1.cleanup(), t2.cleanup()])
+  }
+})
+
+test('修复：方案里的步骤不在计划里，计划保持原样也不报错', async () => {
+  const t = await failedJob()
+  try {
+    const original = (await t.load()).plan
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 's2', retry_step: { step_id: 's99', arguments: BLADE_ARGS } }, [])
+    assert.deepEqual((await t.load()).plan, original)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('修复：不在可调名单里的参数（tip_radius）改了，重做不被认领，不会绕过用户确认', async () => {
+  const t = await failedJob()
+  try {
+    const failId = (await t.load()).progress.s2.fc_job_id // 修复开始前已经失败的那次任务
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 's2' }, [failId])
+    await t.fc.done('cad_create_blade', { ...BLADE_ARGS, tip_radius: 800 })
+    const r = await t.sync()
+    assert.deepEqual(r.derived.rows.filter((row) => row.step_id === 's2').map((row) => row.status), ['FAILED'])
+    assert.equal(r.derived.extra.length, 1)
+    assert.equal(r.job.state, 'REPAIRING')
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('修复：认领放宽可调参数，方案没写回计划时重做也被认领', async () => {
+  const t = await failedJob()
+  try {
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 's2', needs_user: true }, []) // 不写回
+    assert.equal((await t.load()).plan.steps[1].arguments.root_chord, 120)
+    await t.fc.done('cad_create_blade', { ...BLADE_ARGS, root_chord: 100 })
+    const r = await t.sync()
+    assert.deepEqual(r.derived.rows.filter((row) => row.step_id === 's2').map((row) => row.status), ['COMPLETED'])
+    assert.equal(r.job.state, 'VALIDATING')
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('checkRepair：装配方式改了要用户确认，缺省和显式 fuse 视为相同', () => {
+  const asmArgs = assemblyPlan('fuse', 1).steps[4].arguments
+  const check = (original, retry) => checkRepair(
+    { diagnosis: 'd', strategy: 'parameter', can_auto_repair: true, needs_user: false, actions: [], retry_step: { step_id: 'asm', arguments: retry } },
+    { failedStep: { step_id: 'asm', tool: 'cad_assemble', arguments: original }, document: DOC },
+  )
+  const out = check(asmArgs, { ...asmArgs, mode: 'compound' })
+  assert.deepEqual(out.errors, [])
+  assert.equal(out.repair.needs_user, true)
+  assert.ok(out.repair.reasons.some((r) => r.includes('fuse') && r.includes('compound') && r.includes('实体数')))
+  assert.equal(check({ ...asmArgs, mode: 'compound' }, asmArgs).repair.needs_user, true)
+  const { mode: _drop, ...noMode } = asmArgs
+  const explicit = check(noMode, { ...asmArgs, mode: 'fuse', assembly_name: 'Asm2' })
+  assert.ok(!explicit.repair.reasons.some((r) => r.includes('装配方式')))
+})
+
+test('装配方式改了：同意后回写，实体数期望按新计划重算；同意之前计划不动，提示要先问用户', async () => {
+  const { t, plan, failId } = await failedAssembly('fuse', 1)
+  try {
+    const newArgs = { ...plan.steps[4].arguments, mode: 'compound' }
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 'asm', needs_user: true, retry_step: { step_id: 'asm', arguments: newArgs } }, [failId])
+    const before = await t.load()
+    assert.equal(before.plan.steps[4].arguments.mode, 'fuse')
+    assert.equal(before.plan.steps[5].arguments.expect_solids, 1)
+    const status = await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })
+    assert.match(status.hint, /ask_user/)
+    assert.match(status.hint, /cad_approve_repair/)
+
+    const done = await approveRepair(t.dataDir, t.jobId, '同意改成 compound')
+    assert.equal(done.step_id, 'asm')
+    assert.deepEqual(done.notes, ['装配方式 fuse -> compound，实体数期望 1 -> 3'])
+    assert.deepEqual(done.job.plan.steps[4].arguments, newArgs)
+    assert.equal(done.job.plan.steps[5].arguments.expect_solids, 3)
+    assert.equal(done.job.plan.validation.expect_solids, 3)
+    const logged = done.job.repair_log.at(-1)
+    assert.equal(logged.approval_note, '同意改成 compound')
+    assert.ok(logged.approved_at)
+    assert.doesNotMatch((await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })).hint, /ask_user/)
+
+    // 按新参数重做 asm，仍然是计划里的 asm 步骤
+    await t.fc.done('cad_assemble', newArgs)
+    const r = await t.sync()
+    assert.deepEqual(r.derived.rows.filter((row) => row.step_id === 'asm').map((row) => row.status), ['COMPLETED'])
+    assert.equal(r.job.state, 'VALIDATING')
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('装配方式改成 fuse：实体数推算不出来，期望保持原值并写明，不悄悄放宽', async () => {
+  const { t, plan, failId } = await failedAssembly('compound', 3)
+  try {
+    const newArgs = { ...plan.steps[4].arguments, mode: 'fuse' }
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 'asm', needs_user: true, retry_step: { step_id: 'asm', arguments: newArgs } }, [failId])
+    const done = await approveRepair(t.dataDir, t.jobId)
+    assert.equal(done.job.plan.steps[5].arguments.expect_solids, 3)
+    assert.equal(done.notes.length, 1)
+    assert.match(done.notes[0], /推算不出来/)
+    assert.match(done.notes[0], /期望 3/)
+  } finally {
+    await t.cleanup()
+  }
+})
+
+test('同意修复：状态不对、方案不需要确认、重复同意都被拒绝，不改计划', async () => {
+  const t = await failedJob()
+  const t2 = await failedJob()
+  try {
+    // 不在 REPAIRING
+    await assert.rejects(() => approveRepair(t.dataDir, t.jobId), /REPAIRING/)
+    // 方案不需要确认：不能用同意来改计划
+    const failId = (await t.load()).progress.s2.fc_job_id
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 's2' }, [failId])
+    const afterStart = (await t.load()).plan
+    await assert.rejects(() => approveRepair(t.dataDir, t.jobId), /不需要用户确认/)
+    assert.deepEqual((await t.load()).plan, afterStart)
+    // 需要确认的方案：同意一次之后不能再同意
+    const failId2 = (await t2.load()).progress.s2.fc_job_id
+    await startRepair(t2.dataDir, t2.jobId, { ...REPAIR, step_id: 's2', needs_user: true }, [failId2])
+    await approveRepair(t2.dataDir, t2.jobId)
+    await assert.rejects(() => approveRepair(t2.dataDir, t2.jobId), /已经记录过/)
+  } finally {
+    await Promise.all([t.cleanup(), t2.cleanup()])
+  }
+})
+
+test('同意修复：方案没有重做步骤，只记录同意不改计划；需要确认的方案写回的是同意的那一组参数', async () => {
+  const t = await failedJob()
+  const t2 = await failedJob()
+  try {
+    const original = (await t.load()).plan
+    const failId = (await t.load()).progress.s2.fc_job_id
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 's2', needs_user: true, retry_step: null }, [failId])
+    const done = await approveRepair(t.dataDir, t.jobId, '好')
+    assert.equal(done.step_id, null)
+    assert.deepEqual(done.notes, [])
+    assert.deepEqual(done.job.plan, original)
+    assert.ok(done.job.repair_log.at(-1).approved_at)
+
+    const retry = { ...BLADE_ARGS, tip_radius: 800 } // 用户给定的尺寸，要确认
+    const original2 = (await t2.load()).plan
+    const failId2 = (await t2.load()).progress.s2.fc_job_id
+    await startRepair(t2.dataDir, t2.jobId, { ...REPAIR, step_id: 's2', needs_user: true, retry_step: { step_id: 's2', arguments: retry } }, [failId2])
+    assert.deepEqual((await t2.load()).plan, original2)
+    const done2 = await approveRepair(t2.dataDir, t2.jobId)
+    assert.deepEqual(done2.job.plan.steps[1].arguments, retry)
+    assert.deepEqual(done2.job.plan.steps.filter((_, i) => i !== 1), original2.steps.filter((_, i) => i !== 1))
+    await t2.fc.done('cad_create_blade', retry)
+    const r = await t2.sync()
+    assert.deepEqual(r.derived.rows.filter((row) => row.step_id === 's2').map((row) => row.status), ['COMPLETED'])
+    assert.equal(r.job.state, 'VALIDATING')
+  } finally {
+    await Promise.all([t.cleanup(), t2.cleanup()])
+  }
+})
+
+test('cad_approve_repair：用户同意后写回计划，返回里写明调整；状态不对时返回错误而不是抛异常', async () => {
+  const { t, plan, failId } = await failedAssembly('fuse', 1)
+  try {
+    const approve = makeApproveRepair({ dataDir: t.dataDir, fcDir: t.fc.root })
+    const early = await approve.execute({ job_id: t.jobId }, {})
+    assert.equal(early.ok, false)
+    assert.match(early.error, /REPAIRING/)
+
+    const newArgs = { ...plan.steps[4].arguments, mode: 'compound' }
+    await startRepair(t.dataDir, t.jobId, { ...REPAIR, step_id: 'asm', needs_user: true, retry_step: { step_id: 'asm', arguments: newArgs } }, [failId])
+    const ok = await approve.execute({ job_id: t.jobId, note: '同意' }, {})
+    assert.equal(ok.ok, true, ok.error)
+    assert.equal(ok.step_id, 'asm')
+    assert.equal(ok.state, 'REPAIRING')
+    const text = approve.output.render({}, ok)[0].text
+    assert.match(text, /asm 的参数已改成方案里重做用的那一组/)
+    assert.match(text, /实体数期望 1 -> 3/)
+    assert.equal((await t.load()).plan.steps[5].arguments.expect_solids, 3)
   } finally {
     await t.cleanup()
   }
