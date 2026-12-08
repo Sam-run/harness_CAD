@@ -128,6 +128,9 @@ class FakeDb:
         if "FROM async_tasks" in query:
             # 启动恢复时读取异步任务；测试里没有已保存的任务。
             return []
+        if "FROM cad_versions" in query:
+            # 会话详情会带上对话式建模的版本；旧流程的测试里没有版本。
+            return []
         raise AssertionError(f"未处理的 fetch：{query[:60]}")
 
     async def execute(self, query: str, *args: Any) -> str:

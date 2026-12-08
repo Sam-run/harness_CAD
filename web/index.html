@@ -60,28 +60,15 @@
   .id-foot .id-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 12px; }
   .pop-item small.tail { margin-left: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-  .rail { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; }
-  .rail li { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--ink-3); font-size: 14px; }
-  .rail li[data-state="done"] { color: var(--ink); }
-  .rail li[data-state="active"] { color: var(--accent); font-weight: 600; font-size: 15px; }
-  .rail li[data-state="error"] { color: var(--bad); font-weight: 600; }
-  .rail .ic { font-size: 18px; }
-  .rail li[data-state="done"] .ic { color: var(--ok); }
-  .rail li[data-state="error"] .ic { color: var(--bad); }
-  .rail li[data-state="active"] .ic { color: var(--accent); }
-  .rail-dot { width: 16px; height: 16px; border: 2px solid #c4cad6; border-radius: 50%; flex: none; }
-  .rail li[data-state="active"] .rail-dot { border-color: var(--accent); position: relative; }
-  .rail li[data-state="active"] .rail-dot::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
-  .rail-line { width: clamp(20px, 4.5vw, 84px); height: 2px; margin: 0 12px; background: var(--line); flex: none; }
-  .rail-line[data-done="true"] { background: var(--accent); }
 
-  /* 主体：左侧叙述与决策，右侧结果 */
+  /* 主体：左侧对话，右侧结果 */
   .split { display: grid; grid-template-columns: minmax(380px, 40%) minmax(0, 1fr); min-height: 0; }
   .left { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
   .thread { flex: 1; min-height: 160px; overflow-y: auto; padding: 22px 24px 8px; }
   .thread-empty { margin: 18vh auto 0; max-width: 280px; text-align: center; color: var(--ink-3); }
   .thread-empty .ic { font-size: 28px; color: #b5bccb; margin-bottom: 8px; }
   .thread-empty b { display: block; margin-bottom: 4px; color: var(--ink-2); font-weight: 600; }
+
 
   .quote { margin: 0 0 20px; }
   .quote-label { margin-bottom: 6px; color: var(--ink-3); font-size: 13px; }
@@ -117,85 +104,6 @@
   .entry .md p { margin: 0 0 8px; }
   .entry.note { grid-template-columns: minmax(0, 1fr); color: var(--ink-3); font-size: 13px; }
 
-  /* 决策面板：全页面唯一的浮起元素 */
-  .dock-wrap { padding: 8px 16px 0; }
-  .dock { display: flex; flex-direction: column; max-height: min(52vh, 460px); border: 1px solid var(--accent-line); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 28px rgba(47, 98, 214, .10); overflow: hidden; }
-  .dock-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 12px; background: var(--accent-soft); }
-  .dock-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
-  .dock-head p { margin: 2px 0 0; color: var(--ink-2); font-size: 13px; }
-  .dock-ic { font-size: 22px; color: var(--accent); margin-top: 1px; }
-  .dock.ok .dock-head { background: var(--ok-soft); } .dock.ok .dock-ic { color: var(--ok); }
-  .dock.bad .dock-head { background: var(--bad-soft); } .dock.bad .dock-ic { color: var(--bad); }
-  .dock.warn .dock-head { background: var(--warn-soft); } .dock.warn .dock-ic { color: var(--warn); }
-  .limit-card { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: var(--warn-soft); font-size: 13px; color: var(--ink-2); }
-  .limit-card b { color: var(--warn); font-weight: 600; }
-  .limit-card ol { margin: 6px 0 0; padding-left: 20px; }
-  .limit-card li { margin: 3px 0; word-break: break-word; }
-  .layout-note { margin: 0; padding: 8px 0 6px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
-  .layout-note:first-child { border-top: 0; }
-  .layout-note.tail { color: var(--ink-3); font-size: 12px; }
-  .layout-note b { color: var(--warn); font-weight: 600; }
-  .fail-item { margin: 0; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
-  .fail-item:first-child { border-top: 0; }
-  .fail-hint { margin: 0; padding: 6px 0 2px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-3); }
-  .plan-steps { margin-top: 6px; border-top: 1px solid var(--line-soft); padding-top: 6px; }
-  .plan-steps summary { cursor: pointer; padding: 4px 0; color: var(--accent-strong); font-size: 13px; font-weight: 600; }
-  .step-list { max-height: 26vh; overflow-y: auto; margin: 4px 0 0; padding: 0; list-style: none; }
-  .step-row { display: grid; grid-template-columns: 22px 16px minmax(0, 1fr); gap: 6px; align-items: start; padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-2); }
-  .step-row:first-child { border-top: 0; }
-  .step-no { color: var(--ink-3); text-align: right; font-variant-numeric: tabular-nums; }
-  .step-mark { text-align: center; font-weight: 700; }
-  .step-detail { color: var(--ink-3); word-break: break-word; }
-  .step-note { display: block; margin-top: 1px; color: var(--ink-3); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
-  .step-row.done .step-mark { color: var(--ok); }
-  .step-row.failed { background: var(--bad-soft); border-radius: 6px; }
-  .step-row.failed .step-mark, .step-row.failed b { color: var(--bad); }
-  .step-row.cancelled { opacity: .55; }
-  .step-row.running .step-mark { color: var(--accent); }
-  .dock-body { flex: 1 1 auto; min-height: 0; padding: 4px 16px 6px; overflow-y: auto; }
-  .dock-head, .dock-foot { flex: none; }
-  .dock .step-list { max-height: none; overflow: visible; }
-  .dock-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 14px; }
-  .dock-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 13px; text-align: right; }
-  .dock-msg.error { color: var(--bad); }
-
-  .drow { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 118px 84px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line-soft); }
-  .drow.dhead { border-top: 0; padding: 8px 0 4px; color: var(--ink-3); font-size: 12px; }
-  .dname b { font-weight: 600; margin-right: 6px; }
-  .dname span, .dcand em { color: var(--ink-3); font-style: normal; }
-  .dcand { white-space: nowrap; }
-  .dinput { display: flex; align-items: center; height: 34px; padding: 0 8px; border: 1px solid #d5dae4; border-radius: 8px; background: var(--surface); }
-  .dinput:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(59, 115, 236, .15); }
-  .dinput input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; -moz-appearance: textfield; }
-  .dinput input::-webkit-outer-spin-button, .dinput input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-  .dinput span { color: var(--ink-3); font-size: 12px; margin-left: 4px; }
-  .chip-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 30px; border: 1px solid #d5dae4; border-radius: 15px; background: var(--surface); color: var(--ink-2); font-size: 13px; }
-  .chip-btn:hover:not(:disabled) { border-color: var(--ok); color: var(--ok); }
-  .chip-btn[aria-pressed="true"] { border-color: transparent; background: var(--ok-soft); color: var(--ok); font-weight: 600; }
-  .chip-btn:disabled { opacity: .45; }
-
-  .env { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--stage); }
-  .env-title { margin: 0 0 6px; font-size: 13px; color: var(--ink-2); }
-  .env-title b { color: var(--ink); font-weight: 600; }
-  .env-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .env-row .dinput { width: 112px; flex: none; background: var(--surface); }
-  .env-row label { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; }
-  .env-hint { margin: 6px 0 0; color: var(--ink-3); font-size: 12px; }
-  .drow .dact { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
-  .mini-link { padding: 0; border: 0; background: none; color: var(--accent-strong); font-size: 12px; text-align: center; }
-  .mini-link:hover:not(:disabled) { text-decoration: underline; }
-  .mini-link:disabled { color: var(--ink-3); opacity: .6; }
-  .q { padding: 10px 0; border-top: 1px solid var(--line-soft); }
-  .q:first-child { border-top: 0; }
-  .q-text { font-weight: 600; }
-  .q-meta { margin: 2px 0 8px; color: var(--ink-3); font-size: 13px; }
-  .q-opts { display: flex; gap: 8px; }
-  .links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 0 4px; color: var(--ink-3); font-size: 13px; }
-  .links a { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink-2); text-decoration: none; }
-  .links a:hover { border-color: var(--accent); color: var(--accent); }
-  .bar { position: relative; height: 4px; margin: 14px 0 10px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
-  .bar-run::after { content: ""; position: absolute; inset: 0 auto 0 -35%; width: 35%; border-radius: 2px; background: var(--accent); animation: slide 1.4s ease-in-out infinite; }
-  @keyframes slide { to { left: 100%; } }
 
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border: 1px solid #d5dae4; border-radius: 8px; background: var(--surface); color: var(--ink); white-space: nowrap; }
   .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-strong); }
@@ -254,6 +162,7 @@
   .lightbox { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgba(15, 20, 30, .82); cursor: zoom-out; }
   .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; background: #fff; }
 
+
   /* 右侧：结果 */
   .right { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 28px 32px; }
   .rhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
@@ -295,15 +204,63 @@
   .part-eye { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font-size: 18px; }
   .part-eye:hover { background: #e4e8f0; }
 
+  /* 对话流：工具运行行、版本行 */
+  .tool { margin: 0 0 6px 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 13px; }
+  .tool > summary { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; color: var(--ink-2); list-style: none; }
+  .tool > summary::-webkit-details-marker { display: none; }
+  .tool > summary .ic { font-size: 16px; }
+  .tool[data-state="ok"] > summary .ic { color: var(--ok); }
+  .tool[data-state="fail"] > summary .ic { color: var(--bad); }
+  .tool[data-state="running"] > summary .ic { color: var(--accent); }
+  .tool-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-body { padding: 0 12px 10px; }
+  .tool-body pre { max-height: 240px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--line-soft); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
+  .tool-body pre.err { color: var(--bad); white-space: pre-wrap; word-break: break-word; }
+  .vrow { display: flex; align-items: center; gap: 8px; width: calc(100% - 40px); margin: 4px 0 10px 40px; padding: 8px 12px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; text-align: left; }
+  .vrow:hover { border-color: var(--accent); }
+  .vrow[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .vrow .ic { font-size: 16px; }
+  .entry.pending .eicon { background: var(--line-soft); color: var(--ink-3); }
+
+  /* 输入框：停止按钮 */
+  .send.stop { background: var(--bad); }
+
+  /* 右侧：版本栏、下载、原图对照、变化标注 */
+  .rtools { display: flex; align-items: center; gap: 8px; flex: none; }
+  .btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
+  .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+  .dl { position: relative; }
+  .dl-pop { left: auto; right: 0; width: 220px; }
+  .dl-pop a { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; color: var(--ink); text-decoration: none; }
+  .dl-pop a:hover { background: var(--line-soft); }
+  .dl-pop a small { margin-left: auto; color: var(--ink-3); }
+  .vbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .vchip { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .vchip:hover { border-color: var(--accent); color: var(--accent-strong); }
+  .vchip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
+  .vchip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .vbar-note { margin-left: 8px; color: var(--ink-3); font-size: 13px; }
+  .ref { position: absolute; top: 0; bottom: 0; left: 0; width: 40%; display: grid; place-items: center; padding: 12px; background: #fff; border-right: 1px solid var(--line); }
+  .ref img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .stage.split .viewer-host { left: 40%; }
+  .tag { flex: none; padding: 1px 8px; border-radius: 10px; background: var(--line-soft); color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+  .tag.mod { background: var(--warn-soft); color: var(--warn); }
+  .tag.add { background: var(--ok-soft); color: var(--ok); }
+  .tag.ren { background: var(--accent-soft); color: var(--accent-strong); }
+  .part.removed { cursor: default; }
+  .part.removed .part-name { color: #aab1c0; text-decoration: line-through; }
+  .tag.del { background: var(--bad-soft); color: var(--bad); }
+  .parts-note { margin: 4px 0 0; color: var(--ink-3); font-size: 12px; }
+
   @media (max-width: 1000px) {
     body { display: block; height: auto; }
     .top { height: 56px; padding: 0 16px; grid-template-columns: 1fr; }
-    .rail { display: none; }
     .split { display: block; }
     .left { min-height: 80vh; border-right: 0; border-bottom: 1px solid var(--line); }
     .thread { min-height: 40vh; }
     .right { overflow: visible; padding: 20px 16px 32px; }
   }
+
 </style>
 </head>
 <body>
@@ -321,27 +278,25 @@
       <div class="pop" id="sessPop" hidden></div>
     </div>
     <div class="sess">
-      <button type="button" class="sess-btn" id="btnIds" aria-haspopup="true" aria-expanded="false" title="会话和任务 ID">
+      <button type="button" class="sess-btn" id="btnIds" aria-haspopup="true" aria-expanded="false" title="会话 ID">
         <span>ID</span>
         <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-caret-down"></use></svg>
       </button>
       <div class="pop pop-ids" id="idsPop" hidden></div>
     </div>
   </div>
-  <ol class="rail" id="rail" aria-label="建模阶段"></ol>
   <div></div>
 </header>
 
 <div class="split">
   <section class="left" aria-label="对话">
     <div class="thread" id="thread"></div>
-    <div class="dock-wrap" id="dockWrap"></div>
     <form class="composer" id="composer" autocomplete="off">
       <div class="meteors" id="meteors" aria-hidden="true"></div>
       <div class="meteor-rim" id="meteorRim" aria-hidden="true"></div>
       <div class="attach-list" id="attachList" hidden></div>
       <div class="composer-row">
-        <button type="button" class="icon-btn" id="btnAttach" aria-label="上传机械图" title="上传机械图"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-paperclip"></use></svg></button>
+        <button type="button" class="icon-btn" id="btnAttach" aria-label="上传图片" title="上传图片"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-paperclip"></use></svg></button>
         <input type="file" id="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
         <textarea id="text" rows="1" aria-label="消息"></textarea>
         <button type="submit" class="send" id="btnSend" aria-label="发送" disabled><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrow-up"></use></svg></button>
@@ -355,10 +310,18 @@
         <h1 id="rTitle">新会话</h1>
         <p id="rDesc"></p>
       </div>
-      <span class="status" id="rStatus" hidden></span>
+      <div class="rtools">
+        <span class="status" id="rStatus" hidden></span>
+        <button type="button" class="btn small" id="btnRef" aria-pressed="false" hidden>原图对照</button>
+        <div class="dl" id="dlWrap" hidden>
+          <button type="button" class="btn small" id="btnDl" aria-haspopup="true" aria-expanded="false"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-download-simple"></use></svg>下载</button>
+          <div class="pop dl-pop" id="dlPop" hidden></div>
+        </div>
+      </div>
     </div>
 
     <div class="stage" id="stage">
+      <div class="ref" id="refBox" hidden><img id="refImg" alt="原图"></div>
       <div class="viewer-host" id="viewerHost"></div>
       <div class="stage-empty" id="stageEmpty">
         <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-cube-transparent"></use></svg>
@@ -380,9 +343,12 @@
       </div>
     </div>
 
+    <div class="vbar" id="vbar" hidden></div>
+
     <div class="parts">
       <div class="parts-head"><h2>组成部分</h2><span id="partsCount"></span></div>
       <ul id="partsList"></ul>
+      <p class="parts-note" id="partsNote" hidden></p>
     </div>
   </section>
 </div>
@@ -406,41 +372,19 @@
 <script>
 (() => {
   'use strict';
-  const POLL_MS = 2000;
   const $ = (id) => document.getElementById(id);
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="/static/icons.svg#i-${name}"></use></svg>`;
+  const MAX_IMAGES = 6;
+  const FORMAT_LABELS = { GLB: ['GLB', '网页预览用'], STEP: ['STEP', '通用 CAD 格式'], STL: ['STL', '3D 打印'], FCStd: ['FCStd', 'FreeCAD 工程'] };
 
-  // 尺寸名与工具名的中文说明。未收录的名字原样显示。
-  const DIM_LABELS = {
-    length: '长度', axial_length: '轴向长度', total_axial_length: '总轴向长度', overall_length: '总长',
-    diameter: '直径', outer_diameter: '外径', inner_diameter: '内径', base_diameter: '底部直径', hub_diameter: '轮毂直径',
-    fan_diameter: '风扇外径', overall_diameter: '总外径', maximum_outer_diameter: '最大外径', max_casing_diameter: '机匣最大外径',
-    wall_thickness: '壁厚', thickness: '厚度', height: '高度', width: '宽度', depth: '深度', projection: '凸出量',
-    radius: '半径', window_angle: '窗口角度',
-    twist_angle: '扭转角', root_chord: '根部弦长', tip_chord: '梢部弦长', count: '数量', blade_count: '叶片数',
-    segment_count: '段数', stage_spacing: '级间距', spacing: '间距',
-  };
-  const UNIT_LABELS = { mm: 'mm', deg: '°', count: '个' };
-  const TOOL_LABELS = {
-    cad_create_document: '创建文档', cad_create_primitive: '创建基本体', cad_create_sweep: '沿路径扫掠', cad_create_blade: '创建叶片',
-    cad_create_pattern: '圆周阵列', cad_create_linear_pattern: '线性阵列', cad_assemble: '装配',
-    cad_modify_component: '修改参数', cad_move_component: '移动部件', cad_rotate_component: '旋转部件', cad_validate: '校验',
-    cad_export: '导出', cad_render_preview: '渲染预览',
-  };
-  const STAGES = ['需求', '尺寸', '规划', '建模', '自评'];
-
-  // 页面状态。epoch 在切换会话时加一，旧会话里还在跑的轮询据此自行退出。
+  // 页面状态。epoch 在切换会话时加一，旧会话里还在跑的请求据此自行退出。
   const S = {
-    epoch: 0, sessionId: null, sessions: [], messages: [], scenes: [],
-    analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
-    waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-    plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [],
-    viewer: null, modelState: '',
-    layoutWarnings: [],
-    queueAhead: null,
-    envelope: { length: '', width: '', height: '' },
-    limitsPending: false,
+    epoch: 0, sessionId: null, sessions: [], messages: [], versions: [], currentVersion: null, viewing: null,
+    // 进行中的一轮：{ id, items, running, lastSeq, controller }。items 按事件顺序累积，渲染时原样展开。
+    turn: null, localUser: null, notices: [], activity: null,
+    attach: [], expanded: new Set(), refOpen: false,
+    viewer: null, modelState: '', loadToken: 0, stickBottom: false, followThread: false, retryUpload: null,
   };
 
   // ───────────── 基础工具 ─────────────
@@ -459,21 +403,8 @@
     return data;
   }
 
-  async function pollUntilDone(poll, epoch, onProgress) {
-    for (;;) {
-      const result = await poll();
-      if (epoch !== S.epoch) return null;
-      if (result.status === 'completed' || result.status === 'failed') return result;
-      if (onProgress) onProgress(result);
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      if (epoch !== S.epoch) return null;
-    }
-  }
-
-  function toTime(iso) {
-    return new Date(String(iso).replace(/(\.\d{3})\d+/, '$1')).getTime();
-  }
-
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  function toTime(iso) { return new Date(String(iso).replace(/(\.\d{3})\d+/, '$1')).getTime(); }
   function fmtTime(ms) {
     const date = new Date(ms);
     const hm = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -481,252 +412,15 @@
     return `${date.getMonth() + 1}月${date.getDate()}日 ${hm}`;
   }
 
-  function fmtElapsed(ms) {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-  }
+  const running = () => !!(S.turn && S.turn.running);
+  const versionOf = (n) => S.versions.find((v) => v.version === n) || null;
 
-  const isPending = (dim) => dim.source === 'estimated' || dim.source === 'unknown';
-  const dimKey = (dim) => `${dim.component_id}.${dim.name}`;
-  const currentScene = () => (S.scenes.length ? S.scenes[S.scenes.length - 1] : null);
-  const pendingOf = (scene) => (scene ? scene.dimensions.filter(isPending) : []);
-  const anyBusy = () => Object.values(S.busy).some(Boolean);
-
-  function componentLabel(scene, id) {
-    if (id === 'assembly') return '整机';
-    const comp = scene && scene.components.find((c) => c.id === id);
-    return comp ? comp.name : id;
-  }
-  // 整机尺寸名带前缀时按后缀翻译，例如 single_earphone_overall_height -> 整机高度。未收录的名字原样显示。
-  const OVERALL_SUFFIXES = { _overall_height: '整机高度', _overall_width: '整机宽度', _overall_depth: '整机深度' };
-  function dimLabel(dim) {
-    if (DIM_LABELS[dim.name]) return DIM_LABELS[dim.name];
-    const suffix = Object.keys(OVERALL_SUFFIXES).find((key) => String(dim.name).endsWith(key));
-    return suffix ? OVERALL_SUFFIXES[suffix] : dim.name;
-  }
-  const unitOf = (dim) => UNIT_LABELS[dim.unit] || dim.unit || '';
-  const valueText = (dim, value) => `${Number(value)}${dim.unit === 'deg' ? '°' : ` ${unitOf(dim)}`}`.trim();
-
-  function parseScene(content) {
-    try {
-      const value = JSON.parse(content);
-      if (value && Array.isArray(value.components) && Array.isArray(value.dimensions)) return value;
-    } catch (_) { /* 不是 Scene 的消息按普通文字处理 */ }
+  // 第一条带图的用户消息里的第一张图，作为“原图”。
+  function referenceUrl() {
+    for (const m of S.messages) {
+      if (m.role === 'user' && m.attachment_ids && m.attachment_ids.length) return `/api/sessions/${S.sessionId}/attachments/${m.attachment_ids[0]}`;
+    }
     return null;
-  }
-
-  function documentName() {
-    const plan = (S.build && S.build.plan) || S.plan;
-    const step = plan && plan.steps.find((s) => s.tool === 'cad_create_document');
-    const name = step && step.arguments && step.arguments.document;
-    if (name) return String(name).replace(/_[0-9a-f]{8}$/, '');
-    // 规划之前还没有文档名，从需求或分析摘要里找用户给的名字。
-    const scene = currentScene();
-    const firstUser = S.messages.find((m) => m.role === 'user');
-    const found = (firstUser && firstUser.content.match(/文档名[\s:：]*([A-Za-z][A-Za-z0-9_]{0,63})/))
-      || (scene && scene.summary && scene.summary.match(/名为\s*([A-Za-z][A-Za-z0-9_]{0,63})/));
-    return found ? found[1] : '';
-  }
-
-  function addEvent(kind, title, text) {
-    S.events.push({ kind, title, text: text || '', at: Date.now(), after: S.messages.length });
-  }
-
-  function setActivity(label, detail) {
-    S.activity = { label, detail: detail || '', start: Date.now() };
-  }
-
-  // ───────────── 阶段推导 ─────────────
-
-  const gateOpen = () => ['passed', 'accepted', 'skipped'].includes(S.gate);
-
-  // 当前工具做不到或只能近似的部分（复盘 P1）。模型写了 limitations 就逐条列出；
-  // 没写但有外形不是基本体的组件（other）时，按组件各列一条；loft 是沿路径扫掠的弯曲件，能直接建，不算。与后端 app/services/limitations.py 同一口径。
-  function limitationItems(scene) {
-    if (!scene) return [];
-    const written = (scene.limitations || []).filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim());
-    if (written.length) return written;
-    return scene.components.filter((c) => c.geometry_type === 'other')
-      .map((c) => `${c.name || c.id} 的外形不是基本体（${c.geometry_type}），当前工具只能用圆柱、长方体等基本体近似`);
-  }
-  // 接受记录是会话里一条系统消息，内容与后端 accepted_message 一致。
-  const LIMITS_ACCEPTED_PREFIX = '用户已接受当前工具做不到的部分，按近似方案继续：';
-  function limitsAccepted(scene) {
-    const items = limitationItems(scene);
-    if (!items.length) return true;
-    const expected = LIMITS_ACCEPTED_PREFIX + items.join('；');
-    return S.messages.some((m) => m.role === 'system' && m.content === expected);
-  }
-
-  function phaseOf() {
-    if (S.busy.analyze) return 'analyzing';
-    if (!S.scenes.length) return 'idle';
-    if (S.busy.build) return 'building';
-    if (S.build) return S.build.status === 'completed' && S.build.ok ? 'built' : 'build-failed';
-    if (S.busy.plan) return 'planning';
-    if (S.plan) return 'ready-build';
-    if (pendingOf(currentScene()).length > 0) return S.waiting ? 'ask' : 'confirm';
-    if (!limitsAccepted(currentScene())) return 'limits';
-    return 'ready-plan';
-  }
-
-  function stageIndexOf(phase) {
-    switch (phase) {
-      case 'idle': case 'analyzing': return 0;
-      case 'confirm': case 'ask': case 'limits': return 1;
-      case 'ready-plan': case 'planning': return 2;
-      case 'ready-build': case 'building': case 'build-failed': return 3;
-      case 'built': return gateOpen() ? 5 : 4;
-      default: return 0;
-    }
-  }
-
-  const STATUS_OF = {
-    analyzing: ['分析中', ''], confirm: ['等待你确认', ''], ask: ['等待你确认', ''], limits: ['等待你确认', ''],
-    'ready-plan': ['待规划', ''], planning: ['规划中', ''], 'ready-build': ['待建模', ''],
-    building: ['建模中', ''], 'build-failed': ['建模未完成', 'bad'], built: ['已完成', 'ok'],
-  };
-
-  // ───────────── 渲染：阶段条与会话 ─────────────
-
-  function renderRail(phase) {
-    const current = stageIndexOf(phase);
-    const firstPending = S.scenes.length ? pendingOf(S.scenes[0]).length : 0;
-    const left = pendingOf(currentScene()).length;
-    const working = ['analyzing', 'planning', 'building'].includes(phase);
-    const failed = phase === 'build-failed';
-    const parts = [];
-    STAGES.forEach((name, index) => {
-      let state = index < current ? 'done' : index === current ? 'active' : 'todo';
-      if (failed && index === current) state = 'error';
-      let marker = '<span class="rail-dot"></span>';
-      if (state === 'done') marker = ic('check-circle-fill');
-      else if (state === 'error') marker = ic('warning-circle-fill');
-      else if (state === 'active' && working) marker = ic('circle-notch', 'spin');
-      let label = name;
-      if (index === 1 && state === 'active' && firstPending > 0) label = `${name} (${firstPending - left}/${firstPending})`;
-      if (index > 0) parts.push(`<li class="rail-line" role="presentation" data-done="${index <= current}"></li>`);
-      parts.push(`<li data-state="${state}"${state === 'active' ? ' aria-current="step"' : ''}>${marker}<span>${esc(label)}</span></li>`);
-    });
-    $('rail').innerHTML = parts.join('');
-  }
-
-  function renderSessions() {
-    const current = S.sessions.find((s) => s.id === S.sessionId);
-    $('sessTitle').textContent = (current && current.title) || '新会话';
-    const items = S.sessions.map((s) => `<div class="pop-row"><button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
-      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>` +
-      `<button type="button" class="pop-del" data-del="${esc(s.id)}" title="删除会话" aria-label="删除会话">${ic('trash')}</button></div>`);
-    $('sessPop').innerHTML = `<button type="button" class="pop-new" data-new="1">${ic('plus')}新建会话</button>` +
-      (items.length ? items.join('') : '<div class="pop-empty">还没有历史会话</div>');
-  }
-
-  // ───────────── 会话和任务 ID ─────────────
-
-  // 当前页面里已经产生的 ID。还没产生的不列出。刷新页面后任务 ID 不会恢复，只剩会话 ID。
-  function idEntries() {
-    const rows = [
-      ['会话', S.sessionId],
-      ['分析任务', S.analysisTaskId],
-      ['规划任务', S.planTaskId],
-      ['建模任务', S.buildTaskId],
-    ];
-    return rows.filter(([, id]) => typeof id === 'string' && id).map(([label, id]) => ({ label, id }));
-  }
-
-  function idsText(entries) {
-    return entries.map((e) => `${e.label}：${e.id}`).join('\n');
-  }
-
-  function idsHtml(entries, message) {
-    if (!entries.length) return '<div class="pop-empty">还没有会话。提交需求后这里会显示会话和任务 ID。</div>';
-    const rows = entries.map((e) => `<div class="id-row"><span>${esc(e.label)}</span><code title="${esc(e.id)}">${esc(e.id)}</code>` +
-      `<button type="button" class="id-copy" data-copy="${esc(e.id)}">复制</button></div>`).join('');
-    return `${rows}<div class="id-foot"><span class="id-msg" id="idMsg">${esc(message || '')}</span><button type="button" class="id-copy" data-copy-all="1">全部复制</button></div>`;
-  }
-
-  function renderIds(message) {
-    $('idsPop').innerHTML = idsHtml(idEntries(), message);
-    $('btnIds').disabled = !S.sessionId;
-  }
-
-  async function copyText(text, doneMessage) {
-    let message = doneMessage;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (_) {
-      message = '浏览器不允许写入剪贴板，请手动选择文字复制';
-    }
-    const slot = $('idMsg');
-    if (slot) slot.textContent = message;
-  }
-
-  // ───────────── 渲染：左侧叙述 ─────────────
-
-  function sceneEntries(scene, previous, at) {
-    if (!previous) {
-      const extra = [];
-      const limits = limitationItems(scene);
-      if (limits.length) extra.push(`当前工具做不到或只能近似的部分：\n${limits.map((t, i) => `${i + 1}. ${t}`).join('\n')}`);
-      const unknowns = (scene.unknowns || []).filter((t) => typeof t === 'string' && t.trim());
-      if (unknowns.length) extra.push(`还不能确定的信息：\n${unknowns.map((t, i) => `${i + 1}. ${t}`).join('\n')}`);
-      return [{ kind: 'done', title: `已分析：识别 ${scene.components.length} 个部件、${scene.dimensions.length} 项尺寸`, text: [scene.summary || '', ...extra].filter(Boolean).join('\n\n'), at }];
-    }
-    const changed = scene.dimensions.filter((dim) => {
-      const before = previous.dimensions.find((x) => dimKey(x) === dimKey(dim));
-      return before && isPending(before) && !isPending(dim);
-    });
-    if (!changed.length) return [{ kind: 'done', title: '已更新分析结果', text: '', at }];
-    const label = (dim) => `${componentLabel(scene, dim.component_id)} ${dimLabel(dim)} ${valueText(dim, dim.value)}`;
-    return [{
-      kind: 'done',
-      title: changed.length === 1 ? `已确认：${label(changed[0])}` : `已确认 ${changed.length} 项尺寸`,
-      text: changed.length === 1 ? '' : changed.map(label).join('；'),
-      at,
-    }];
-  }
-
-  function threadEntries(phase) {
-    const out = [];
-    const byAfter = new Map();
-    for (const event of S.events) {
-      if (!byAfter.has(event.after)) byAfter.set(event.after, []);
-      byAfter.get(event.after).push(event);
-    }
-    out.push(...(byAfter.get(0) || []));
-    let previousScene = null;
-    let firstUser = true;
-    S.messages.forEach((message, index) => {
-      const at = toTime(message.created_at);
-      if (message.role === 'user') {
-        out.push({ kind: 'quote', title: firstUser ? '用户需求' : '补充', text: message.content, at, images: (message.attachment_ids || []).map((id) => ({ url: `/api/sessions/${S.sessionId}/attachments/${id}`, state: 'done' })) });
-        firstUser = false;
-      } else if (message.role === 'assistant') {
-        const scene = parseScene(message.content);
-        if (scene) { out.push(...sceneEntries(scene, previousScene, at)); previousScene = scene; }
-        else out.push({ kind: 'agent', title: '', text: message.content, at });
-      } else if (!/^用户在页面确认了/.test(message.content)) {
-        out.push({ kind: 'note', title: '', text: message.content, at });
-      }
-      out.push(...(byAfter.get(index + 1) || []));
-    });
-    if (S.localUser) out.push({ kind: 'quote', title: S.scenes.length ? '补充' : '用户需求', text: S.localUser.text, at: S.localUser.at, images: S.localUser.images });
-    if (phase === 'limits') {
-      const n = limitationItems(currentScene()).length;
-      out.push({ kind: 'ask', title: `有 ${n} 条要求当前工具做不到`, text: '请在下面查看，并选择接受近似方案，或修改需求后重新分析。', at: Date.now() });
-    }
-    if (phase === 'confirm' || phase === 'ask') {
-      const scene = currentScene();
-      const pending = pendingOf(scene);
-      const first = S.scenes.length ? pendingOf(S.scenes[0]).length : pending.length;
-      out.push({
-        kind: 'ask',
-        title: `我需要你确认${pending.length < first ? '剩下 ' : ' '}${pending.length} 项尺寸`,
-        text: `这些尺寸是估算值，或需求里没有给出：${pending.map((d) => `${componentLabel(scene, d.component_id)} ${dimLabel(d)}`).join('、')}。`,
-        at: Date.now(),
-      });
-    }
-    return out;
   }
 
   // 轻量 Markdown：表格、列表、粗体、行内代码。先转义再加标签，不会注入 HTML。
@@ -767,7 +461,9 @@
     return out.join('');
   }
 
-  const ENTRY_ICONS = { agent: 'sparkle-fill', done: 'check-circle-fill', warn: 'warning-circle-fill', error: 'warning-circle-fill', ask: 'question-fill' };
+  // ───────────── 渲染：对话流 ─────────────
+
+  const VERSION_ICON = 'cube-fill';
 
   function quoteImages(images) {
     if (!images || !images.length) return '';
@@ -777,533 +473,278 @@
     return `<div class="quote-imgs${images.length > 1 ? ' multi' : ''}">${cells.join('')}</div>`;
   }
 
-  function renderThread(phase) {
-    const box = $('thread');
-    const nearBottom = S.stickBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    const entries = threadEntries(phase);
+  function quoteHtml(key, label, text, images) {
+    return `<div class="quote"><div class="quote-label">${esc(label)}</div>` +
+      `<div class="quote-text" data-key="${key}" data-open="${S.expanded.has(key)}" title="点击展开或收起">` +
+      quoteImages(images) +
+      (text ? `<div class="quote-clamp">${esc(text)}</div><div class="quote-more"></div>` : '') + '</div></div>';
+  }
+
+  function agentHtml(text, at, pending) {
+    return `<article class="entry${pending ? ' pending' : ''}"><span class="eicon">${ic(pending ? 'circle-notch' : 'sparkle-fill', pending ? 'spin' : '')}</span>` +
+      `<div><div class="ehead"><h3>Agent</h3>${at ? `<time>${esc(fmtTime(at))}</time>` : ''}</div>` +
+      `<div class="md">${text ? mdHtml(text) : ''}</div></div></article>`;
+  }
+
+  function versionRowHtml(n) {
+    const v = versionOf(n);
+    const label = `已生成 v${n}${v ? ` · ${Object.keys(v.parts || {}).length} 个零件` : ''}`;
+    return `<button type="button" class="vrow" data-version="${n}" aria-current="${S.viewing === n}">${ic(VERSION_ICON)}<span>${esc(label)}</span></button>`;
+  }
+
+  function toolHtml(item) {
+    const state = item.state;
+    const icon = state === 'running' ? 'circle-notch' : state === 'ok' ? 'check-circle-fill' : 'warning-circle-fill';
+    const key = `t-${item.callId}`;
+    let sum = `建模 · 第 ${item.n} 次`;
+    if (state === 'running') sum += ' · 运行中…';
+    else if (state === 'ok') {
+      const s = item.summary || {};
+      sum += ` · 成功${Number.isFinite(item.elapsed) ? ` · ${item.elapsed} 秒` : ''}${Number.isFinite(s.parts) ? ` · ${s.parts} 个零件` : ''}`;
+    } else sum += ` · 失败${Number.isFinite(item.elapsed) ? ` · ${item.elapsed} 秒` : ''}`;
+    const err = item.error ? `<pre class="err">${esc(item.error.message || item.error.type || '运行失败')}</pre>` : '';
+    return `<details class="tool" data-key="${key}" data-state="${state === 'running' ? 'running' : state === 'ok' ? 'ok' : 'fail'}"${S.expanded.has(key) ? ' open' : ''}>` +
+      `<summary>${ic(icon, state === 'running' ? 'spin' : '')}<span class="tool-sum">${esc(sum)}</span></summary>` +
+      `<div class="tool-body">${err}<pre>${esc(item.code || '')}</pre></div></details>`;
+  }
+
+  function threadHtml() {
     const html = [];
-    entries.forEach((entry, index) => {
-      if (entry.kind === 'quote') {
-        const key = `q${index}`;
-        html.push(`<div class="quote"><div class="quote-label">${esc(entry.title)}</div>` +
-          `<div class="quote-text" data-key="${key}" data-open="${S.expanded.has(key)}" title="点击展开或收起">` +
-          quoteImages(entry.images) +
-          `<div class="quote-clamp">${esc(entry.text)}</div><div class="quote-more"></div></div></div>`);
-      } else if (entry.kind === 'note') {
-        html.push(`<div class="entry note">${esc(entry.text)}</div>`);
-      } else {
-        html.push(`<article class="entry ${entry.kind}"><span class="eicon">${ic(ENTRY_ICONS[entry.kind] || 'sparkle-fill')}</span>` +
-          `<div><div class="ehead"><h3>${esc(entry.title || 'Agent')}</h3><time>${esc(fmtTime(entry.at))}</time></div>` +
-          (entry.kind === 'agent' ? `<div class="md">${mdHtml(entry.text)}</div>` : `<p>${esc(entry.text)}</p>`) + '</div></article>');
+    const attached = new Set();
+    let firstUser = true;
+    for (const m of S.messages) {
+      const at = toTime(m.created_at);
+      if (m.role === 'user') {
+        html.push(quoteHtml(`q${m.id}`, firstUser ? '我的需求' : '补充', m.content,
+          (m.attachment_ids || []).map((id) => ({ url: `/api/sessions/${S.sessionId}/attachments/${id}`, state: 'done' }))));
+        firstUser = false;
+      } else if (m.role === 'assistant') {
+        if (m.content) html.push(agentHtml(m.content, at));
+        for (const v of S.versions) if (v.message_id === m.id) { html.push(versionRowHtml(v.version)); attached.add(v.version); }
       }
-    });
-    if (S.activity) {
-      html.push(`<article class="entry"><span class="eicon">${ic('circle-notch', 'spin')}</span><div>` +
-        `<div class="ehead"><h3>${esc(S.activity.label)}</h3></div>` +
-        `<p>已用 <span data-elapsed>${fmtElapsed(Date.now() - S.activity.start)}</span>${S.activity.detail ? ` · ${esc(S.activity.detail)}` : ''}</p></div></article>`);
+    }
+    // 本轮没有正常结束（被停止或中断）时，已生成的版本没有挂在助手消息上，放在最后
+    if (!running()) for (const v of S.versions) if (!attached.has(v.version) && v.message_id == null) html.push(versionRowHtml(v.version));
+    if (S.localUser) html.push(quoteHtml('q-local', S.messages.some((m) => m.role === 'user') ? '补充' : '我的需求', S.localUser.text, S.localUser.images));
+    if (S.turn) {
+      for (const item of S.turn.items) {
+        if (item.kind === 'text') html.push(agentHtml(item.text, null));
+        else if (item.kind === 'tool') html.push(toolHtml(item));
+        else if (item.kind === 'version') html.push(versionRowHtml(item.version));
+      }
+      const last = S.turn.items[S.turn.items.length - 1];
+      if (S.turn.running && !(last && last.kind === 'tool' && last.state === 'running')) {
+        html.push(agentHtml(S.activity ? S.activity.label : '', null, true));
+      }
+    }
+    for (const n of S.notices) {
+      html.push(`<article class="entry ${n.kind === 'error' ? 'error' : 'note'}">${n.kind === 'error' ? `<span class="eicon">${ic('warning-circle-fill')}</span>` : ''}<div><p>${esc(n.text)}</p></div></article>`);
     }
     if (!html.length) {
-      html.push(`<div class="thread-empty">${ic('sparkle')}<b>描述你要建的模型</b>` +
-        '用文字说明零件和尺寸，或上传一张机械图。尺寸不确定的地方，我会在这里和你确认。</div>');
+      html.push(`<div class="thread-empty">${ic('sparkle')}<b>上传一张图，我来建模</b>` +
+        '也可以直接描述要建的零件。建好之后可以接着说想改哪里，每次修改都会保存成一个版本。</div>');
     }
-    box.innerHTML = html.join('');
-    // 只有真正被截断的补充内容才显示「展开全文」
+    return html.join('');
+  }
+
+  let threadQueued = false;
+  function renderThread() {
+    const box = $('thread');
+    const nearBottom = S.stickBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.innerHTML = threadHtml();
     box.querySelectorAll('.quote-text').forEach((el) => {
       const clamp = el.querySelector('.quote-clamp');
-      const open = el.dataset.open === 'true';
-      if (open || clamp.scrollHeight > clamp.clientHeight + 1) el.dataset.long = 'true';
+      if (!clamp) return;
+      if (el.dataset.open === 'true' || clamp.scrollHeight > clamp.clientHeight + 1) el.dataset.long = 'true';
     });
-    S.followThread = nearBottom || !!S.activity;
+    if (nearBottom || running()) box.scrollTop = box.scrollHeight;
+    S.stickBottom = false;
+  }
+  // 文字增量到得很密，合并到下一帧再渲染
+  function renderThreadSoon() {
+    if (threadQueued) return;
+    threadQueued = true;
+    requestAnimationFrame(() => { threadQueued = false; renderThread(); });
   }
 
-  // ───────────── 渲染：决策面板 ─────────────
+  // ───────────── 渲染：右侧 ─────────────
 
-  function dockShell({ icon, title, sub, body, foot, tone }) {
-    return `<section class="dock ${tone || ''}" aria-live="polite"><header class="dock-head">${ic(icon, 'dock-ic')}` +
-      `<div><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div></header>` +
-      (body ? `<div class="dock-body">${body}</div>` : '') + (foot ? `<footer class="dock-foot">${foot}</footer>` : '') + '</section>';
+  function deltaText(d) {
+    const out = [];
+    if (Number.isFinite(d.volume_pct)) out.push(`体积 ${d.volume_pct > 0 ? '+' : ''}${d.volume_pct}%`);
+    if (Number.isFinite(d.shift_mm)) out.push(`位移 ${d.shift_mm} mm`);
+    return out.join('，');
   }
 
-  function dockMsgHtml() {
-    return `<span class="dock-msg${S.dockMsg && S.dockMsg.error ? ' error' : ''}" id="dockMsg">${S.dockMsg ? esc(S.dockMsg.text) : ''}</span>`;
-  }
-
-  const ENVELOPE_FIELDS = [['length', '总长', 'X'], ['width', '总宽', 'Y'], ['height', '总高', 'Z']];
-
-  function envelopeBlock(pending) {
-    const missing = pending.filter((d) => d.source === 'unknown').length;
-    const busy = !!S.busy.reestimate;
-    const inputs = ENVELOPE_FIELDS.map(([axis, label, dir]) =>
-      `<label>${label}<span class="dinput"><input type="number" step="any" min="0" inputmode="decimal" data-env="${axis}" value="${esc(S.envelope[axis])}" placeholder="选填" aria-label="${label}（沿 ${dir}）" ${busy ? 'disabled' : ''}><span>mm</span></span></label>`).join('');
-    const filled = ENVELOPE_FIELDS.some(([axis]) => envelopeValue(axis) !== null);
-    return `<div class="env"><p class="env-title"><b>整体尺寸</b>${missing ? `（${missing} 项没有候选值）` : ''}：知道整体大概多大，Agent 能据此推算每个部件</p>` +
-      `<div class="env-row">${inputs}<button type="button" class="btn" data-act="reestimate" ${filled && !busy ? '' : 'disabled'}>${busy ? '正在估算…' : '按整体尺寸重新估算'}</button></div>` +
-      '<p class="env-hint">长、宽、高分别沿 X、Y、Z。三项都可以只填已知的；已采用或确认过的值不会被改动。</p></div>';
-  }
-
-  function envelopeValue(axis) {
-    const raw = S.envelope[axis];
-    if (raw === '' || raw === undefined) return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 && n <= 100000 ? n : null;
-  }
-
-  function confirmTable(pending, scene) {
-    const busy = !!S.busy.reestimate;
-    const rows = pending.map((dim) => {
-      const key = dimKey(dim);
-      const candidate = dim.source === 'estimated'
-        ? `${esc(valueText(dim, dim.value))} <em>(${Number(dim.confidence).toFixed(2)})</em>` : '<em>未给出</em>';
-      const draft = S.dimDraft[key] ?? '';
-      const adopted = S.adopted.has(key);
-      const recommend = `<button type="button" class="mini-link" data-act="recommend" ${busy ? 'disabled' : ''} title="让 Agent 参考已确认的尺寸，推荐一个值填进输入框，不会自动采用">${dim.source === 'estimated' ? '重新推荐' : '推荐一个值'}</button>`;
-      return `<div class="drow" data-key="${esc(key)}">` +
-        `<div class="dname" title="${esc(key)}"><b>${esc(componentLabel(scene, dim.component_id))}</b><span>${esc(dimLabel(dim))}</span></div>` +
-        `<div class="dcand">${candidate}</div>` +
-        `<label class="dinput"><input type="number" step="any" inputmode="decimal" value="${esc(draft)}" placeholder="填写" aria-label="${esc(componentLabel(scene, dim.component_id) + ' ' + dimLabel(dim))}"><span>${esc(unitOf(dim))}</span></label>` +
-        `<div class="dact"><button type="button" class="chip-btn" data-act="adopt" aria-pressed="${adopted}" ${draft === '' ? 'disabled' : ''}>${adopted ? ic('check') + '已采用' : '采用'}</button>${recommend}</div></div>`;
-    });
-    return envelopeBlock(pending) + '<div class="drow dhead"><span>参数</span><span>候选值（置信度）</span><span>你的值</span><span></span></div>' + rows.join('');
-  }
-
-  function limitsCardHtml(scene) {
-    const items = limitationItems(scene);
-    if (!items.length) return '';
-    return `<div class="limit-card"><b>当前工具做不到的部分</b>（共 ${items.length} 条）` +
-      `<ol>${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` +
-      '<p style="margin:6px 0 0">这些要求只能用圆柱、长方体等基本体近似，建出来的模型会和原图有明显差别。</p></div>';
-  }
-
-  function confirmLabel(count, total) {
-    return count === total || count === 0 ? '确认并开始规划' : `确认已采用的 ${count} 项`;
-  }
-
-  // 自评的问题列表，给 built 阶段的面板用。
-  function reviewIssuesHtml(review) {
-    if (!review) return '';
-    const issues = (review.issues || []).map((i) => `<p class="layout-note"><b>${i.severity === 'major' ? '主要' : '次要'}</b> ${esc(i.description)}</p>`).join('');
-    const tip = review.suggestion ? `<p class="layout-note tail">${esc(review.suggestion)}</p>` : '';
-    return issues + tip;
-  }
-
-  // 建模成功后的面板：自评中、自评没通过要用户决定、已放行（含导出中和导出结果）。
-  function builtDock(sid) {
-    const b = S.build || {};
-    const exportStep = (b.steps || []).find((st) => st.tool === 'cad_export' && st.state === 'COMPLETED'
-      && ((st.result && st.result.files) || []).some((f) => f.format !== 'GLB'));
-    const formats = ((exportStep && exportStep.result && exportStep.result.files) || []).map((f) => f.format).filter((f, i, all) => all.indexOf(f) === i);
-    const links = formats.length ? `<div class="links">${ic('download-simple')}导出文件` +
-      formats.map((f) => `<a href="/api/sessions/${esc(sid)}/build/${esc(S.buildTaskId)}/files/${esc(f)}" download>${esc(f)}</a>`).join('') + '</div>' : '';
-    const exported = b.exported !== false;
-    const retryExport = '<button type="button" class="btn" data-act="export">重试导出</button>';
-    if (b.reviewing || S.busy.review) {
-      return dockShell({ icon: 'circle-notch', title: '建模完成，正在自评', sub: '对照原图检查模型的轮廓和部件布局，通常需要一分钟。', body: '<div class="bar bar-run"></div>' });
-    }
-    if (gateOpen()) {
-      let sub = S.gate === 'passed' ? '自评通过，模型与需求一致。' : S.gate === 'accepted' ? '已接受当前结果。' : '已跳过预览检查。';
-      let title = S.gate === 'passed' ? '建模完成 · 自评通过' : '建模完成';
-      let foot = dockMsgHtml();
-      if (!exported) {
-        if (b.exporting) { sub += ' 正在导出文件…'; } else if (b.export_error) { sub += ` 导出没有完成：${b.export_error}`; foot += retryExport; } else { sub += ' 正在导出文件…'; }
-      }
-      const tone = !exported && b.export_error ? 'warn' : 'ok';
-      return dockShell({ icon: tone === 'warn' ? 'warning-circle-fill' : 'check-circle-fill', tone, title, sub, body: links, foot });
-    }
-    if (S.gate === 'blocked') {
-      return dockShell({
-        icon: 'warning-circle-fill', tone: 'warn', title: '自评发现问题，还没有导出',
-        sub: '模型和原图有差别。接受现状后才会导出文件；也可以重新建模，或放弃这次结果。',
-        body: reviewIssuesHtml(S.review),
-        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查，直接导出</button>` +
-          '<button type="button" class="btn" data-act="build">重新建模</button><button type="button" class="btn primary" data-act="decide" data-decision="accepted">接受并导出</button>',
-      });
-    }
-    // 没有结论：自动自评没跑完或失败。给出原因，让用户重试，或跳过检查。
-    const why = b.review_error ? `自评没有完成：${esc(b.review_error)}` : '预览自评还没有结果。';
-    return dockShell({
-      icon: 'warning-circle-fill', tone: 'warn', title: '建模完成，还没有自评', sub: why,
-      body: '<p class="layout-note tail">自评通过，或你选择跳过后，才会导出文件。</p>',
-      foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="decide" data-decision="skipped">跳过检查，直接导出</button>` +
-        '<button type="button" class="btn primary" data-act="review">重新自评</button>',
-    });
-  }
-
-  function renderDock(phase) {
-    const scene = currentScene();
-    const wrap = $('dockWrap');
-    const sid = S.sessionId;
-    let html = '';
-    if (phase === 'confirm') {
-      const pending = pendingOf(scene);
-      if (S.analysisTaskId) {
-        const count = pending.filter((d) => S.adopted.has(dimKey(d))).length;
-        html = dockShell({
-          icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
-          sub: '核对候选值，也可以直接修改。确认后我会进入「规划」阶段。',
-          body: limitsCardHtml(scene) + confirmTable(pending, scene),
-          foot: `<button type="button" class="btn" data-act="adopt-all">全部采用候选值</button>${dockMsgHtml()}` +
-            `<button type="button" class="btn primary" data-act="confirm" ${count ? '' : 'disabled'}>${confirmLabel(count, pending.length)}</button>`,
-        });
-      } else {
-        const list = pending.map((d) => `<div class="q"><span class="q-text">${esc(componentLabel(scene, d.component_id))} ${esc(dimLabel(d))}</span>` +
-          `<div class="q-meta">${d.source === 'estimated' ? `候选值 ${esc(valueText(d, d.value))} · 置信度 ${Number(d.confidence).toFixed(2)}` : '需求里没有给出'}</div></div>`).join('');
-        html = dockShell({
-          icon: 'sparkle-fill', title: `Agent 需要你确认 · ${pending.length} 项`,
-          sub: '这是之前的会话，请让 Agent 在对话里逐项向你确认。',
-          body: limitsCardHtml(scene) + list, foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="chat-confirm">让 Agent 逐项确认</button>`,
-        });
-      }
-    } else if (phase === 'limits') {
-      html = dockShell({
-        icon: 'warning-circle-fill', tone: 'warn', title: '先确认：有些要求当前工具做不到',
-        sub: '接受近似方案后才会生成建模规划；不接受可以补充或修改需求，重新分析。',
-        body: limitsCardHtml(scene),
-        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="cancel-limits">取消，修改需求</button>` +
-          `<button type="button" class="btn primary" data-act="accept-limits" ${S.busy.limits ? 'disabled' : ''}>${S.busy.limits ? '正在保存…' : '接受近似，继续'}</button>`,
-      });
-    } else if (phase === 'ask') {
-      const pending = pendingOf(scene);
-      const body = S.waiting.map((q) => {
-        const dim = pending.find((d) => d.component_id === q.component_id && d.name === q.name);
-        const meta = dim ? (dim.source === 'estimated' ? `候选值 ${valueText(dim, dim.value)} · 置信度 ${Number(dim.confidence).toFixed(2)}` : '需求里没有给出。可以让 Agent 估一个值，或选择「跳过」（不会写入数值）') : '';
-        const choice = S.choices[q.call_id];
-        const opts = (q.options || ['采用候选值', '让 Agent 再估一次', '跳过']).map((o) => `<button type="button" class="btn ${choice === o ? 'primary' : ''}" data-act="answer" data-call="${esc(q.call_id)}" data-answer="${esc(o)}">${esc(o)}</button>`).join('');
-        return `<div class="q"><div class="q-text">${esc(q.question)}</div><div class="q-meta">${esc(meta)}</div><div class="q-opts">${opts}</div></div>`;
-      }).join('');
-      html = dockShell({ icon: 'question-fill', title: `Agent 在问 · 还有 ${pending.length} 项待确认`, sub: '回答后我会继续确认下一项。', body, foot: dockMsgHtml() });
-    } else if (phase === 'ready-plan') {
-      html = dockShell({ icon: 'check-circle-fill', tone: 'ok', title: '尺寸已全部确认', sub: '下一步生成建模规划，通常需要几分钟。', foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="plan">开始规划</button>` });
-    } else if (phase === 'ready-build') {
-      const warned = S.layoutWarnings.length > 0;
-      html = dockShell({
-        icon: warned ? 'warning-circle-fill' : 'check-circle-fill', tone: warned ? 'warn' : 'ok',
-        title: `规划已就绪 · 共 ${S.plan.steps.length} 步`,
-        sub: warned ? `预检发现 ${S.layoutWarnings.length} 处和 Scene 对不上的地方，仍可以建模。` : '确认后把这些步骤提交到 FreeCAD 节点建模。',
-        body: `${layoutNoteHtml()}${planDetailsHtml(S.plan, null, 'plan-steps')}`,
-        foot: `${dockMsgHtml()}<button type="button" class="btn primary" data-act="build">${warned ? '仍然建模' : '开始建模'}</button>`,
-      });
-    } else if (phase === 'building') {
-      const total = (S.plan && S.plan.steps.length) || 0;
-      const waiting = Number.isInteger(S.queueAhead) && S.queueAhead > 0;
-      const queueNote = waiting ? ` · 前面还有 ${S.queueAhead} 步在排队` : '';
-      html = dockShell({ icon: 'circle-notch', title: waiting ? '排队中' : '建模中', sub: `${total ? `共 ${total} 步 · ` : ''}已用 <span data-elapsed>${fmtElapsed(Date.now() - (S.activity ? S.activity.start : Date.now()))}</span>${queueNote}`, body: '<div class="bar bar-run"></div>' });
-    } else if (phase === 'build-failed') {
-      const failure = failureOf(S.build) || { step_index: null, step_id: null, tool: null, headline: '', items: [], completed: null, cancelled: null, log: '' };
-      const failed = ((S.build && S.build.steps) || []).find((s) => s.state === 'FAILED');
-      html = dockShell({
-        icon: 'warning-circle-fill', tone: 'bad', title: '建模没有全部完成', sub: esc(failureSummary(failure)),
-        body: `${failureBodyHtml(failure)}<p class="fail-hint">重新建模不会改变输入，同样的尺寸会得到同样的结果。</p>${planDetailsHtml((S.build && S.build.plan) || S.plan, S.build, 'failed-steps')}`,
-        foot: `${dockMsgHtml()}<button type="button" class="btn" data-act="copy-failure">复制错误信息</button>` +
-          `${S.buildTaskId && failed ? '<button type="button" class="btn" data-act="repair">请求修复方案</button>' : ''}` +
-          '<button type="button" class="btn primary" data-act="build">仍然重新建模</button>',
-      });
-    } else if (phase === 'built') {
-      html = builtDock(sid);
-    }
-    wrap.innerHTML = html;
-    wrap.hidden = !html;
-  }
-
-  function errorText(error) {
-    if (!error) return '未知原因';
-    const text = typeof error === 'string' ? error : (error.message || JSON.stringify(error));
-    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
-  }
-
-  // ───────────── 规划步骤 ─────────────
-
-  const PRIMITIVE_LABELS = { cylinder: '圆柱', box: '长方体', sphere: '球', cone: '圆锥', tube: '管' };
-  const PARAM_LABELS = {
-    radius: '半径', height: '高', length: '长', width: '宽', radius1: '底半径', radius2: '顶半径',
-    outer_radius: '外半径', inner_radius: '内半径',
-  };
-
-  const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
-  const joinText = (parts) => parts.filter((part) => part !== '' && part != null).join('，');
-
-  function positionText(position) {
-    if (!position || typeof position !== 'object') return '';
-    const axes = ['x', 'y', 'z'].filter((axis) => isNum(position[axis]) && position[axis] !== 0).map((axis) => `${axis}=${position[axis]}`);
-    return axes.length ? `位置 ${axes.join(' ')}` : '';
-  }
-
-  function rotationText(rotation) {
-    if (!rotation || typeof rotation !== 'object') return '';
-    const axes = ['x', 'y', 'z'].filter((axis) => isNum(rotation[axis]) && rotation[axis] !== 0).map((axis) => `${axis.toUpperCase()} ${rotation[axis]}°`);
-    return axes.length ? `旋转 ${axes.join(' ')}` : '';
-  }
-
-  function validationText(args) {
-    const parts = [];
-    if (isNum(args.expect_solids)) parts.push(`${args.expect_solids} 个实体`);
-    if (isNum(args.expect_bbox_diameter_mm)) parts.push(`外径 ${args.expect_bbox_diameter_mm} mm`);
-    if (isNum(args.expect_length_mm)) parts.push(`总长 ${args.expect_length_mm} mm`);
-    const within = args.expect_within;
-    if (within && Array.isArray(within.components)) parts.push(`包含检查 ${within.components.length} 个部件在 ${(within.container || []).join('、')} 内`);
-    return parts.length ? `期望 ${parts.join('、')}` : '';
-  }
-
-  // 一步的参数摘要，只给审阅用：数值原样，不换算。不认识的工具退回键名，不报错。
-  function stepDetail(step) {
-    const args = (step && step.arguments && typeof step.arguments === 'object') ? step.arguments : {};
-    switch (step && step.tool) {
-      case 'cad_create_document': {
-        const count = args.parameters && typeof args.parameters === 'object' ? Object.keys(args.parameters).length : 0;
-        return joinText([args.document, count ? `${count} 个全局参数` : '']);
-      }
-      case 'cad_create_primitive': {
-        const params = args.parameters && typeof args.parameters === 'object' ? args.parameters : {};
-        const sizes = Object.keys(params).filter((key) => key !== 'open_angle_deg' && isNum(params[key])).map((key) => `${PARAM_LABELS[key] || key} ${params[key]}`);
-        return joinText([args.component_name, PRIMITIVE_LABELS[args.primitive_type] || args.primitive_type, sizes.join(' '),
-          isNum(params.open_angle_deg) ? `开窗 ${params.open_angle_deg}°` : '', positionText(args.position), rotationText(args.rotation)]);
-      }
-      case 'cad_create_sweep': {
-        const size = (w, t) => (isNum(w) && isNum(t) ? `${w}×${t}` : '');
-        const ends = isNum(args.end_width) || isNum(args.end_thickness)
-          ? `${size(args.width, args.thickness)} → ${size(isNum(args.end_width) ? args.end_width : args.width, isNum(args.end_thickness) ? args.end_thickness : args.thickness)}`
-          : size(args.width, args.thickness);
-        return joinText([args.component_name, args.profile === 'rect' ? '矩形截面' : '椭圆截面', ends,
-          Array.isArray(args.path) ? `路径 ${args.path.length} 点` : '']);
-      }
-      case 'cad_rotate_component':
-        return joinText([Array.isArray(args.component_names) ? args.component_names.join('、') : '', rotationText(args.rotation),
-          positionText(args.pivot).replace('位置', '中心')]);
-      case 'cad_create_blade':
-        return joinText([args.component_name, isNum(args.hub_radius) ? `叶根半径 ${args.hub_radius}` : '', isNum(args.tip_radius) ? `叶尖半径 ${args.tip_radius}` : '',
-          isNum(args.twist_deg) ? `扭转 ${args.twist_deg}°` : '']);
-      case 'cad_create_pattern':
-        return joinText([`${args.component_name || `${args.source_component}_Pattern`} ← ${args.source_component}`, isNum(args.count) ? `× ${args.count}` : '',
-          isNum(args.angle_deg) ? `${args.angle_deg}°` : '']);
-      case 'cad_create_linear_pattern':
-        return joinText([`${args.component_name || `${args.source_component}_LinearPattern`} ← ${args.source_component}`, isNum(args.count) ? `× ${args.count}` : '',
-          isNum(args.spacing_mm) ? `间距 ${args.spacing_mm}` : '']);
-      case 'cad_assemble':
-        return joinText([args.assembly_name, Array.isArray(args.components) ? `${args.components.length} 个部件` : '', args.mode === 'compound' ? '保持独立' : args.mode === 'fuse' ? '融合' : args.mode]);
-      case 'cad_move_component': {
-        const offset = args.offset && typeof args.offset === 'object' ? args.offset : {};
-        const moves = ['x', 'y', 'z'].filter((axis) => isNum(offset[axis])).map((axis) => `${axis} ${offset[axis] > 0 ? '+' : ''}${offset[axis]}`);
-        return joinText([Array.isArray(args.component_names) ? args.component_names.join('、') : '', moves.length ? `平移 ${moves.join(' ')}` : '']);
-      }
-      case 'cad_modify_component':
-        return joinText([args.component_name, args.parameters && typeof args.parameters === 'object' ? `改 ${Object.keys(args.parameters).join('、')}` : '']);
-      case 'cad_validate':
-        return validationText(args);
-      case 'cad_export':
-        return Array.isArray(args.formats) ? args.formats.join('、') : '';
-      case 'cad_render_preview':
-        return Array.isArray(args.views) ? args.views.join('、') : '';
-      default:
-        return Object.keys(args).filter((key) => key !== 'document').join('、');
-    }
-  }
-
-  // 每步的状态标记。建模结果的步骤按提交顺序编号（index），与计划的下标一一对应。
-  function stepStates(build) {
-    const states = new Map();
-    for (const step of (build && build.steps) || []) if (Number.isInteger(step.index)) states.set(step.index, step.state);
-    return states;
-  }
-
-  const STATE_MARKS = { COMPLETED: ['done', '✓'], FAILED: ['failed', '✕'], CANCELLED: ['cancelled', '–'], RUNNING: ['running', '…'], QUEUED: ['queued', ''] };
-
-  function planStepsHtml(plan, build) {
-    const steps = (plan && Array.isArray(plan.steps)) ? plan.steps : [];
-    if (!steps.length) return '';
-    const states = stepStates(build);
-    const rows = steps.map((step, index) => {
-      const [kind, mark] = STATE_MARKS[states.get(index)] || ['', ''];
-      const detail = stepDetail(step);
-      const note = typeof step.note === 'string' && step.note ? `<small class="step-note">${esc(step.note)}</small>` : '';
-      return `<li class="step-row ${kind}"><span class="step-no">${index + 1}</span><span class="step-mark">${mark}</span>` +
-        `<div><b>${esc(TOOL_LABELS[step.tool] || step.tool || '未知步骤')}</b>${detail ? ` <span class="step-detail">${esc(detail)}</span>` : ''}${note}</div></li>`;
-    }).join('');
-    return `<ol class="step-list">${rows}</ol>`;
-  }
-
-  // 折叠状态记在 S.expanded 里，决策面板每次渲染都会重写 HTML，不记就会丢。
-  function planDetailsHtml(plan, build, key) {
-    const list = planStepsHtml(plan, build);
-    if (!list) return '';
-    return `<details class="plan-steps" data-key="${key}"${S.expanded.has(key) ? ' open' : ''}><summary>查看全部 ${plan.steps.length} 步</summary>${list}</details>`;
-  }
-
-  // ───────────── 建模失败的说明 ─────────────
-
-  // 失败信息一律完整显示，不截断。后端的 failure 把失败步骤和逐项原因拆好了；没有时退回步骤里的原始文字。
-  function failureOf(build) {
-    if (!build) return null;
-    if (build.failure) return build.failure;
-    const failed = (build.steps || []).find((s) => s.state === 'FAILED');
-    if (failed) return { step_index: failed.index, step_id: null, tool: failed.tool, headline: '', items: failed.error ? [String(failed.error)] : [], completed: null, cancelled: null, log: failed.log || '' };
-    return build.error ? { step_index: null, step_id: null, tool: null, headline: '', items: [String(build.error)], completed: null, cancelled: null, log: '' } : null;
-  }
-
-  function failureSummary(failure) {
-    if (!failure.tool) return '建模没有完成';
-    const label = TOOL_LABELS[failure.tool] || failure.tool;
-    const position = Number.isInteger(failure.step_index) ? `第 ${failure.step_index + 1} 步 ` : '';
-    const id = failure.step_id ? `（${failure.step_id}）` : '';
-    const counts = [];
-    if (Number.isInteger(failure.completed)) counts.push(`${failure.completed} 步已完成`);
-    if (failure.cancelled) counts.push(`${failure.cancelled} 步已取消`);
-    return `${position}${label}失败${id}${counts.length ? ` · ${counts.join('，')}` : ''}`;
-  }
-
-  function failureLines(failure) {
-    return failure.items.length ? failure.items : ['没有返回错误信息'];
-  }
-
-  function failureBodyHtml(failure) {
-    const head = failure.headline ? `<p class="fail-hint">${esc(failure.headline)}，共 ${failure.items.length} 项：</p>` : '';
-    const items = failureLines(failure).map((line) => `<p class="fail-item">${esc(line)}</p>`).join('');
-    return `${head}${items}`;
-  }
-
-  // 复制的内容：会话和任务 ID、失败步骤、逐项原文、日志末尾。页面不显示这些 ID，排查后端时靠它对应。
-  function failureReport(failure) {
-    const lines = [
-      idsText(idEntries()) || '会话：未知',
-      `失败：${failureSummary(failure)}`,
-    ];
-    if (failure.job_id) lines.push(`节点任务：${failure.job_id}`);
-    if (failure.headline) lines.push(`概括：${failure.headline}`);
-    failureLines(failure).forEach((line, index) => lines.push(`${index + 1}. ${line}`));
-    if (failure.log) lines.push('', '日志末尾：', failure.log);
-    return lines.join('\n');
-  }
-
-  async function copyFailure() {
-    const failure = failureOf(S.build);
-    if (!failure) return;
-    const copied = '已复制错误信息';
-    let message = copied;
-    try {
-      await navigator.clipboard.writeText(failureReport(failure));
-    } catch (_) {
-      message = '浏览器不允许写入剪贴板，请手动选择上面的文字复制';
-    }
-    S.dockMsg = { text: message, error: message !== copied };
-    const slot = $('dockMsg');
-    if (slot) { slot.textContent = message; slot.className = `dock-msg${S.dockMsg.error ? ' error' : ''}`; }
-  }
-
-  // ───────────── 渲染：右侧结果 ─────────────
-
-  const STAGE_HINTS = {
-    idle: '提交需求后，这里会显示建模结果。', analyzing: '正在分析需求…',
-    confirm: '确认尺寸并完成建模后，3D 模型会显示在这里。', limits: '接受近似并完成建模后，3D 模型会显示在这里。', ask: '确认尺寸并完成建模后，3D 模型会显示在这里。',
-    'ready-plan': '规划和建模完成后，3D 模型会显示在这里。', planning: '正在生成规划…',
-    'ready-build': '开始建模后，3D 模型会显示在这里。', building: '正在 FreeCAD 节点上建模…',
-    'build-failed': '建模没有完成，暂时没有可查看的模型。', built: '正在加载模型…',
-  };
-
-  function renderRight(phase) {
-    const scene = currentScene();
-    const current = S.sessions.find((s) => s.id === S.sessionId);
-    $('rTitle').textContent = documentName() || (current && current.title) || '新会话';
-    $('rDesc').textContent = scene ? (scene.summary || '') : '描述需求或上传机械图，Agent 会先和你确认尺寸，再开始建模。';
-    const status = STATUS_OF[phase];
-    $('rStatus').hidden = !status;
-    if (status) { $('rStatus').textContent = status[0]; $('rStatus').dataset.tone = status[1]; }
-
-    const ready = S.modelState === 'ready';
-    $('stageEmpty').hidden = ready;
-    let hint = STAGE_HINTS[phase] || '';
-    if (phase === 'built' && S.modelState === 'failed') hint = '模型读取失败。';
-    if (phase === 'built' && S.modelState === 'invalid') hint = '模型文件不是有效的 GLB。';
-    $('stageEmptyText').textContent = hint;
-    $('stageTools').hidden = !ready;
-    $('stageViews').hidden = !ready;
-    $('stageSize').hidden = !ready;
-    renderParts();
+  // 每个零件在当前查看的版本里的变化标注：{ tag, cls, title }。第一版和没有变化的零件不标。
+  function changeTags(version) {
+    const tags = new Map();
+    const c = version && version.changes;
+    if (!c || c.first) return { tags, removed: [], unchanged: 0 };
+    for (const [name, d] of Object.entries(c.modified || {})) tags.set(name, { tag: deltaText(d) || '已修改', cls: 'mod' });
+    for (const name of c.added || []) tags.set(name, { tag: '新增', cls: 'add' });
+    for (const r of c.renamed || []) tags.set(r.to, { tag: `原名 ${r.from}${deltaText(r) ? `，${deltaText(r)}` : ''}`, cls: 'ren' });
+    return { tags, removed: c.removed || [], unchanged: (c.unchanged || []).length };
   }
 
   function renderParts() {
     const list = $('partsList');
+    const version = versionOf(S.viewing);
+    const { tags, removed, unchanged } = changeTags(version);
+    const tagHtml = (name) => { const t = tags.get(name); return t ? `<span class="tag ${t.cls}" title="${esc(t.tag)}">${esc(t.tag)}</span>` : ''; };
     const viewer = S.viewer;
+    let rows;
     if (viewer && S.modelState === 'ready') {
       const shown = viewer.parts.filter((p) => !viewer.hidden.has(p.index)).length;
       $('partsCount').textContent = `显示 ${shown} / ${viewer.parts.length} 个部件`;
-      list.innerHTML = viewer.parts.map((part) => `<li class="part" data-index="${part.index}" data-off="${viewer.hidden.has(part.index)}" data-selected="${viewer.selected.has(part.index)}">` +
-        `<span class="swatch" style="background:${esc(part.color)}"></span><span class="part-name" title="${esc(part.name)}">${esc(part.label)}</span>` +
-        `${part.solids > 1 ? `<span class="part-count">×${part.solids}</span>` : ''}` +
-        `<button type="button" class="part-eye" data-eye="${part.index}" aria-label="${viewer.hidden.has(part.index) ? '显示' : '隐藏'} ${esc(part.label)}">${ic(viewer.hidden.has(part.index) ? 'eye-slash' : 'eye')}</button></li>`).join('');
-      return;
+      rows = viewer.parts.map((part) => `<li class="part" data-index="${part.index}" data-off="${viewer.hidden.has(part.index)}" data-selected="${viewer.selected.has(part.index)}">` +
+        `<span class="swatch" style="background:${esc(part.color)}"></span><span class="part-name" title="${esc(part.name)}">${esc(part.name)}</span>` +
+        `${tagHtml(part.name)}${part.solids > 1 ? `<span class="part-count">×${part.solids}</span>` : ''}` +
+        `<button type="button" class="part-eye" data-eye="${part.index}" aria-label="${viewer.hidden.has(part.index) ? '显示' : '隐藏'} ${esc(part.name)}">${ic(viewer.hidden.has(part.index) ? 'eye-slash' : 'eye')}</button></li>`);
+    } else {
+      const names = version ? Object.keys(version.parts || {}) : [];
+      $('partsCount').textContent = names.length ? `共 ${names.length} 个零件` : '';
+      rows = names.map((name) => `<li class="part" data-static="true"><span class="swatch" style="background:#d3d8e3"></span><span class="part-name" title="${esc(name)}">${esc(name)}</span>${tagHtml(name)}</li>`);
     }
-    const comps = (currentScene() && currentScene().components) || [];
-    $('partsCount').textContent = comps.length ? `共 ${comps.length} 个部件` : '';
-    list.innerHTML = comps.map((comp) => `<li class="part" data-static="true"><span class="swatch" style="background:#d3d8e3"></span>` +
-      `<span class="part-name" title="${esc(comp.id)}">${esc(comp.name)}</span>${comp.count > 1 ? `<span class="part-count">×${comp.count}</span>` : ''}</li>`).join('');
+    for (const name of removed) rows.push(`<li class="part removed"><span class="swatch" style="background:#e4e8f0"></span><span class="part-name">${esc(name)}</span><span class="tag del">已删除</span></li>`);
+    list.innerHTML = rows.join('');
+    const note = $('partsNote');
+    note.hidden = !(version && unchanged);
+    note.textContent = unchanged ? `其余 ${unchanged} 个零件相对上一版没有变化。` : '';
   }
 
-  function renderComposer(phase) {
-    const blocked = anyBusy() || phase === 'ask';
-    const hasScene = S.scenes.length > 0;
+  function renderVersionBar() {
+    const bar = $('vbar');
+    bar.hidden = !S.versions.length;
+    if (!S.versions.length) return;
+    const chips = S.versions.map((v) => `<button type="button" class="vchip" data-version="${v.version}" aria-pressed="${v.version === S.viewing}">v${v.version}${v.is_current ? '<i title="当前版本"></i>' : ''}</button>`).join('');
+    const viewing = versionOf(S.viewing);
+    let tail = '';
+    if (viewing && !viewing.is_current) {
+      tail = `<span class="vbar-note">正在查看旧版本</span><button type="button" class="btn small" data-restore="${viewing.version}" ${running() ? 'disabled' : ''}>设为当前</button>`;
+    } else if (viewing) tail = '<span class="vbar-note">当前版本，追问会基于它修改</span>';
+    bar.innerHTML = chips + tail;
+  }
+
+  function renderDownloads() {
+    const v = versionOf(S.viewing);
+    $('dlWrap').hidden = !v;
+    if (!v) { $('dlPop').hidden = true; return; }
+    const base = `/api/sessions/${S.sessionId}/versions/${v.version}/files`;
+    const items = v.files.filter((f) => FORMAT_LABELS[f]).map((f) => `<a href="${base}/${f}" download>${ic('download-simple')}${esc(FORMAT_LABELS[f][0])}<small>${esc(FORMAT_LABELS[f][1])}</small></a>`);
+    if ((v.previews || []).includes('iso')) items.push(`<a href="${base}/PNG?view=iso" download>${ic('image')}预览图<small>PNG</small></a>`);
+    $('dlPop').innerHTML = items.join('') || '<div class="pop-empty">没有可下载的文件</div>';
+  }
+
+  function renderRight() {
+    const version = versionOf(S.viewing);
+    const current = S.sessions.find((s) => s.id === S.sessionId);
+    $('rTitle').textContent = (current && current.title) || '新会话';
+    $('rDesc').textContent = version ? `v${version.version} · ${Object.keys(version.parts || {}).length} 个零件` : '';
+    const status = $('rStatus');
+    status.hidden = !running();
+    if (running()) { status.textContent = '建模中'; status.dataset.tone = ''; }
+
+    const ready = S.modelState === 'ready';
+    $('stageEmpty').hidden = ready;
+    let hint = '上传一张图，我来建模';
+    if (version) hint = S.modelState === 'failed' ? '这个版本没有可预览的模型。' : '正在加载模型…';
+    else if (running()) hint = '正在建模，第一个版本生成后会显示在这里。';
+    $('stageEmptyText').textContent = hint;
+    $('stageTools').hidden = !ready;
+    $('stageViews').hidden = !ready;
+    $('stageSize').hidden = !ready;
+
+    const ref = referenceUrl();
+    $('btnRef').hidden = !ref;
+    const open = !!ref && S.refOpen;
+    $('btnRef').setAttribute('aria-pressed', String(open));
+    $('refBox').hidden = !open;
+    $('stage').classList.toggle('split', open);
+    if (open) $('refImg').src = ref;
+    renderVersionBar();
+    renderDownloads();
+    renderParts();
+  }
+
+  function renderComposer() {
     const text = $('text');
-    text.disabled = blocked;
-    text.placeholder = phase === 'ask' ? '请先回答上面的问题' : hasScene ? '补充需求，或直接告诉我要调整什么…' : '描述要建的零件，或上传一张机械图…';
-    $('btnAttach').disabled = blocked || hasScene;
-    $('btnAttach').title = hasScene ? '分析完成后只能发送文字' : '上传机械图';
-    $('btnSend').disabled = blocked || !text.value.trim();
+    const run = running();
+    text.placeholder = run ? '正在处理…可以先点停止，再补充要求' : S.versions.length ? '说说想怎么改，比如“把钩子加粗一点”…' : '上传一张图，或描述要建的零件…';
+    const send = $('btnSend');
+    send.classList.toggle('stop', run);
+    send.innerHTML = ic(run ? 'x' : 'arrow-up');
+    send.setAttribute('aria-label', run ? '停止' : '发送');
+    send.disabled = run ? !(S.turn && S.turn.id) : !(text.value.trim() || S.attach.length);
+    $('btnAttach').disabled = run || S.attach.length >= MAX_IMAGES;
     const list = $('attachList');
     list.hidden = !S.attach.length;
     list.innerHTML = S.attach.map((a, i) => `<span class="attach-thumb"><img src="${esc(a.url)}" alt="已选图片">` +
-      `<button type="button" data-remove="${i}" aria-label="移除图片"><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-x"></use></svg></button></span>`).join('');
-    $('btnAttach').disabled = $('btnAttach').disabled || S.attach.length >= MAX_IMAGES;
+      `<button type="button" data-remove="${i}" aria-label="移除图片">${ic('x')}</button></span>`).join('');
+  }
+
+  // ───────────── 会话和 ID ─────────────
+
+  function renderSessions() {
+    const current = S.sessions.find((s) => s.id === S.sessionId);
+    $('sessTitle').textContent = (current && current.title) || '新会话';
+    const items = S.sessions.map((s) => `<div class="pop-row"><button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
+      `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>` +
+      `<button type="button" class="pop-del" data-del="${esc(s.id)}" title="删除会话" aria-label="删除会话">${ic('trash')}</button></div>`);
+    $('sessPop').innerHTML = `<button type="button" class="pop-new" data-new="1">${ic('plus')}新建会话</button>` +
+      (items.length ? items.join('') : '<div class="pop-empty">还没有历史会话</div>');
+  }
+
+  function idEntries() {
+    const rows = [['会话', S.sessionId], ['当前轮次', S.turn && S.turn.id]];
+    return rows.filter(([, id]) => typeof id === 'string' && id).map(([label, id]) => ({ label, id }));
+  }
+  const idsText = (entries) => entries.map((e) => `${e.label}：${e.id}`).join('\n');
+
+  function renderIds(message) {
+    const entries = idEntries();
+    $('btnIds').disabled = !S.sessionId;
+    if (!entries.length) { $('idsPop').innerHTML = '<div class="pop-empty">还没有会话。发出第一条消息后这里会显示会话 ID。</div>'; return; }
+    const rows = entries.map((e) => `<div class="id-row"><span>${esc(e.label)}</span><code title="${esc(e.id)}">${esc(e.id)}</code>` +
+      `<button type="button" class="id-copy" data-copy="${esc(e.id)}">复制</button></div>`).join('');
+    $('idsPop').innerHTML = `${rows}<div class="id-foot"><span class="id-msg" id="idMsg">${esc(message || '')}</span><button type="button" class="id-copy" data-copy-all="1">全部复制</button></div>`;
+  }
+
+  async function copyText(text, doneMessage) {
+    let message = doneMessage;
+    try { await navigator.clipboard.writeText(text); } catch (_) { message = '浏览器不允许写入剪贴板，请手动选择文字复制'; }
+    const slot = $('idMsg');
+    if (slot) slot.textContent = message;
   }
 
   function renderAll() {
-    const phase = phaseOf();
     renderSessions();
     renderIds();
-    renderRail(phase);
-    renderThread(phase);
-    renderDock(phase);
-    renderRight(phase);
-    renderComposer(phase);
-    // 决策面板的高度会改变叙述区的可视高度，所以滚动要等整页渲染完再做。
-    if (S.followThread) $('thread').scrollTop = $('thread').scrollHeight;
-    S.stickBottom = false;
+    renderThread();
+    renderRight();
+    renderComposer();
   }
-
-  setInterval(() => {
-    if (!S.activity) return;
-    const text = fmtElapsed(Date.now() - S.activity.start);
-    document.querySelectorAll('[data-elapsed]').forEach((node) => { node.textContent = text; });
-  }, 1000);
 
   // ───────────── 会话 ─────────────
 
-  async function loadSessions() {
-    S.sessions = await api('GET', '/api/sessions');
-  }
+  async function loadSessions() { S.sessions = await api('GET', '/api/sessions'); }
 
-  async function refreshMessages() {
+  // 读会话详情：消息、版本、当前版本、进行中的轮次。刷新页面后靠它恢复。
+  async function loadDetail() {
     const detail = await api('GET', `/api/sessions/${S.sessionId}`);
     S.messages = detail.messages;
-    S.scenes = detail.messages.map((m) => (m.role === 'assistant' ? parseScene(m.content) : null)).filter(Boolean);
-    syncDraft();
-  }
-
-  // 待确认尺寸变化后，保留仍然有效的草稿，新增的估算项预填候选值。
-  function syncDraft() {
-    const keys = new Set(pendingOf(currentScene()).map(dimKey));
-    for (const dim of pendingOf(currentScene())) {
-      const key = dimKey(dim);
-      if (!(key in S.dimDraft)) S.dimDraft[key] = dim.source === 'estimated' ? String(dim.value) : '';
-    }
-    for (const key of Object.keys(S.dimDraft)) if (!keys.has(key)) delete S.dimDraft[key];
-    for (const key of [...S.adopted]) if (!keys.has(key)) S.adopted.delete(key);
+    S.versions = detail.versions || [];
+    S.currentVersion = detail.current_version;
+    return detail;
   }
 
   function resetSession() {
     S.epoch += 1;
+    if (S.turn && S.turn.controller) S.turn.controller.abort();
     if (S.retryUpload) S.retryUpload();
     Object.assign(S, {
-      sessionId: null, messages: [], scenes: [], analysisTaskId: null, busy: {}, activity: null, localUser: null, events: [],
-      waiting: null, choices: {}, dimDraft: {}, adopted: new Set(), dockMsg: null, expanded: new Set(),
-      plan: null, planTaskId: null, build: null, buildTaskId: null, review: null, gate: null, attach: [], modelState: '',
-      layoutWarnings: [], queueAhead: null, envelope: { length: '', width: '', height: '' }, limitsPending: false,
+      sessionId: null, messages: [], versions: [], currentVersion: null, viewing: null, turn: null, localUser: null,
+      notices: [], activity: null, attach: [], expanded: new Set(), refOpen: false, modelState: '',
     });
     disposeViewer();
     $('text').value = '';
@@ -1312,10 +753,21 @@
 
   async function openSession(id) {
     resetSession();
+    const epoch = S.epoch;
     S.sessionId = id;
-    try { await refreshMessages(); } catch (error) { addEvent('error', '读取会话失败', error.message); }
+    let activeTurn = null;
+    try { activeTurn = (await loadDetail()).active_turn; } catch (error) { S.notices.push({ kind: 'error', text: `读取会话失败：${error.message}` }); }
+    if (epoch !== S.epoch) return;
+    S.viewing = S.currentVersion ?? (S.versions.length ? S.versions[S.versions.length - 1].version : null);
     S.stickBottom = true;
     renderAll();
+    if (S.viewing !== null) loadModel(S.viewing);
+    if (activeTurn) {
+      S.turn = { id: activeTurn, items: [], running: true, lastSeq: 0, controller: null };
+      S.activity = { label: '正在继续接收这一轮的进展…' };
+      renderAll();
+      followTurn(epoch, S.turn);
+    }
   }
 
   function newSession() {
@@ -1324,8 +776,7 @@
     $('text').focus();
   }
 
-  // 页面内确认框，替代 window.confirm。点“确定”返回 true，取消、Esc、点遮罩都返回 false。
-  // 默认焦点落在“取消”上，避免误按回车直接执行破坏性操作。
+  // 页面内确认框。点“确定”返回 true，取消、Esc、点遮罩都返回 false。默认焦点落在“取消”上。
   const dlgEl = $('dlg');
   function confirmDialog({ title, name = '', message = '', okText = '确定', icon = 'warning', danger = false }) {
     $('dlgIc').innerHTML = ic(icon);
@@ -1345,23 +796,17 @@
   }
   $('dlgOk').addEventListener('click', () => dlgEl.close('ok'));
   $('dlgCancel').addEventListener('click', () => dlgEl.close('cancel'));
-  // 点遮罩关闭；事件不再冒泡，避免顶栏的会话列表因点到弹框而被收起
   dlgEl.addEventListener('click', (event) => {
     event.stopPropagation();
     if (event.target === dlgEl) dlgEl.close('cancel');
   });
   dlgEl.addEventListener('keydown', (event) => event.stopPropagation());
 
-  // 软删除：后端只设置 deleted_at，列表不再返回该会话。删除当前会话后回到空白新会话。
   async function deleteSession(id, button) {
     const target = S.sessions.find((s) => s.id === id);
     const ok = await confirmDialog({
-      title: '删除这个会话？',
-      name: (target && target.title) || '未命名会话',
-      message: '删除后不会再出现在历史会话中。',
-      okText: '删除',
-      icon: 'trash',
-      danger: true,
+      title: '删除这个会话？', name: (target && target.title) || '未命名会话',
+      message: '删除后不会再出现在历史会话中。', okText: '删除', icon: 'trash', danger: true,
     });
     if (!ok) return;
     button.disabled = true;
@@ -1369,7 +814,7 @@
       await api('DELETE', `/api/sessions/${encodeURIComponent(id)}`);
     } catch (error) {
       button.disabled = false;
-      addEvent('error', '删除会话失败', error.message);
+      S.notices.push({ kind: 'error', text: `删除会话失败：${error.message}` });
       renderAll();
       return;
     }
@@ -1378,14 +823,10 @@
       $('sessPop').hidden = true;
       $('btnSessions').setAttribute('aria-expanded', 'false');
       newSession();
-    } else {
-      renderSessions();
-    }
+    } else renderSessions();
   }
 
-  // ───────────── 动作：分析、对话 ─────────────
-
-  const MAX_IMAGES = 6;
+  // ───────────── 发送一轮：上传图片、SSE 接收事件 ─────────────
 
   async function uploadImage(sessionId, file) {
     const res = await fetch(`/api/sessions/${sessionId}/attachments`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
@@ -1394,435 +835,217 @@
     return data;
   }
 
-  // 后端分析任务的阶段 → 页面文案。重试时说明原因，避免用户以为卡住了。
-  function analyzeActivity(progress) {
-    const attempt = progress.attempt || 1;
-    const max = progress.max_attempts || 2;
-    if (attempt > 1) {
-      if (progress.stage === 'validating') return { label: '正在校验修正后的结果', detail: `第 ${attempt}/${max} 次生成` };
-      return { label: '结果未通过校验，模型正在修正', detail: `第 ${attempt}/${max} 次生成，用时会比平时长` };
-    }
-    if (progress.stage === 'validating') return { label: '正在校验分析结果', detail: '检查部件和尺寸是否符合规范' };
-    if (progress.stage === 'saving') return { label: '正在保存分析结果', detail: '' };
-    return { label: '模型正在识别部件和尺寸', detail: '通常需要几分钟' };
-  }
-
-  function analyzeStatsText(stats) {
-    const parts = [];
-    if (Number.isFinite(stats.elapsed_s)) parts.push(`模型分析用时 ${fmtElapsed(stats.elapsed_s * 1000)}`);
-    if (stats.attempts > 1) parts.push(`生成 ${stats.attempts} 次（首次未通过校验）`);
-    if (Number.isFinite(stats.output_tokens)) parts.push(`输出 ${(stats.output_tokens / 1000).toFixed(1)}k token`);
-    return parts.join(' · ');
-  }
-
-  // 逐张上传还没有 ID 的图片。失败的图片标为 failed，等用户在缩略图上点“重试”后再传，已成功的不重传。
+  // 逐张上传还没有 ID 的图片。失败的标为 failed，等用户点“重试”再传，已成功的不重传。
   async function uploadAll(sid, images, epoch) {
     for (;;) {
       const todo = images.filter((img) => !img.id);
       todo.forEach((img) => { img.state = 'uploading'; });
-      setActivity('正在上传图片', `${images.length - todo.length}/${images.length}`);
-      renderThread(phaseOf());
+      S.activity = { label: `正在上传图片 ${images.length - todo.length}/${images.length}` };
+      renderThread();
       await Promise.all(todo.map(async (img) => {
-        try { img.id = (await uploadImage(sid, img.file)).id; img.state = 'done'; }
-        catch (error) { img.state = 'failed'; img.error = error.message; }
+        try { img.id = (await uploadImage(sid, img.file)).id; img.state = 'done'; } catch (error) { img.state = 'failed'; img.error = error.message; }
       }));
       if (epoch !== S.epoch) return false;
       const failed = images.filter((img) => !img.id);
       if (!failed.length) return true;
-      S.activity = { label: `${failed.length} 张图片上传失败`, detail: failed[0].error, start: Date.now() };
-      renderThread(phaseOf());
+      S.activity = { label: `${failed.length} 张图片上传失败：${failed[0].error}。点缩略图上的“重试”` };
+      renderThread();
       await new Promise((resolve) => { S.retryUpload = resolve; });
       S.retryUpload = null;
       if (epoch !== S.epoch) return false;
     }
   }
 
-  async function runAnalyze(text, attach) {
+  // 解析 SSE：按空行切消息，取 id / event / data；以 ":" 开头的是注释，": turn <id>" 带着轮次 ID。
+  async function readSse(response, onEvent, onComment) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.search(/\r?\n\r?\n/)) >= 0) {
+        const block = buffer.slice(0, cut);
+        buffer = buffer.slice(cut).replace(/^\r?\n\r?\n/, '');
+        let id = null; let data = '';
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith(':')) { onComment(line.slice(1).trim()); continue; }
+          if (line.startsWith('id:')) id = Number(line.slice(3).trim());
+          else if (line.startsWith('data:')) data += line.slice(5).replace(/^ /, '');
+        }
+        if (data) { try { onEvent(id, JSON.parse(data)); } catch (_) { /* 坏数据忽略 */ } }
+      }
+    }
+  }
+
+  function applyEvent(turn, seq, ev) {
+    if (seq !== null && seq <= turn.lastSeq) return;
+    if (seq !== null) turn.lastSeq = seq;
+    const last = turn.items[turn.items.length - 1];
+    if (ev.type === 'text') {
+      if (last && last.kind === 'text') last.text += ev.delta; else turn.items.push({ kind: 'text', text: ev.delta });
+      renderThreadSoon();
+    } else if (ev.type === 'tool_start') {
+      turn.items.push({ kind: 'tool', callId: ev.call_id, n: ev.n, code: ev.code, state: 'running' });
+      renderThreadSoon();
+    } else if (ev.type === 'tool_result') {
+      const tool = turn.items.find((i) => i.kind === 'tool' && i.callId === ev.call_id);
+      if (tool) Object.assign(tool, { state: ev.ok ? 'ok' : 'fail', summary: ev.summary, error: ev.error, elapsed: ev.elapsed_s });
+      renderThreadSoon();
+    } else if (ev.type === 'version') {
+      turn.items.push({ kind: 'version', version: ev.version });
+      onNewVersion(ev.version);
+    } else if (ev.type === 'done' || ev.type === 'error') {
+      turn.end = ev;
+    }
+  }
+
+  // 新版本：刷新版本列表，右侧切到它。
+  async function onNewVersion(n) {
+    const epoch = S.epoch;
+    try {
+      const data = await api('GET', `/api/sessions/${S.sessionId}/versions`);
+      if (epoch !== S.epoch) return;
+      S.versions = data.versions;
+      S.currentVersion = data.current;
+    } catch (_) { /* 结束时会整体刷新 */ }
+    S.viewing = n;
+    renderAll();
+    loadModel(n);
+  }
+
+  // 一轮结束：整体刷新消息和版本，清掉过程条目。出错时保留已经说出的文字。
+  async function finishTurn(epoch, turn) {
+    turn.running = false;
+    const end = turn.end;
+    const leftover = turn.items.filter((i) => i.kind === 'text' && i.text.trim()).map((i) => i.text).join('\n\n');
+    try { await loadDetail(); } catch (_) { /* 保留当前显示 */ }
+    if (epoch !== S.epoch) return;
+    S.turn = null; S.localUser = null; S.activity = null;
+    if (end && end.type === 'error') {
+      if (leftover) S.notices.push({ kind: 'text', text: leftover });
+      S.notices.push({ kind: end.cancelled || end.interrupted ? 'note' : 'error', text: end.message || '这一轮出错了' });
+    }
+    if (S.viewing === null && S.versions.length) { S.viewing = S.currentVersion ?? S.versions[S.versions.length - 1].version; loadModel(S.viewing); }
+    try { await loadSessions(); } catch (_) { /* 列表刷新失败不影响当前页面 */ }
+    renderAll();
+  }
+
+  // 断线后接上同一轮：先用 SSE 带 Last-Event-ID 重连，连不上就退回轮询。
+  async function followTurn(epoch, turn) {
+    const sid = S.sessionId;
+    let failures = 0;
+    while (epoch === S.epoch && !turn.end) {
+      try {
+        turn.controller = new AbortController();
+        const res = await fetch(`/api/sessions/${sid}/turns/${turn.id}/stream`, { headers: { 'Last-Event-ID': String(turn.lastSeq) }, signal: turn.controller.signal });
+        if (!res.ok) throw new Error(String(res.status));
+        failures = 0;
+        await readSse(res, (seq, ev) => applyEvent(turn, seq, ev), () => {});
+      } catch (error) {
+        if (epoch !== S.epoch) return;
+        failures += 1;
+      }
+      if (turn.end) break;
+      if (failures >= 3) {
+        try {
+          const data = await api('GET', `/api/sessions/${sid}/turns/${turn.id}/events?after=${turn.lastSeq}`);
+          for (const ev of data.events) applyEvent(turn, ev.seq, ev);
+          if (data.finished && !turn.end) turn.end = { type: 'done' };
+        } catch (_) { /* 下一圈再试 */ }
+      }
+      if (!turn.end) await sleep(failures >= 3 ? 2000 : 3000);
+    }
+    if (epoch === S.epoch) await finishTurn(epoch, turn);
+  }
+
+  async function sendMessage(text, attach) {
     const epoch = S.epoch;
     const images = attach.map((a) => ({ file: a.file, url: a.url, id: null, state: 'uploading' }));
-    let ok = false;
-    S.busy.analyze = true;
-    S.localUser = { text, at: Date.now(), images };
-    setActivity('正在准备分析', '');
+    S.notices = [];
+    S.localUser = { text, images };
+    S.turn = { id: null, items: [], running: true, lastSeq: 0, controller: null };
+    const turn = S.turn;
+    S.activity = { label: '正在准备…' };
+    S.stickBottom = true;
     renderAll();
-    let failed = false;
+    let started = false;
     try {
       if (!S.sessionId) {
-        const title = text.length > 24 ? `${text.slice(0, 24)}…` : text;
-        const created = await api('POST', '/api/sessions', { title });
+        const title = (text || '图片建模');
+        const created = await api('POST', '/api/sessions', { title: title.length > 24 ? `${title.slice(0, 24)}…` : title });
+        if (epoch !== S.epoch) return;
         S.sessionId = created.id;
       }
       const sid = S.sessionId;
-      if (images.length) {
-        if (!(await uploadAll(sid, images, epoch))) return;
-      }
-      setActivity('正在读取图片并提交分析', '');
-      renderThread(phaseOf());
-      const sub = await api('POST', `/api/sessions/${sid}/analyze`, { text, attachment_ids: images.map((img) => img.id) });
-      const first = analyzeActivity({});
-      setActivity(first.label, first.detail);
-      renderThread(phaseOf());
-      S.analysisTaskId = sub.task_id;
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/analyze/${sub.task_id}`), epoch, (progress) => {
-        const next = analyzeActivity(progress);
-        if (!S.activity || (S.activity.label === next.label && S.activity.detail === next.detail)) return;
-        // 阶段变化时保留总计时，只换文案
-        S.activity.label = next.label;
-        S.activity.detail = next.detail;
-        renderThread(phaseOf());
+      if (images.length && !(await uploadAll(sid, images, epoch))) return;
+      S.activity = { label: '正在思考…' };
+      renderThread();
+      turn.controller = new AbortController();
+      const res = await fetch(`/api/sessions/${sid}/messages`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: turn.controller.signal,
+        body: JSON.stringify({ text, attachment_ids: images.map((img) => img.id) }),
       });
-      if (!done) return;
-      if (done.status === 'completed') {
-        ok = true;
-        await refreshMessages();
-        // 放在刷新之后，这样用时和用量显示在分析结果下面
-        if (done.stats) addEvent('note', '', analyzeStatsText(done.stats));
-      } else {
-        failed = true;
-        addEvent('error', '分析失败', done.error || '未知原因');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${res.status}）`);
       }
+      started = true;
+      renderComposer();
+      try {
+        await readSse(res, (seq, ev) => applyEvent(turn, seq, ev), (c) => {
+          const m = /^turn (\S+)/.exec(c);
+          if (m) { turn.id = m[1]; renderComposer(); renderIds(); }
+        });
+      } catch (_) { /* 断线：下面接着重连 */ }
+      if (epoch !== S.epoch) return;
+      if (!turn.end && turn.id) { await followTurn(epoch, turn); return; }
+      if (!turn.end) turn.end = { type: 'error', message: '连接中断了，请刷新页面查看这一轮的结果' };
+      await finishTurn(epoch, turn);
     } catch (error) {
-      failed = true;
-      if (epoch === S.epoch) addEvent('error', '分析出错', error.message);
-    } finally {
-      if (epoch === S.epoch) {
-        S.busy.analyze = false; S.localUser = null; S.activity = null;
-        if (failed && !S.scenes.length) { $('text').value = text; S.attach = attach; }
-        else attach.forEach((a) => URL.revokeObjectURL(a.url));
-        try { await loadSessions(); } catch (_) { /* 列表刷新失败不影响当前页面 */ }
-        renderAll();
-      } else if (!ok) {
-        attach.forEach((a) => URL.revokeObjectURL(a.url));
+      if (epoch !== S.epoch) return;
+      // 还没开始的失败（校验、409、上传出错）：把文字和图片还给输入框，让用户修改后重发
+      S.turn = null; S.localUser = null; S.activity = null;
+      S.notices.push({ kind: 'error', text: error.message });
+      if (!started) {
+        if (!S.messages.length) $('text').value = text;
+        S.attach = attach;
+        if (S.sessionId && !S.messages.length && !S.versions.length) { /* 空会话保留，下一次发送继续用 */ }
       }
-    }
-  }
-
-  async function runChat(text) {
-    const epoch = S.epoch;
-    S.busy.chat = true;
-    S.localUser = { text, at: Date.now() };
-    setActivity('Agent 正在思考');
-    renderAll();
-    try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/chat`, { text });
-      if (epoch !== S.epoch) return;
-      await applyChatOutcome(out);
-    } catch (error) {
-      if (epoch === S.epoch) addEvent('error', '对话出错', error.message);
-    } finally {
-      if (epoch === S.epoch) { S.busy.chat = false; S.localUser = null; S.activity = null; renderAll(); }
-    }
-  }
-
-  async function applyChatOutcome(out) {
-    S.waiting = out.status === 'waiting' ? out.questions : null;
-    S.choices = {};
-    S.dockMsg = null;
-    await refreshMessages();
-  }
-
-  async function submitAnswers() {
-    const epoch = S.epoch;
-    const answers = S.waiting.map((q) => ({ call_id: q.call_id, answer: S.choices[q.call_id] }));
-    const reestimating = answers.some((a) => a.answer === '让 Agent 再估一次');
-    S.busy.chat = true;
-    setActivity(reestimating ? 'Agent 正在重新估算' : 'Agent 正在继续确认', reestimating ? '参考已确认的尺寸，通常几十秒' : '');
-    renderAll();
-    try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/chat/answers`, { answers });
-      if (epoch !== S.epoch) return;
-      await applyChatOutcome(out);
-    } catch (error) {
-      if (epoch === S.epoch) { S.dockMsg = { text: error.message, error: true }; S.choices = {}; }
-    } finally {
-      if (epoch === S.epoch) { S.busy.chat = false; S.activity = null; renderAll(); }
-    }
-  }
-
-  // ───────────── 动作：尺寸、规划、建模 ─────────────
-
-  // 接受近似方案后继续规划（复盘 P1）。后端在接受前拒绝规划，这里只负责告诉后端并往下走。
-  async function acceptLimits() {
-    const epoch = S.epoch;
-    S.busy.limits = true; S.dockMsg = null;
-    renderAll();
-    try {
-      await api('POST', `/api/sessions/${S.sessionId}/accept-limitations`);
-      if (epoch !== S.epoch) return;
-      await refreshMessages();
-      S.busy.limits = false;
       renderAll();
-      await runPlan(null);
-    } catch (error) {
-      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
     } finally {
-      if (epoch === S.epoch) { S.busy.limits = false; renderAll(); }
+      if (epoch === S.epoch && !S.turn) attach.forEach((a) => { if (!S.attach.includes(a)) URL.revokeObjectURL(a.url); });
     }
   }
 
-  function cancelLimits() {
-    S.dockMsg = { text: '请在下面补充或修改需求，我会重新分析。' };
-    renderDock(phaseOf());
-    $('text').focus();
+  async function stopTurn() {
+    const turn = S.turn;
+    if (!turn || !turn.id) return;
+    $('btnSend').disabled = true;
+    try { await api('POST', `/api/sessions/${S.sessionId}/turns/${turn.id}/cancel`); } catch (error) { S.notices.push({ kind: 'error', text: error.message }); renderThread(); }
   }
 
-  async function confirmDimensions() {
-    const pending = pendingOf(currentScene());
-    const confirmations = pending
-      .filter((d) => S.adopted.has(dimKey(d)) && S.dimDraft[dimKey(d)] !== '' && Number.isFinite(Number(S.dimDraft[dimKey(d)])))
-      .map((d) => ({ component_id: d.component_id, name: d.name, value: Number(S.dimDraft[dimKey(d)]) }));
-    if (!confirmations.length) return;
+  // ───────────── 版本 ─────────────
+
+  function viewVersion(n) {
+    if (S.viewing === n || !versionOf(n)) return;
+    S.viewing = n;
+    renderRight();
+    renderThread();
+    loadModel(n);
+  }
+
+  async function restoreVersion(n) {
     const epoch = S.epoch;
-    S.busy.confirm = true;
-    S.dockMsg = { text: '正在写回尺寸…' };
-    renderDockControls();
     try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/analyze/${S.analysisTaskId}/dimensions`, { confirmations });
-      if (epoch !== S.epoch) return;
-      if (!out.ok) { S.dockMsg = { text: `写回失败：${out.errors.join('；')}`, error: true }; return; }
-      S.dockMsg = null;
-      await refreshMessages();
-      // reason 为 limitations_not_accepted 时没有自动规划，刷新后的阶段会是 limits，页面显示限制卡片。
-      if (out.planning) { S.busy.confirm = false; renderAll(); await runPlan(out.task_id); }
+      await api('POST', `/api/sessions/${S.sessionId}/versions/${n}/restore`);
+      await loadDetail();
     } catch (error) {
-      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
-    } finally {
-      if (epoch === S.epoch) { S.busy.confirm = false; renderAll(); }
+      S.notices.push({ kind: 'error', text: `切换版本失败：${error.message}` });
     }
-  }
-
-  // 重新估算：envelopeOnly 为 true 时用页面上填的整体尺寸；only 是单项 [{component_id, name}]。
-  // 完成后新的 Scene 会作为最新的助手消息保存，这里刷新后把新估算值预填进输入框，但不替用户“采用”。
-  async function runReestimate({ envelope, only }) {
-    const epoch = S.epoch;
-    const body = {};
-    if (envelope) body.envelope = envelope;
-    if (only) body.only = only;
-    S.busy.reestimate = true;
-    S.dockMsg = { text: only ? '正在推荐…' : '正在按整体尺寸重新估算，通常需要几十秒…' };
-    renderDock(phaseOf());
-    try {
-      const sub = await api('POST', `/api/sessions/${S.sessionId}/analyze/${S.analysisTaskId}/reestimate`, body);
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${S.sessionId}/analyze/${sub.task_id}`), epoch, null);
-      if (!done) return;
-      if (done.status !== 'completed') { S.dockMsg = { text: done.error || '重新估算失败', error: true }; return; }
-      // 之后的写回走新任务，旧任务的结果服务端已同步，但任务 ID 以最新为准。
-      S.analysisTaskId = sub.task_id;
-      const touched = only ? new Set(only.map((t) => `${t.component_id}.${t.name}`)) : null;
-      await refreshMessages();
-      for (const dim of pendingOf(currentScene())) {
-        const key = dimKey(dim);
-        if (dim.source !== 'estimated') continue;
-        if (touched && !touched.has(key)) continue;
-        if (S.adopted.has(key)) continue;
-        S.dimDraft[key] = String(dim.value);
-      }
-      const n = done.stats && done.stats.reestimated;
-      S.dockMsg = { text: `已重新估算 ${Number.isFinite(n) ? n : ''} 项，请核对后再采用` };
-    } catch (error) {
-      if (epoch === S.epoch) S.dockMsg = { text: error.message, error: true };
-    } finally {
-      if (epoch === S.epoch) { S.busy.reestimate = false; renderAll(); }
-    }
-  }
-
-  async function runPlan(startedTaskId) {
-    const epoch = S.epoch;
-    S.busy.plan = true; S.plan = null; S.planTaskId = null; S.layoutWarnings = []; S.build = null; S.gate = null; S.review = null; S.dockMsg = null;
-    S.expanded.delete('plan-steps'); S.expanded.delete('failed-steps');
-    disposeViewer(); S.modelState = '';
-    setActivity('正在生成规划', '通常需要几分钟');
-    renderAll();
-    try {
-      const sid = S.sessionId;
-      let taskId = startedTaskId;
-      if (!taskId) taskId = (await api('POST', `/api/sessions/${sid}/plan`)).task_id;
-      if (epoch === S.epoch) S.planTaskId = taskId;
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${taskId}`), epoch);
-      if (!done) return;
-      if (done.status === 'completed' && done.plan) {
-        S.plan = done.plan;
-        S.layoutWarnings = done.layout_warnings || [];
-        addEvent('done', `规划完成 · 共 ${done.plan.steps.length} 步`, planSummary(done.plan));
-        if (S.layoutWarnings.length) addEvent('warn', `布局预检：${S.layoutWarnings.length} 处和 Scene 对不上`, layoutWarningLines().join('\n'));
-      } else {
-        addEvent('error', '规划失败', done.error || '未知原因');
-      }
-    } catch (error) {
-      if (epoch === S.epoch) addEvent('error', '规划出错', error.message);
-    } finally {
-      if (epoch === S.epoch) { S.busy.plan = false; S.activity = null; renderAll(); }
-    }
-  }
-
-  const LAYOUT_KIND_LABELS = { segment: '没有连在一起', disconnected: '该相连却分开', component_size: '尺寸对不上' };
-  const layoutKindLabel = (item) => LAYOUT_KIND_LABELS[item.kind] || '可能放不进';
-
-  // 预检里的名字是 FreeCAD 组件名，转成场景里的部件名给人看。后三类的 message 已经是场景里的部件名，原样显示。
-  function layoutWarningLines() {
-    return S.layoutWarnings.map((item) => {
-      if (LAYOUT_KIND_LABELS[item.kind]) return item.message;
-      const part = partLabelOf(item.component, 1);
-      const container = partLabelOf(String(item.container).split('、')[0], 1);
-      const names = part === item.component && container === item.container ? '' : `${part} 与 ${container}：`;
-      return `${names}${item.message}`;
-    });
-  }
-
-  function layoutNoteHtml() {
-    if (!S.layoutWarnings.length) return '';
-    const lines = layoutWarningLines();
-    const items = S.layoutWarnings.map((item, i) => `<p class="layout-note"><b>${esc(layoutKindLabel(item))}</b> ${esc(lines[i])}</p>`).join('');
-    return `${items}<p class="layout-note tail">这是建模前按参数做的估算，不拦截建模。冲突来自尺寸本身互相矛盾时，重新建模得到同样的结果。</p>`;
-  }
-
-  function planSummary(plan) {
-    const solids = plan.steps.filter((s) => ['cad_create_primitive', 'cad_create_sweep', 'cad_create_blade'].includes(s.tool)).length;
-    const patterns = plan.steps.filter((s) => ['cad_create_pattern', 'cad_create_linear_pattern'].includes(s.tool)).length;
-    const exports = (plan.exports || []).join('、');
-    return `创建 ${solids} 个部件、${patterns} 个阵列，装配并校验${exports ? `，导出 ${exports}` : ''}。`;
-  }
-
-  async function runBuild() {
-    const epoch = S.epoch;
-    S.busy.build = true; S.build = null; S.gate = null; S.review = null; S.dockMsg = null; S.queueAhead = null;
-    disposeViewer(); S.modelState = '';
-    setActivity('正在建模');
-    renderAll();
-    try {
-      const sid = S.sessionId;
-      const sub = await api('POST', `/api/sessions/${sid}/build`);
-      S.buildTaskId = sub.task_id;
-      const done = await pollUntilDone(() => api('GET', `/api/sessions/${sid}/build/${sub.task_id}`), epoch, (progress) => {
-        const ahead = Number.isInteger(progress.queue_ahead) ? progress.queue_ahead : null;
-        if (ahead === S.queueAhead) return;
-        S.queueAhead = ahead;
-        renderAll();
-      });
-      if (!done) return;
-      S.build = done;
-      if (done.status === 'completed' && done.ok) {
-        addEvent('done', '建模完成', `${done.steps.length} 步全部成功。`);
-        applyBuildReview(done);
-      } else {
-        const failure = failureOf(done);
-        addEvent('error', '建模未全部成功', failure ? [failureSummary(failure), ...failureLines(failure)].join('\n') : '未知原因');
-      }
-    } catch (error) {
-      if (epoch === S.epoch) addEvent('error', '建模出错', error.message);
-    } finally {
-      if (epoch === S.epoch) {
-        S.busy.build = false; S.activity = null; S.queueAhead = null; renderAll();
-        if (S.build && S.build.status === 'completed' && S.build.ok) {
-          loadModel(S.buildTaskId, epoch);
-          await followReview(epoch);
-        }
-      }
-    }
-  }
-
-  // 建模任务的自评结论和导出状态同步到页面。gate 为 not_reviewed 等没有结论的状态时 S.review 为 null。
-  function applyBuildReview(task) {
-    S.build = { ...S.build, ...task };
-    S.gate = task.gate || null;
-    S.review = task.review || null;
-  }
-
-  // 建模成功后服务端会自动自评，通过则自动导出。这里轮询到自评和导出都结束，期间页面显示进度。
-  async function followReview(epoch) {
-    const sid = S.sessionId;
-    const taskId = S.buildTaskId;
-    let announced = false;
-    for (let i = 0; i < 300; i += 1) {
-      const task = await api('GET', `/api/sessions/${sid}/build/${taskId}`);
-      if (epoch !== S.epoch || taskId !== S.buildTaskId) return;
-      const working = task.reviewing || task.exporting || (task.gate !== 'not_reviewed' && task.exported === false && !task.export_error && ['passed', 'accepted', 'skipped'].includes(task.gate));
-      applyBuildReview(task);
-      renderAll();
-      if (!working) break;
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
-    if (epoch !== S.epoch) return;
-    const gate = S.gate;
-    if (!announced && S.review) {
-      announced = true;
-      const issues = (S.review.issues || []).map((i) => `${i.severity === 'major' ? '[主要]' : '[次要]'} ${i.description}`);
-      const lines = [...(S.review.observations || []), ...issues, S.review.suggestion || ''].filter(Boolean);
-      addEvent(gate === 'passed' ? 'done' : 'warn', gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题，还没有导出', lines.join('\n'));
-    } else if (S.build && S.build.review_error) {
-      addEvent('error', '预览自评没有完成', S.build.review_error);
-    }
-    renderAll();
-  }
-
-  async function runExport() {
-    const epoch = S.epoch;
-    S.dockMsg = null;
-    try {
-      await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/export`);
-      if (epoch !== S.epoch) return;
-      S.build = { ...S.build, exporting: true, export_error: null };
-      renderAll();
-      await followReview(epoch);
-    } catch (error) {
-      if (epoch === S.epoch) { S.dockMsg = { text: error.message, error: true }; renderAll(); }
-    }
-  }
-
-  async function runReview() {
-    const epoch = S.epoch;
-    S.busy.review = true; S.dockMsg = null;
-    setActivity('正在检查预览图');
-    renderAll();
-    try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review`);
-      if (epoch !== S.epoch) return;
-      S.gate = out.gate;
-      if (!out.ok) { S.build = { ...S.build, review_error: out.error || '未知原因' }; addEvent('error', '预览自评没有完成', out.error || '未知原因'); return; }
-      S.review = out.review;
-      S.build = { ...S.build, review_error: null };
-      const issues = (out.review.issues || []).map((i) => `${i.severity === 'major' ? '[主要]' : '[次要]'} ${i.description}`);
-      const lines = [...(out.review.observations || []), ...issues, out.review.suggestion || ''].filter(Boolean);
-      addEvent(out.gate === 'passed' ? 'done' : 'warn', out.gate === 'passed' ? '预览自评：与需求一致' : '预览自评：发现问题，还没有导出', lines.join('\n'));
-      if (['passed', 'accepted', 'skipped'].includes(out.gate)) { S.busy.review = false; await followReview(epoch); }
-    } catch (error) {
-      if (epoch === S.epoch) addEvent('error', '预览自评出错', error.message);
-    } finally {
-      if (epoch === S.epoch) { S.busy.review = false; S.activity = null; renderAll(); }
-    }
-  }
-
-  async function decideReview(decision) {
-    try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/review-decision`, { decision });
-      S.gate = out.gate;
-      S.build = { ...S.build, exporting: true, export_error: null };
-      renderAll();
-      await followReview(S.epoch);
-      return;
-    } catch (error) {
-      S.dockMsg = { text: error.message, error: true };
-    }
-    renderAll();
-  }
-
-  async function runRepair() {
-    const epoch = S.epoch;
-    S.busy.repair = true; S.dockMsg = null;
-    setActivity('正在分析失败原因');
-    renderAll();
-    try {
-      const out = await api('POST', `/api/sessions/${S.sessionId}/build/${S.buildTaskId}/repair`);
-      if (epoch !== S.epoch) return;
-      if (!out.ok) { addEvent('error', '没有生成修复方案', out.error || '未知原因'); return; }
-      const repair = out.repair;
-      const lines = [repair.diagnosis, repair.needs_user && repair.user_question ? `需要你确认：${repair.user_question}` : '', `剩余修复次数 ${out.repairs_left}。方案只做诊断，页面暂不自动重做步骤。`];
-      addEvent('agent', '修复方案', lines.filter(Boolean).join('\n'));
-    } catch (error) {
-      if (epoch === S.epoch) addEvent('error', '请求修复方案出错', error.message);
-    } finally {
-      if (epoch === S.epoch) { S.busy.repair = false; S.activity = null; renderAll(); }
-    }
+    if (epoch === S.epoch) renderAll();
   }
 
   // ───────────── 3D 查看器 ─────────────
@@ -1834,60 +1057,35 @@
     $('stageSize').textContent = '';
   }
 
-  // 查看器里的部件名是 FreeCAD 对象名；用规划把它对回场景里的中文部件名。
-  // 一个阵列可能覆盖场景里的多个组件（例如三段机匣只建了一个阵列），此时列出这些组件的名字。
-  function partLabelOf(name, solids) {
-    const plan = (S.build && S.build.plan) || S.plan;
-    const scene = currentScene();
-    if (!scene) return name;
-    const steps = plan ? plan.steps : [];
-    const byId = (id) => scene.components.find((c) => c.id === id);
-    const stepOf = (n) => steps.find((s) => s.arguments && s.arguments.component_name === n);
-    const resolve = (n, depth) => {
-      const step = stepOf(n);
-      if (!step) return null;
-      if (step.component_id) return step.component_id;
-      const source = step.arguments.source_component;
-      return source && depth < 3 ? resolve(source, depth + 1) : null;
-    };
-    const comp = byId(resolve(name, 0)) || byId(name);
-    if (!comp) return name;
-    if (solids <= 1 || (comp.count || 1) === solids) return comp.name;
-    const referenced = new Set(steps.flatMap((s) => [s.component_id, s.arguments && s.arguments.component_name]).filter(Boolean));
-    const group = [comp, ...scene.components.filter((c) => c !== comp && !referenced.has(c.id))];
-    return group.length === solids ? group.map((c) => c.name).join('、') : comp.name;
-  }
-
-  async function loadModel(taskId, epoch) {
+  async function loadModel(version) {
     const lib = window.AiCadViewer;
+    const epoch = S.epoch;
+    const token = ++S.loadToken;
+    disposeViewer();
     S.modelState = 'loading';
-    renderRight(phaseOf());
-    if (!lib) { S.modelState = 'failed'; renderRight(phaseOf()); return; }
+    renderRight();
+    if (!lib) { S.modelState = 'failed'; renderRight(); return; }
+    const stale = () => epoch !== S.epoch || token !== S.loadToken || S.viewing !== version;
     try {
-      const res = await fetch(`/api/sessions/${S.sessionId}/build/${taskId}/files/GLB`);
+      const res = await fetch(`/api/sessions/${S.sessionId}/versions/${version}/files/GLB`);
       if (!res.ok) throw new Error(String(res.status));
       const bytes = new Uint8Array(await res.arrayBuffer());
-      if (epoch !== S.epoch) return;
+      if (stale()) return;
       const parsed = lib.parseGlb(bytes);
       const solidsOf = (index) => (parsed.ok && parsed.parts[index] && parsed.parts[index].extras && parsed.parts[index].extras.solids) || 1;
       const state = { instance: null, parts: [], hidden: new Set(), selected: new Set(), toggles: { wire: false, outline: true, explode: false, rotate: false }, view: 'iso' };
       S.viewer = state;
       $('viewerHost').innerHTML = '';
       state.instance = lib.createViewer($('viewerHost'), {
-        onState: (value) => {
-          S.modelState = value;
-          if (value !== 'ready') renderRight(phaseOf());
-        },
+        onState: (value) => { if (stale()) return; S.modelState = value; if (value !== 'ready') renderRight(); },
         onReady: (info) => {
+          if (stale()) return;
           const colors = lib.colorsByIndex(lib.groupParts(info.parts));
           state.instance.setColors(colors);
-          state.parts = info.parts.map((part, index) => {
-            const solids = solidsOf(index);
-            return { index, name: part.name, solids, label: partLabelOf(part.name, solids), color: colors[index] };
-          });
+          state.parts = info.parts.map((part, index) => ({ index, name: part.name, solids: solidsOf(index), color: colors[index] }));
           S.modelState = 'ready';
           $('stageSize').textContent = `${lib.formatBbox({ x: info.size[0], y: info.size[1], z: info.size[2] })} · ${lib.formatInt(info.facets)} 个面片`;
-          renderRight(phaseOf());
+          renderRight();
         },
         onSelect: (index, options) => {
           if (index === null) state.selected.clear();
@@ -1901,60 +1099,50 @@
       });
       state.instance.load(bytes, 'glb');
     } catch (_) {
-      if (epoch === S.epoch) { S.modelState = 'failed'; renderRight(phaseOf()); }
+      if (!stale()) { S.modelState = 'failed'; renderRight(); }
     }
   }
 
   function markHover(index) {
-    document.querySelectorAll('#partsList .part').forEach((row) => {
-      row.dataset.hover = String(index !== null && Number(row.dataset.index) === index);
-    });
+    document.querySelectorAll('#partsList .part').forEach((row) => { row.dataset.hover = String(index !== null && Number(row.dataset.index) === index); });
   }
 
   // ───────────── 事件 ─────────────
 
-  function renderDockControls() {
-    const phase = phaseOf();
-    renderDock(phase);
-  }
+  const closePop = (pop, btn) => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  const closeIds = () => closePop($('idsPop'), $('btnIds'));
+  const closeDl = () => closePop($('dlPop'), $('btnDl'));
 
   $('btnSessions').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('sessPop').hidden;
-    if (open) closeIds();
+    if (open) { closeIds(); closeDl(); }
     $('sessPop').hidden = !open;
     $('btnSessions').setAttribute('aria-expanded', String(open));
     if (open) loadSessions().then(renderSessions).catch(() => {});
   });
   document.addEventListener('click', (event) => {
-    const inside = event.target.closest('.sess');
-    if (!$('sessPop').hidden && !(inside && inside.contains($('btnSessions')))) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
-    if (!$('idsPop').hidden && !(inside && inside.contains($('btnIds')))) closeIds();
+    if (!event.target.closest('.sess') || !event.target.closest('.sess').contains($('btnSessions'))) closePop($('sessPop'), $('btnSessions'));
+    if (!event.target.closest('.sess') || !event.target.closest('.sess').contains($('btnIds'))) closeIds();
+    if (!event.target.closest('.dl')) closeDl();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (!$('sessPop').hidden) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
-    if (!$('idsPop').hidden) closeIds();
+    closePop($('sessPop'), $('btnSessions')); closeIds(); closeDl();
   });
   $('sessPop').addEventListener('click', (event) => {
     const del = event.target.closest('[data-del]');
     if (del) { deleteSession(del.dataset.del, del); return; }
     const item = event.target.closest('[data-session], [data-new]');
     if (!item) return;
-    $('sessPop').hidden = true;
-    $('btnSessions').setAttribute('aria-expanded', 'false');
+    closePop($('sessPop'), $('btnSessions'));
     if (item.dataset.new) newSession();
     else if (item.dataset.session !== S.sessionId) openSession(item.dataset.session);
   });
-
-  function closeIds() {
-    $('idsPop').hidden = true;
-    $('btnIds').setAttribute('aria-expanded', 'false');
-  }
   $('btnIds').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('idsPop').hidden;
-    if (open) { $('sessPop').hidden = true; $('btnSessions').setAttribute('aria-expanded', 'false'); }
+    if (open) closePop($('sessPop'), $('btnSessions'));
     $('idsPop').hidden = !open;
     $('btnIds').setAttribute('aria-expanded', String(open));
     if (open) renderIds();
@@ -1962,16 +1150,18 @@
   $('idsPop').addEventListener('click', (event) => {
     const button = event.target.closest('[data-copy], [data-copy-all]');
     if (!button) return;
-    if (button.dataset.copyAll) copyText(idsText(idEntries()), '已复制全部 ID');
-    else copyText(button.dataset.copy, '已复制');
+    if (button.dataset.copyAll) copyText(idsText(idEntries()), '已复制全部 ID'); else copyText(button.dataset.copy, '已复制');
   });
+  $('btnDl').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = $('dlPop').hidden;
+    $('dlPop').hidden = !open;
+    $('btnDl').setAttribute('aria-expanded', String(open));
+  });
+  $('btnRef').addEventListener('click', () => { S.refOpen = !S.refOpen; renderRight(); });
 
   $('thread').addEventListener('click', (event) => {
-    if (event.target.closest('[data-retry]')) {
-      event.stopPropagation();
-      if (S.retryUpload) S.retryUpload();
-      return;
-    }
+    if (event.target.closest('[data-retry]')) { event.stopPropagation(); if (S.retryUpload) S.retryUpload(); return; }
     const zoom = event.target.closest('[data-zoom]');
     if (zoom) {
       const box = document.createElement('div');
@@ -1983,85 +1173,26 @@
       document.body.appendChild(box);
       return;
     }
+    const vrow = event.target.closest('[data-version]');
+    if (vrow) { viewVersion(Number(vrow.dataset.version)); return; }
     const quote = event.target.closest('.quote-text');
     if (!quote) return;
     const key = quote.dataset.key;
     if (S.expanded.has(key)) S.expanded.delete(key); else S.expanded.add(key);
     quote.dataset.open = String(S.expanded.has(key));
   });
-
-  // details 的 toggle 事件不冒泡，用捕获阶段在面板容器上接收，把展开状态记进 S.expanded。
-  $('dockWrap').addEventListener('toggle', (event) => {
-    const details = event.target.closest && event.target.closest('details.plan-steps');
+  // details 的 toggle 事件不冒泡，用捕获阶段接收，把展开状态记进 S.expanded（渲染会重写 HTML）。
+  $('thread').addEventListener('toggle', (event) => {
+    const details = event.target.closest && event.target.closest('details.tool');
     if (!details) return;
     if (details.open) S.expanded.add(details.dataset.key); else S.expanded.delete(details.dataset.key);
   }, true);
 
-  $('dockWrap').addEventListener('input', (event) => {
-    const axis = event.target.dataset && event.target.dataset.env;
-    if (axis) {
-      S.envelope[axis] = event.target.value;
-      const button = $('dockWrap').querySelector('[data-act="reestimate"]');
-      if (button) button.disabled = !ENVELOPE_FIELDS.some(([a]) => envelopeValue(a) !== null) || !!S.busy.reestimate;
-      return;
-    }
-    const row = event.target.closest('.drow[data-key]');
-    if (!row || !event.target.matches('input')) return;
-    const key = row.dataset.key;
-    const value = event.target.value;
-    S.dimDraft[key] = value;
-    if (value === '') S.adopted.delete(key); else S.adopted.add(key);
-    const chip = row.querySelector('.chip-btn');
-    chip.disabled = value === '';
-    chip.setAttribute('aria-pressed', String(S.adopted.has(key)));
-    chip.innerHTML = S.adopted.has(key) ? `${ic('check')}已采用` : '采用';
-    refreshConfirmButton();
-  });
-
-  function refreshConfirmButton() {
-    const button = $('dockWrap').querySelector('[data-act="confirm"]');
-    if (!button) return;
-    const pending = pendingOf(currentScene());
-    const count = pending.filter((d) => S.adopted.has(dimKey(d))).length;
-    button.disabled = count === 0 || !!S.busy.confirm;
-    button.textContent = confirmLabel(count, pending.length);
-  }
-
-  $('dockWrap').addEventListener('click', (event) => {
-    const target = event.target.closest('[data-act]');
-    if (!target || target.disabled) return;
-    const act = target.dataset.act;
-    if (act === 'adopt') {
-      const key = target.closest('.drow').dataset.key;
-      if (S.adopted.has(key)) S.adopted.delete(key); else if (S.dimDraft[key] !== '') S.adopted.add(key);
-      renderDock(phaseOf());
-    } else if (act === 'adopt-all') {
-      for (const dim of pendingOf(currentScene())) {
-        if (dim.source === 'estimated') { S.dimDraft[dimKey(dim)] = String(dim.value); S.adopted.add(dimKey(dim)); }
-      }
-      renderDock(phaseOf());
-    } else if (act === 'reestimate') {
-      const envelope = {};
-      for (const [axis] of ENVELOPE_FIELDS) { const v = envelopeValue(axis); if (v !== null) envelope[axis] = v; }
-      if (Object.keys(envelope).length) runReestimate({ envelope });
-    } else if (act === 'recommend') {
-      const row = target.closest('.drow');
-      const dim = pendingOf(currentScene()).find((d) => dimKey(d) === row.dataset.key);
-      if (dim) runReestimate({ only: [{ component_id: dim.component_id, name: dim.name }] });
-    } else if (act === 'confirm') confirmDimensions();
-    else if (act === 'accept-limits') acceptLimits();
-    else if (act === 'cancel-limits') cancelLimits();
-    else if (act === 'chat-confirm') runChat('请逐项确认待确认的尺寸。');
-    else if (act === 'answer') {
-      S.choices[target.dataset.call] = target.dataset.answer;
-      if (S.waiting.every((q) => S.choices[q.call_id])) submitAnswers(); else renderDock(phaseOf());
-    } else if (act === 'plan') runPlan(null);
-    else if (act === 'build') runBuild();
-    else if (act === 'review') runReview();
-    else if (act === 'export') runExport();
-    else if (act === 'repair') runRepair();
-    else if (act === 'copy-failure') copyFailure();
-    else if (act === 'decide') decideReview(target.dataset.decision);
+  $('vbar').addEventListener('click', (event) => {
+    const restore = event.target.closest('[data-restore]');
+    if (restore) { if (!restore.disabled) restoreVersion(Number(restore.dataset.restore)); return; }
+    const chip = event.target.closest('[data-version]');
+    if (chip) viewVersion(Number(chip.dataset.version));
   });
 
   $('stageTools').addEventListener('click', (event) => {
@@ -2077,17 +1208,13 @@
     if (tool === 'explode') state.instance.setExplode(state.toggles.explode ? 0.6 : 0);
     if (tool === 'rotate') state.instance.setAutoRotate(state.toggles.rotate);
   });
-
   function setView(view) {
     if (!S.viewer || !S.viewer.instance) return;
     S.viewer.view = view;
     S.viewer.instance.setView(view);
     $('stageViews').querySelectorAll('[data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
   }
-  $('stageViews').addEventListener('click', (event) => {
-    const button = event.target.closest('[data-view]');
-    if (button) setView(button.dataset.view);
-  });
+  $('stageViews').addEventListener('click', (event) => { const b = event.target.closest('[data-view]'); if (b) setView(b.dataset.view); });
 
   $('partsList').addEventListener('click', (event) => {
     const state = S.viewer;
@@ -2119,20 +1246,17 @@
 
   // 输入框
   const textBox = $('text');
-  function autosize() {
-    textBox.style.height = 'auto';
-    textBox.style.height = `${Math.min(textBox.scrollHeight, 140)}px`;
-  }
-  textBox.addEventListener('input', () => { autosize(); renderComposer(phaseOf()); });
+  function autosize() { textBox.style.height = 'auto'; textBox.style.height = `${Math.min(textBox.scrollHeight, 140)}px`; }
+  textBox.addEventListener('input', () => { autosize(); renderComposer(); });
   textBox.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composer').requestSubmit(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!running()) $('composer').requestSubmit(); }
   });
   $('btnAttach').addEventListener('click', () => $('file').click());
   $('file').addEventListener('change', () => {
     const room = MAX_IMAGES - S.attach.length;
     const files = [...$('file').files];
     $('file').value = '';
-    if (files.length > room) addEvent('warn', `最多上传 ${MAX_IMAGES} 张图片`, `超出的 ${files.length - room} 张没有添加。`);
+    if (files.length > room) S.notices.push({ kind: 'note', text: `最多上传 ${MAX_IMAGES} 张图片，超出的 ${files.length - room} 张没有添加。` });
     files.slice(0, Math.max(room, 0)).forEach((file) => S.attach.push({ file, name: file.name, url: URL.createObjectURL(file) }));
     renderAll();
   });
@@ -2141,16 +1265,17 @@
     if (!button) return;
     const [removed] = S.attach.splice(Number(button.dataset.remove), 1);
     if (removed) URL.revokeObjectURL(removed.url);
-    renderComposer(phaseOf());
+    renderComposer();
   });
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (running()) { stopTurn(); return; }
     const text = textBox.value.trim();
-    if (!text || anyBusy() || S.waiting) return;
+    if (!text && !S.attach.length) return;
     const attach = S.attach;
     textBox.value = ''; autosize();
     S.attach = [];
-    if (S.scenes.length) { attach.forEach((a) => URL.revokeObjectURL(a.url)); runChat(text); } else runAnalyze(text, attach);
+    sendMessage(text, attach);
   });
 
   // ───────────── 初始化 ─────────────
@@ -2203,15 +1328,15 @@
     renderAll();
     try {
       await loadSessions();
-      if (S.sessions.length) await openSession(S.sessions[0].id);
-      else renderAll();
+      if (S.sessions.length) await openSession(S.sessions[0].id); else renderAll();
     } catch (error) {
-      addEvent('error', '读取会话列表失败', error.message);
+      S.notices.push({ kind: 'error', text: `读取会话列表失败：${error.message}` });
       renderAll();
     }
   }
   init();
 })();
+
 </script>
 </body>
 </html>

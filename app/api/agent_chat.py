@@ -37,6 +37,7 @@ from app.api.deps import (
     StorageDep,
     require_active_session,
 )
+from app.api.versions_view import public_version
 from app.db.chat import PgChatRepository
 from app.db.turn_events import TurnEventRepository
 from app.db.versions import VersionRepository
@@ -224,27 +225,11 @@ async def cancel_turn(
     return {"cancelling": True}
 
 
-def _public_version(row: dict[str, Any], *, with_code: bool) -> dict[str, Any]:
-    out = {
-        "version": row["version"],
-        "parts": row["parts"],
-        "changes": row["changes"],
-        "files": sorted(row["files"]),
-        "previews": sorted(row["previews"]),
-        "is_current": row["is_current"],
-        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
-        "message_id": row.get("message_id"),
-    }
-    if with_code:
-        out["code"] = row["code"]
-    return out
-
-
 @router.get("/{session_id}/versions")
 async def list_versions(session_id: SessionId, repo: SessionRepo, pool: PoolDep) -> dict[str, Any]:
     await require_active_session(repo, session_id)
     rows = await VersionRepository(pool).list(session_id)
-    return {"versions": [_public_version(r, with_code=False) for r in rows], "current": next((r["version"] for r in rows if r["is_current"]), None)}
+    return {"versions": [public_version(r, with_code=False) for r in rows], "current": next((r["version"] for r in rows if r["is_current"]), None)}
 
 
 @router.get("/{session_id}/versions/{version}")
@@ -253,7 +238,7 @@ async def get_version(session_id: SessionId, version: Annotated[int, Path(ge=1, 
     row = await VersionRepository(pool).get(session_id, version)
     if row is None:
         raise HTTPException(status_code=404, detail=VERSION_NOT_FOUND_MESSAGE)
-    return _public_version(row, with_code=True)
+    return public_version(row, with_code=True)
 
 
 @router.post("/{session_id}/versions/{version}/restore")
@@ -267,7 +252,7 @@ async def restore_version(
     row = await VersionRepository(pool).set_current(session_id, version)
     if row is None:
         raise HTTPException(status_code=404, detail=VERSION_NOT_FOUND_MESSAGE)
-    return _public_version(row, with_code=True)
+    return public_version(row, with_code=True)
 
 
 @router.get("/{session_id}/versions/{version}/files/{fmt}")

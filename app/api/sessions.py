@@ -14,10 +14,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, StringConstraints
 
-from app.api.deps import SessionId, SessionRepo, require_active_session
+from app.api.deps import PoolDep, SessionId, SessionRepo, require_active_session
+from app.api.versions_view import public_version
+from app.db.versions import VersionRepository
 
 TITLE_MAX_LENGTH = 200
 
@@ -48,9 +50,16 @@ class MessageOut(BaseModel):
 
 
 class SessionDetail(SessionOut):
-    """会话详情，包含全部对话记录。"""
+    """会话详情，包含全部对话记录，以及对话式建模的版本和进行中的轮次（docs/agent-chat-redesign.md 4.5）。
+
+    versions 不含代码；current_version 没有版本时为 None；active_turn 是仍在进行（没有终态事件）的轮次 ID，页面刷新后
+    用它接上事件流。没有进行中的轮次或者数据库里还没有这些表时为 None。
+    """
 
     messages: list[MessageOut]
+    versions: list[dict[str, Any]] = []
+    current_version: int | None = None
+    active_turn: str | None = None
 
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -74,12 +83,23 @@ async def list_sessions(repo: SessionRepo) -> list[dict[str, Any]]:
 @router.get("/{session_id}", response_model=SessionDetail)
 async def get_session(
     session_id: SessionId,
+    request: Request,
     repo: SessionRepo,
+    pool: PoolDep,
 ) -> dict[str, Any]:
     """返回会话和全部对话记录。会话不存在或已删除时返回 404。"""
     session = await require_active_session(repo, session_id)
     messages = await repo.list_messages(session_id)
-    return {**session, "messages": messages}
+    versions = await VersionRepository(pool).list(session_id)
+    turns = getattr(request.app.state, "turns", None)
+    running = turns.active(session_id) if turns is not None else None
+    return {
+        **session,
+        "messages": messages,
+        "versions": [public_version(v, with_code=False) for v in versions],
+        "current_version": next((v["version"] for v in versions if v["is_current"]), None),
+        "active_turn": running.turn_id if running is not None else None,
+    }
 
 
 @router.delete("/{session_id}", status_code=204, response_model=None)

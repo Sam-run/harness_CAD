@@ -706,3 +706,39 @@ def test_下载_对象已不在存储里_404(h):
     sid = make_versions(h, 1)
     h.storage.objects.clear()
     assert h.client.get(f"/api/sessions/{sid}/versions/1/files/STEP").status_code == 404
+
+
+# ---------------------------------------------------------------- 会话详情带版本和进行中的轮次
+
+
+def test_会话详情带版本_当前版本_和进行中的轮次(h):
+    sid = h.session()
+    empty = h.client.get(f"/api/sessions/{sid}").json()
+    assert empty["versions"] == [] and empty["current_version"] is None and empty["active_turn"] is None
+
+    sid = make_versions(h)
+    detail = h.client.get(f"/api/sessions/{sid}").json()
+    assert [v["version"] for v in detail["versions"]] == [1, 2] and detail["current_version"] == 2
+    assert all("code" not in v for v in detail["versions"])
+    assert detail["active_turn"] is None and [m["role"] for m in detail["messages"]][:2] == ["user", "assistant"]
+
+    h.client.post(f"/api/sessions/{sid}/versions/1/restore")
+    assert h.client.get(f"/api/sessions/{sid}").json()["current_version"] == 1
+
+
+def test_会话详情在轮次进行中给出_active_turn(h):
+    sid = h.session()
+    gate = threading.Event()
+    h.model = scripted_model([("tool", "a"), "好了"], gate=gate)
+    registry = agent_chat.get_registry(type("R", (), {"app": h.app})())
+    t = threading.Thread(target=lambda: send(h, sid))
+    t.start()
+    for _ in range(300):
+        turn = registry.active(sid)
+        if turn is not None and turn.seq >= 3:
+            break
+        time.sleep(0.01)
+    assert h.client.get(f"/api/sessions/{sid}").json()["active_turn"] == turn.turn_id
+    gate.set()
+    t.join(10)
+    assert h.client.get(f"/api/sessions/{sid}").json()["active_turn"] is None
