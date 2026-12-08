@@ -323,7 +323,9 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 
 - 节点是 root 进程，白名单和 AST 检查只能挡误用，挡不住有意的攻击（`FreeCAD`/`Part` 本身能读写文件）。
 - **线上当前没有门禁。** `deploy/Caddyfile` 写了 `basic_auth`，但 2026-12-08 实测 `https://cad.agent2agent.chat` 不带账号访问 `/`、`/healthz` 和接口都返回 200，响应里没有 `WWW-Authenticate`，服务器上实际生效的 Caddy 配置与仓库不一致，原因没有查。2026-12-08 用户决定先保持这个状态，不处理。
-- 这意味着 `cad_run_script` 一旦部署，任何知道域名的人都能让节点上的 root 进程执行代码（白名单和 AST 只能挡误用）。原先"单用户门禁、只给受信任的内部使用者"的前提目前**不成立**。T1 到 T5 在功能分支上开发不受影响，**但合入 `deploy/combined`（推送即部署）之前，必须重新决定：恢复门禁，或做节点降权执行，或接受这个风险并记录。**- 要对更多用户开放之前，必须做节点降权执行：给 `cad_run_script` 单独的低权用户、无网络、只写工作目录、内存与 CPU 限制。需要改 `freecad-node.service`、`guard.py`、`Executor` 的子进程启动，会重启节点。**这一项不在本期，但上线说明里要写清楚这个前提。**
+- 这意味着 `cad_run_script` 一旦部署，任何知道域名的人都能让节点上的 root 进程执行代码（白名单和 AST 只能挡误用）。原先"单用户门禁、只给受信任的内部使用者"的前提目前**不成立**。T1 到 T5 在功能分支上开发不受影响，**但合入 `deploy/combined`（推送即部署）之前，必须重新决定：恢复门禁，或做节点降权执行，或接受这个风险并记录。**
+- 要对更多用户开放之前，必须做节点降权执行：给 `cad_run_script` 单独的低权用户、无网络、只写工作目录、内存与 CPU 限制。需要改 `freecad-node.service`、`guard.py`、`Executor` 的子进程启动，会重启节点。**这一项不在本期，但上线说明里要写清楚这个前提。**
+- 记录（2026-12-08）：T8 提交后、推送前再次向用户说明上面的风险，用户选择接受并要求推送。门禁和节点降权都没有做，`cad_run_script` 随这次推送首次上线，线上仍无门禁，节点上以 root 执行。要对更多用户开放之前的前提见上一条。
 - 另一条路是腾讯云 AGS 沙箱（E2B 兼容 SDK，适配层在 `app/sandbox/e2b.py`，目前无调用方）。2026-12-08 实测：北京、广州的 `tccli ags DescribeSandboxToolList` 都返回 0 个工具，0 个实例；`.env` 里的 E2B 凭证有效（`Sandbox.list` 调通），但 `SANDBOX_TOOL=aicad-sandbox` 在工具列表里查不到。历史上改走 SSH 节点的原因（见 git 提交 `a314b6f`、`6aa4fab`，以及被删的 `docs/ops/freecad-runbook.md`，用 `git show ac3a9a2^:docs/ops/freecad-runbook.md` 可读）是自定义镜像入口当时未开放、镜像里缺 `/usr/bin/envd`。`tccli ags CreateSandboxTool` 现在支持 `ToolType=custom` 和 `CustomConfiguration.Image`，值得再试，但会创建计费资源，要先征得同意。FreeCAD 镜像在 TCR：`ccr.ccs.tencentyun.com/aicad/freecad:1.1.4`（2026-12-02 记录，未重新核对）。
 
 ### 7.4 性能
