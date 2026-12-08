@@ -1,6 +1,6 @@
 # AI CAD 对话式重构：开发文档
 
-状态：待开发。本文可以在一个新的会话里直接执行，不依赖之前的对话。验证脚本和实验数据在 `scratch/codegen_spike/`（未提交），第 2 节说明如何使用。
+状态（2026-12-08）：T0 到 T6、T8 已完成并提交到 `deploy/combined`，T7 部分完成，进度见 8.1。验证脚本和实验数据在 `scratch/`（未提交）：`codegen_spike/` 是第 2 节的原始实验，`t7/` 是 T7 的量图脚本，`eval/` 是 T7 各组 A/B 的输出。
 
 ## 1. 目标与范围
 
@@ -323,8 +323,7 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 
 - 节点是 root 进程，白名单和 AST 检查只能挡误用，挡不住有意的攻击（`FreeCAD`/`Part` 本身能读写文件）。
 - **线上当前没有门禁。** `deploy/Caddyfile` 写了 `basic_auth`，但 2026-12-08 实测 `https://cad.agent2agent.chat` 不带账号访问 `/`、`/healthz` 和接口都返回 200，响应里没有 `WWW-Authenticate`，服务器上实际生效的 Caddy 配置与仓库不一致，原因没有查。2026-12-08 用户决定先保持这个状态，不处理。
-- 这意味着 `cad_run_script` 一旦部署，任何知道域名的人都能让节点上的 root 进程执行代码（白名单和 AST 只能挡误用）。原先"单用户门禁、只给受信任的内部使用者"的前提目前**不成立**。T1 到 T5 在功能分支上开发不受影响，**但合入 `deploy/combined`（推送即部署）之前，必须重新决定：恢复门禁，或做节点降权执行，或接受这个风险并记录。**
-- 要对更多用户开放之前，必须做节点降权执行：给 `cad_run_script` 单独的低权用户、无网络、只写工作目录、内存与 CPU 限制。需要改 `freecad-node.service`、`guard.py`、`Executor` 的子进程启动，会重启节点。**这一项不在本期，但上线说明里要写清楚这个前提。**
+- 这意味着 `cad_run_script` 一旦部署，任何知道域名的人都能让节点上的 root 进程执行代码（白名单和 AST 只能挡误用）。原先"单用户门禁、只给受信任的内部使用者"的前提目前**不成立**。T1 到 T5 在功能分支上开发不受影响，**但合入 `deploy/combined`（推送即部署）之前，必须重新决定：恢复门禁，或做节点降权执行，或接受这个风险并记录。**- 要对更多用户开放之前，必须做节点降权执行：给 `cad_run_script` 单独的低权用户、无网络、只写工作目录、内存与 CPU 限制。需要改 `freecad-node.service`、`guard.py`、`Executor` 的子进程启动，会重启节点。**这一项不在本期，但上线说明里要写清楚这个前提。**
 - 另一条路是腾讯云 AGS 沙箱（E2B 兼容 SDK，适配层在 `app/sandbox/e2b.py`，目前无调用方）。2026-12-08 实测：北京、广州的 `tccli ags DescribeSandboxToolList` 都返回 0 个工具，0 个实例；`.env` 里的 E2B 凭证有效（`Sandbox.list` 调通），但 `SANDBOX_TOOL=aicad-sandbox` 在工具列表里查不到。历史上改走 SSH 节点的原因（见 git 提交 `a314b6f`、`6aa4fab`，以及被删的 `docs/ops/freecad-runbook.md`，用 `git show ac3a9a2^:docs/ops/freecad-runbook.md` 可读）是自定义镜像入口当时未开放、镜像里缺 `/usr/bin/envd`。`tccli ags CreateSandboxTool` 现在支持 `ToolType=custom` 和 `CustomConfiguration.Image`，值得再试，但会创建计费资源，要先征得同意。FreeCAD 镜像在 TCR：`ccr.ccs.tencentyun.com/aicad/freecad:1.1.4`（2026-12-02 记录，未重新核对）。
 
 ### 7.4 性能
@@ -357,11 +356,26 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 
 顺序：T0 先行（它决定 T4 和 T5 的传输方式），T1 到 T4 后端可以并行，T5 依赖 T3 和 T4，T6 在 T3 之后，T7 在 T6 之后，T8 最后。
 
+### 8.1 进度（2026-12-08）
+
+- T0：已完成（`f89fa08`），选定 SSE。
+- T1：已完成（`16080cb`）。T2：已完成（`05eea02`）。T3：已完成（`87cbae5`）。T4：已完成（`df1009a`）。
+- T3 之后补了一处：一轮对话里多次成功运行只保留最后一个版本（`3c696f9`），页面里变化标注相对本轮开始时的当前版本，给模型看的变化清单仍相对上一次运行。
+- T5：已完成（`123b582`）。页面由用户在本机验收，没有做浏览器自动化测试。
+- T6：已完成（`9cfa7c2`、`d717cd9`）。`scripts/eval_codegen.py` 的 `result.json` 带每次运行的结果，`summary.json` 汇总失败原因。
+- T7：部分完成。
+  - 已合入：`sweep` 路径弯得比截面急时自动缩小截面（最多 25%），并通过 `notices` 告诉模型（`8ec18fc`）。
+  - 实验中查出并修复了两处 FreeCAD 段错误：受限环境拒绝 `PartEnums` 导入导致 `Part.makeCompound` 崩溃（`9eeb2f1`）；`makeFillet` 在边数很多、边很短的形体上崩溃，现在调用前拦截，进程崩溃和超时作为结构化错误交还模型，不再结束整轮（`b19561e`）。
+  - 未合入：先从原图剪影量出布局数字、附在第一条消息里。耳机图一张、每组 5 次的结果：基线 IoU 均值 0.392（建模 5/5 成功，29 次运行失败 6 次）；附测量数字 0.843（5/5，30 次运行失败 15 次）。合入 `sweep` 缩小和提示词后 0.702（4/5）；再修了两处崩溃并加追问后 0.86（4 次有值，建模 3/5，追问 2/3）。IoU 明显提高，但运行失败率和耗时也上升。没合入的原因：量图和打分用的是同一张手工剪影，IoU 偏乐观；只测了一张图；整体高度 75 mm 是假设；还没有从任意用户图提取剪影的办法。量图脚本只在 `scratch/t7/measure.py`，`--measure` 只在评估脚本里。
+  - 还没处理的失败类型：全角括号等语法错误（可在 `check_source` 里转成明确的中文提示）、`Cannot normalize null vector`、几何无效（占比最大）、`Geom_TrimmedCurve` 参与 `fuse`、OCC `BRep_API: command not done`。
+- T8：已完成（`6ffcd19`）。删了 4 个旧路由（15 个接口）、`app/contracts/`、`llm/agents.py`、`llm/extract.py`、13 个旧服务、`db/jobs.py`、`db/tasks.py`、`sandbox/store.py`、`prompts/estimate.md`、3 个配置项和只测旧链路的测试。保留：`prompts/` 里另外 4 个（Node 侧 `lib/analysis.js` 在读）、`sandbox/e2b.py`、`schema.sql` 里的旧表、`keys.py` 里旧的 `jobs/` 键布局。
+- T8 带来的变化：跨会话并发准入随 `build_admission.py` 删除，现在只有同会话互斥（4.2.4）；旧链路上报的 CLS 事件 `kimi_call`、`kimi_raw_output` 没了，对话链路还没有接入上报，目前只剩 `service_start`。
+
 ## 9. 测试与验收
 
 ### 9.1 自动化
 
-- 现有测试里与旧链路强绑定的（`test_contracts.py`、`test_layout.py`、`test_plan_fallbacks.py`、`test_progress.py`、`test_result.py`、`test_repair_review.py`、`test_limitations.py`、`test_export_gate.py`、`test_build_*.py`、`test_reestimate.py`、`test_chat_reestimate.py`、`test_dimensions_route.py`、`test_unknown_ratio.py` 等）**在 T8 之前不要动**，它们保护着尚未删除的旧代码。新代码的测试新建文件，不改旧文件。
+- 现有测试里与旧链路强绑定的（`test_contracts.py`、`test_layout.py`、`test_plan_fallbacks.py`、`test_progress.py`、`test_result.py`、`test_repair_review.py`、`test_limitations.py`、`test_export_gate.py`、`test_build_*.py`、`test_reestimate.py`、`test_chat_reestimate.py`、`test_dimensions_route.py`、`test_unknown_ratio.py` 等）T8 已随旧代码一起删除（`test_llm.py`、`test_db.py`、`test_api.py`、`test_sandbox.py` 等混合文件只删了旧用例，保留的部分见 `6ffcd19`）。
 - 能保留的：`test_ssh_sandbox.py`、`test_freecad_node_guard.py`、`test_freecad_node_cleanup.py`、`test_node_deploy.py`、`test_storage.py`（需随 `keys.py` 扩展）、`test_db.py`、`test_config*.py`、`test_llm.py`、`test_sandbox.py`。
 - Agent 层测试不调真实模型：用 pydantic-ai 的 `FunctionModel` 或仓库里现有的假网关（见 `tests/unit/test_llm.py`）。
 
