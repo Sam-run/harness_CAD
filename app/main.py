@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import analysis, attachments, build, chat, files, sessions
+from app.api import agent_chat, analysis, attachments, build, chat, files, sessions
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -33,6 +33,7 @@ from app.api.deps import (
 from app.config import Settings
 from app.db.pool import DbError, apply_schema, create_pool
 from app.db.tasks import PgTaskRepository
+from app.db.turn_events import TurnEventRepository
 from app.llm.errors import LLMError
 from app.observability import cls as cls_log
 from app.services.analysis_jobs import (
@@ -40,6 +41,7 @@ from app.services.analysis_jobs import (
     AnalysisTask,
     AnalysisTaskRegistry,
 )
+from app.services.turns import INTERRUPTED_MESSAGE as TURN_INTERRUPTED_MESSAGE
 from app.storage.cos import get_storage
 from app.storage.errors import StorageError
 
@@ -101,6 +103,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     _open_storage(app)
     if app.state.pool is not None:
         await _restore_tasks(app)
+        await _close_interrupted_turns(app)
     reporter = cls_log.configure(resolve_settings(app))
     if reporter is not None:
         cls_log.emit("service_start", version="0.1.0")
@@ -109,6 +112,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         registry: AnalysisTaskRegistry = app.state.analysis_tasks
         await registry.drain()
+        turns = getattr(app.state, "turns", None)
+        if turns is not None:
+            await turns.drain()
         if reporter is not None:
             reporter.close()
         pool = app.state.pool
@@ -130,6 +136,17 @@ async def _restore_tasks(app: FastAPI) -> None:
         return
     app.state.analysis_tasks.restore(records)
     app.state.analysis_tasks.set_on_change(repo.save_record)
+
+
+async def _close_interrupted_turns(app: FastAPI) -> None:
+    """上次进程退出时还在跑的对话轮次没有终态事件，补一个 error，页面重放时显示"被中断，可以重新发送"。"""
+    try:
+        count = await TurnEventRepository(app.state.pool).close_unfinished(TURN_INTERRUPTED_MESSAGE)
+    except Exception:
+        logger.exception("标记中断的对话轮次失败")
+        return
+    if count:
+        logger.warning("启动时发现 %d 个未完成的对话轮次，已标为中断", count)
 
 
 async def _llm_error_handler(_: Request, exc: LLMError) -> JSONResponse:
@@ -204,5 +221,6 @@ def create_app(
     app.include_router(build.router)
     app.include_router(chat.router)
     app.include_router(files.router)
+    app.include_router(agent_chat.router)
     _register_error_handlers(app)
     return app

@@ -1,0 +1,146 @@
+"""把 agent 一轮对话接到真实的节点、数据库和 COS（docs/agent-chat-redesign.md 4.1、4.5）。
+
+接口层只做校验和启动，这里负责一轮的完整流程：读历史和当前版本、读图、运行 agent、落版本、落历史、落消息。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi.concurrency import run_in_threadpool
+
+from app.agent import events
+from app.agent.runner import TurnResult, run_turn
+from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
+from app.config import Settings
+from app.db.chat import ChatState, PgChatRepository
+from app.db.versions import VersionRepository
+from app.llm.client import kimi_model, model_settings
+from app.sandbox.client import SandboxError
+from app.sandbox.ssh import SshSandboxClient
+from app.services import node_jobs
+from app.services.version_files import store_version_files
+from app.storage.attachments import attachment_id, sniff_media_type
+from app.storage.keys import session_attachment_key
+
+MODEL_TIMEOUT_S = 300.0
+MAX_OUTPUT_TOKENS = 12000
+NODE_FAILED_MESSAGE = "建模节点暂时不可用，请稍后重试"
+STORE_FAILED_MESSAGE = "保存模型文件失败，请稍后重试"
+
+
+def document_name(session_id: str, version_hint: str) -> str:
+    """节点上本次运行的目录名。每次运行唯一，避免覆盖别人的产物。"""
+    return f"{session_id}-{version_hint}"[-64:]
+
+
+@dataclass
+class NodeBackend:
+    """Backend 的真实实现。每次成功运行入库一个版本并上传产物。"""
+
+    client: SshSandboxClient
+    data_root: str
+    storage: Any
+    versions: VersionRepository
+    session_id: str
+    turn_id: str
+    ref_mask_b64: str | None = None
+    message_id: int | None = None
+
+    async def run(self, code: str, run_index: int) -> RunOutcome:
+        doc = document_name(self.session_id, f"{self.turn_id[-8:]}-{run_index}")
+        try:
+            result = await node_jobs.run_script(self.client, self.data_root, code, doc, ref_mask_png_b64=self.ref_mask_b64)
+            if not result.get("ok"):
+                return RunOutcome(result, {})
+            _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result)
+        except node_jobs.ScriptRunFailed as exc:
+            raise ModelCodeFailed(str(exc)) from None
+        except (SandboxError, OSError):
+            raise ModelCodeFailed(NODE_FAILED_MESSAGE) from None
+        result["_document"] = doc
+        return RunOutcome(result, previews)
+
+    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any]) -> SavedVersion:
+        doc = outcome.result["_document"]
+        try:
+            models, _ = await node_jobs.fetch_script_files(self.client, self.data_root, doc, outcome.result)
+            row = await self.versions.create(
+                self.session_id, code=code, parts=outcome.result["parts"], changes=changes, message_id=self.message_id
+            )
+            files, shots = await store_version_files(self.storage, self.session_id, row["version"], models, outcome.previews)
+            await self.versions.set_files(self.session_id, row["version"], files, shots)
+        except (SandboxError, OSError):
+            raise ModelCodeFailed(NODE_FAILED_MESSAGE) from None
+        except Exception as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            raise ModelCodeFailed(STORE_FAILED_MESSAGE) from None
+        return SavedVersion(row["version"], files, shots)
+
+
+async def load_images(storage: Any, session_id: str, attachment_ids: list[str]) -> list[tuple[bytes, str]]:
+    """读取并核对附件：内容和 ID 一致、是支持的图片。返回 [(字节, 媒体类型)]。"""
+    images: list[tuple[bytes, str]] = []
+    for aid in attachment_ids:
+        key = session_attachment_key(session_id, aid.split(":", 1)[1])
+        data = await run_in_threadpool(storage.get_bytes, key)
+        media_type = sniff_media_type(data)
+        if attachment_id(data) != aid or media_type is None:
+            raise ValueError("附件内容与记录不一致")
+        images.append((data, media_type))
+    return images
+
+
+async def original_images(session_repo: Any, storage: Any, session_id: str) -> list[tuple[bytes, str]]:
+    """会话里用户最早上传的图。历史里已经带着它，这里只在历史为空时（第一轮）不需要；留给评估用。"""
+    for message in await session_repo.list_messages(session_id):
+        if message["role"] == "user" and message.get("attachment_ids"):
+            return await load_images(storage, session_id, list(message["attachment_ids"]))
+    return []
+
+
+async def execute_turn(
+    *,
+    settings: Settings,
+    emit: Callable[[dict[str, Any]], None],
+    session_repo: Any,
+    chat_repo: PgChatRepository,
+    versions: VersionRepository,
+    backend: NodeBackend,
+    session_id: str,
+    text: str,
+    images: list[tuple[bytes, str]],
+    attachment_ids: list[str],
+    model_factory: Any = None,
+) -> TurnResult:
+    """一轮对话的完整流程。失败不抛异常（已转成 error 事件）；取消向上传递。"""
+    await session_repo.append_message(session_id, role="user", content=text, attachment_ids=attachment_ids)
+    state = await chat_repo.load(session_id)
+    current = await versions.current(session_id)
+    secrets = (settings.llm_base_url.strip(), settings.llm_api_key.get_secret_value())
+    factory = model_factory or kimi_model
+    async with factory(timeout_s=MODEL_TIMEOUT_S, settings=settings) as model:
+        result = await run_turn(
+            model=model,
+            model_settings=model_settings(max_tokens=MAX_OUTPUT_TOKENS, temperature=None, thinking=settings.thinking_enabled),
+            backend=backend,
+            emit=emit,
+            text=text,
+            images=images,
+            history_json=state.history_json,
+            current_version=current["version"] if current else None,
+            current_code=current["code"] if current else None,
+            current_parts=current["parts"] if current else None,
+            secrets=secrets,
+            timeout_s=MODEL_TIMEOUT_S,
+        )
+    if result.error is None:
+        await chat_repo.save(session_id, ChatState(history_json=result.history_json))
+        reply = await session_repo.append_message(session_id, role="assistant", content=result.text)
+        await versions.attach_message(session_id, result.versions, reply["id"])
+        emit(events.done(reply["id"]))
+    return result

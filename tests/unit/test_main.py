@@ -20,7 +20,7 @@ def test_only_agreed_routes_are_registered() -> None:
     """检查全部路由，包括 include_router 挂载的路由（它们不以 APIRoute 直接出现在 app.routes 里）。
 
     OpenAPI 路径覆盖所有已注册的 HTTP 路由。这里只允许 /healthz 和 docs/web-migration.md 6.1 中
-    已经实现的会话、附件、分析路由。SSE、沙箱和任务路由不能出现在这里。
+    已经实现的会话、附件、分析路由，以及对话式建模的 messages、turns、versions 路由（docs/agent-chat-redesign.md 4.5）。沙箱路由不能出现在这里。
     """
     app = create_app()
     operations = {
@@ -52,4 +52,12 @@ def test_only_agreed_routes_are_registered() -> None:
         ("POST", "/api/sessions/{session_id}/build/{task_id}/review-decision"),
         ("POST", "/api/sessions/{session_id}/build/{task_id}/export"),
         ("POST", "/api/sessions/{session_id}/accept-limitations"),
+        ("POST", "/api/sessions/{session_id}/messages"),
+        ("GET", "/api/sessions/{session_id}/turns/{turn_id}/stream"),
+        ("GET", "/api/sessions/{session_id}/turns/{turn_id}/events"),
+        ("POST", "/api/sessions/{session_id}/turns/{turn_id}/cancel"),
+        ("GET", "/api/sessions/{session_id}/versions"),
+        ("GET", "/api/sessions/{session_id}/versions/{version}"),
+        ("POST", "/api/sessions/{session_id}/versions/{version}/restore"),
+        ("GET", "/api/sessions/{session_id}/versions/{version}/files/{fmt}"),
     }

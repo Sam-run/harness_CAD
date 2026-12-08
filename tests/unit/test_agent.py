@@ -178,6 +178,21 @@ def test_落库前清掉_instructions():
     assert msg.instructions == "CODE-V1"  # 入参没被修改
 
 
+def test_落库前把_run_freecad_的代码参数换成占位():
+    from pydantic_ai.messages import ToolCallPart
+
+    from app.agent.history import CODE_PLACEHOLDER
+
+    as_dict = ModelResponse(parts=[ToolCallPart("run_freecad", {"code": "SECRET_V1", "x": 1}, tool_call_id="a")])
+    as_text = ModelResponse(parts=[ToolCallPart("run_freecad", json.dumps({"code": "SECRET_V2"}), tool_call_id="b")])
+    other = ModelResponse(parts=[ToolCallPart("other_tool", {"code": "KEEP"}, tool_call_id="c")])
+    out = strip_for_storage([as_dict, as_text, other])
+    assert out[0].parts[0].args == {"code": CODE_PLACEHOLDER, "x": 1}
+    assert json.loads(out[1].parts[0].args) == {"code": CODE_PLACEHOLDER}
+    assert out[2].parts[0].args == {"code": "KEEP"}  # 别的工具不动
+    assert as_dict.parts[0].args["code"] == "SECRET_V1"  # 入参没被修改
+
+
 def test_历史序列化往返():
     msgs = [user_upload(), preview_request("a")]
     text = history_to_json(msgs)
@@ -305,6 +320,12 @@ def test_追问时当前版本代码进入系统提示_不进入历史():
     result, _ = turn(model, FakeBackend([]), current_version=2, current_code="part('Body', box(20,10,10))", current_parts=current, text="再细一点", images=[])
     assert "v2" in seen[0]["instructions"] and "part('Body', box(20,10,10))" in seen[0]["instructions"]
     assert "box(20,10,10)" not in result.history_json
+
+
+def test_落库的历史里没有任何一版的建模代码():
+    model, _ = scripted_model([("tool", "part('Body', box(99,99,99))"), "好了"])
+    result, _ = turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG})]))
+    assert "box(99,99,99)" not in result.history_json
 
 
 def test_追问的变化清单与当前版本比对():

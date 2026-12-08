@@ -28,6 +28,7 @@ UPDATE cad_versions SET files = $3::jsonb, previews = $4::jsonb
 WHERE session_id = $1 AND version = $2
 RETURNING {_FULL_COLUMNS}
 """
+_ATTACH_MESSAGE_SQL = "UPDATE cad_versions SET message_id = $3 WHERE session_id = $1 AND version = ANY($2::int[])"
 _LIST_SQL = f"SELECT {_COLUMNS} FROM cad_versions WHERE session_id = $1 ORDER BY version"
 _GET_SQL = f"SELECT {_FULL_COLUMNS} FROM cad_versions WHERE session_id = $1 AND version = $2"
 _CURRENT_SQL = f"SELECT {_FULL_COLUMNS} FROM cad_versions WHERE session_id = $1 AND is_current"
@@ -88,8 +89,13 @@ class VersionRepository:
         row = await self._db.fetchrow(_SET_FILES_SQL, session_id, version, json.dumps(files), json.dumps(previews))
         return None if row is None else _version(row)
 
+    async def attach_message(self, session_id: str, versions: list[int], message_id: int) -> None:
+        """把本轮产出的版本关联到助手消息。轮次结束、消息写入之后调用。"""
+        if versions:
+            await self._db.execute(_ATTACH_MESSAGE_SQL, session_id, versions, message_id)
+
     async def list(self, session_id: str) -> list[dict[str, Any]]:
-        """会话的全部版本，按版本号升序，不含代码。"""
+        """会话的全部版本，按版本号升序，不含代码（没有 code 键）。"""
         return [_version(row) for row in await self._db.fetch(_LIST_SQL, session_id)]
 
     async def get(self, session_id: str, version: int) -> dict[str, Any] | None:
