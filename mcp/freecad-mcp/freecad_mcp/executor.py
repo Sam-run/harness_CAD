@@ -115,7 +115,8 @@ class Executor:
             output = proc.stdout.decode("utf-8", errors="replace")
         except subprocess.TimeoutExpired as exc:
             self._append_log(job_id, f"超时 {timeout_s:g} 秒，已终止 FreeCAD 进程")
-            self._finish_if_missing(job, f"任务执行超过 {timeout_s:g} 秒，已终止")
+            self._finish_if_missing(job, f"任务执行超过 {timeout_s:g} 秒，已终止", script_error=(
+                "TimedOut", f"代码运行超过 {timeout_s:g} 秒被终止。检查有没有死循环，或者几何运算太重（点太多、布尔运算太多），简化后再运行"))
             return
         except OSError as exc:
             self.store.finish(job, ok=False, error=f"无法启动 FreeCAD：{exc}")
@@ -124,14 +125,30 @@ class Executor:
         tail = "\n".join(line for line in output.splitlines() if line.strip() and "%)" not in line)[-3000:]
         if tail:
             self._append_log(job_id, "--- FreeCAD 输出 ---\n" + tail)
-        self._finish_if_missing(job, f"FreeCAD 进程退出（代码 {proc.returncode}）但没有写出结果")
+        self._finish_if_missing(job, f"FreeCAD 进程退出（代码 {proc.returncode}）但没有写出结果", script_error=(
+            "ProcessCrashed",
+            f"FreeCAD 进程崩溃了（退出码 {proc.returncode}），没有任何结果。通常是某个几何运算触发了内核错误：最常见的是对很多很短的棱倒圆角，"
+            "其次是布尔运算或放样的输入形状有问题。把最近改动的那一步换个做法（不倒角、换更少的点、拆开做），不要原样重试"))
 
-    def _finish_if_missing(self, job: dict, error: str) -> None:
+    def _finish_if_missing(self, job: dict, error: str, script_error: tuple[str, str] | None = None) -> None:
+        """进程结束但没有结果文件时补一个。
+
+        cad_run_script 是模型写的代码，崩溃和超时对模型来说和代码报错是一类事（它能改），所以写成"任务完成、ok 为 False"的
+        结构化结果交给模型，不当作节点故障让整轮结束。其他任务（系统自己提交的固定步骤）仍然记为失败。
+        """
         if (self.store.root / "results" / f"{job['job_id']}.json").exists():
             try:
                 (self.store.root / "running" / f"{job['job_id']}.json").unlink()
             except FileNotFoundError:
                 pass
+            return
+        if script_error is not None and job.get("tool") == "cad_run_script":
+            kind, message = script_error
+            result = {
+                "ok": False, "error": {"type": kind, "message": message, "where": None}, "stdout": "",
+                "parts": {}, "overall": None, "files": [], "preview_error": None,
+            }
+            self.store.finish(job, ok=True, result=result)
             return
         self.store.finish(job, ok=False, error=error)
 

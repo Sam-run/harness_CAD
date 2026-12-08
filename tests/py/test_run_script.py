@@ -70,8 +70,9 @@ def test_死循环按脚本超时终止(tmp_path):
     job = store.submit("cad_run_script", {"code": "while True:\n    pass\n", "document": "loop"})
     executor.run_job(store.claim())
     got = store.get(job["job_id"])
-    assert got["state"] == "FAILED"
-    assert "超过 5 秒" in got["error"]
+    # 超时对模型来说和代码报错是一类事（改写后能过），所以是"完成、ok 为 False"的结构化结果，不是节点故障
+    assert got["state"] == "COMPLETED" and got["result"]["ok"] is False
+    assert got["result"]["error"]["type"] == "TimedOut" and "超过 5 秒" in got["result"]["error"]["message"]
 
 
 def test_脚本超时不会超过总超时(tmp_path):
@@ -130,3 +131,96 @@ def test_放行内部模块不等于放行用户自己的_import(fc):
     for code in ("import PartEnums\npart('A', box(1, 1, 1))", "import os\npart('A', box(1, 1, 1))"):
         result = fc.ok("cad_run_script", code=code, document="imp")
         assert result["ok"] is False and result["error"]["type"] == "ScriptRejected"
+
+
+# ---------------------------------------------------------------- 进程崩溃、超时：当成代码失败交给模型，不当成节点故障
+
+
+def test_进程崩溃变成结构化结果_模型能看到(fc, monkeypatch):
+    """FreeCAD 内核段错误时没有结果文件。cad_run_script 要把它补成 ok=False 的结果，而不是 FAILED 任务。"""
+    import freecad_mcp.executor as ex
+
+    job = fc.store.submit("cad_run_script", {"code": "part('A', box(1, 1, 1))", "document": "crash"})
+    claimed = fc.store.claim()
+
+    class Dead:  # 模拟子进程被信号杀死：退出码 -11，没有写结果
+        returncode = -11
+        stdout = b""
+
+    monkeypatch.setattr(ex.subprocess, "run", lambda *a, **k: Dead())
+    fc.executor.run_job(claimed)
+    got = fc.store.get(job["job_id"])
+    assert got["state"] == "COMPLETED" and got["result"]["ok"] is False
+    assert got["result"]["error"]["type"] == "ProcessCrashed" and "-11" in got["result"]["error"]["message"]
+    assert "倒圆角" in got["result"]["error"]["message"]
+
+
+def test_进程崩溃_其他任务仍记为失败(fc, monkeypatch):
+    import freecad_mcp.executor as ex
+
+    job = fc.store.submit("cad_validate", {"document": "F"})
+    claimed = fc.store.claim()
+
+    class Dead:
+        returncode = -11
+        stdout = b""
+
+    monkeypatch.setattr(ex.subprocess, "run", lambda *a, **k: Dead())
+    fc.executor.run_job(claimed)
+    got = fc.store.get(job["job_id"])
+    assert got["state"] == "FAILED" and "-11" in got["error"]
+
+
+def test_超时变成结构化结果(fc, monkeypatch):
+    import subprocess
+
+    import freecad_mcp.executor as ex
+
+    job = fc.store.submit("cad_run_script", {"code": "while True: pass", "document": "loop"})
+    claimed = fc.store.claim()
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="freecadcmd", timeout=1)
+
+    monkeypatch.setattr(ex.subprocess, "run", boom)
+    fc.executor.run_job(claimed)
+    got = fc.store.get(job["job_id"])
+    assert got["state"] == "COMPLETED" and got["result"]["error"]["type"] == "TimedOut" and "死循环" in got["result"]["error"]["message"]
+
+
+# ---------------------------------------------------------------- fillet 在调用前拦截会让 FreeCAD 崩溃的输入
+
+MANY_EDGES = """
+import math
+n = 200
+pts = [Vector(30 * math.cos(2 * math.pi * i / n), 0, 20 * math.sin(2 * math.pi * i / n)) for i in range(n)]
+pts.append(pts[0])
+solid = Part.Face(Part.makePolygon(pts)).extrude(Vector(0, 8, 0))
+part('Many', fillet(solid, 0.4))
+"""
+
+
+def test_fillet选中棱太多时在调用前报错而不是让FreeCAD崩溃(fc):
+    result = fc.ok("cad_run_script", code=MANY_EDGES, document="manyedges")
+    assert result["ok"] is False and result["error"]["type"] == "ValueError"
+    assert "超过上限" in result["error"]["message"] and "select" in result["error"]["message"]
+
+
+def test_fillet最短棱比半径的一半还短时报错(fc):
+    code = "b = box(30, 0.6, 20)\npart('B', fillet(b, 1.5))\n"  # 最短的棱 0.6 mm，半径 1.5 的一半是 0.75
+    result = fc.ok("cad_run_script", code=code, document="shortedge")
+    assert result["ok"] is False and "最短一条棱" in result["error"]["message"]
+
+
+def test_fillet正常用法不受影响(fc):
+    code = "b = box(20, 10, 5)\npart('B', fillet(b, 1.0))\nc = cylinder(5, 20)\npart('C', fillet(c, 1.0))\n"
+    result = fc.ok("cad_run_script", code=code, document="fine")
+    assert result["ok"], result["error"]
+    assert result["parts"]["B"]["valid"] and result["parts"]["C"]["valid"]
+
+
+def test_fillet被包在try里吞掉异常时_notices仍告诉模型倒角没做(fc):
+    code = MANY_EDGES.replace("part('Many', fillet(solid, 0.4))", "try:\n    solid = fillet(solid, 0.4)\nexcept ValueError:\n    pass\npart('Many', solid)")
+    result = fc.ok("cad_run_script", code=code, document="swallowed")
+    assert result["ok"], result["error"]
+    assert result["notices"] and "倒圆角没有执行" in result["notices"][0] and "超过上限" in result["notices"][0]

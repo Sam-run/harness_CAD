@@ -145,12 +145,43 @@ def mirror(shape, plane="yz", offset=0.0):
     return shape.mirror(normal * offset, normal)
 
 
+# fillet 的保护。FreeCAD 的倒圆角在棱很多、很短时会直接段错误（进程崩溃，没有任何结果），Python 里捕获不到，只能在调用前拦。
+# 实测：折线拉伸出来的轮廓体（每个折点一条棱）有 1392 条棱、最短 0.04 mm 时，半径 1.2 和 0.4 都崩；
+# 480 段折线（1440 条棱、最短 0.2 mm）半径 1.2 已经算出无效实体；150 段以内的都正常。
+FILLET_MAX_EDGES = 300
+FILLET_MIN_EDGE_RATIO = 0.5  # 最短的被选棱不能比半径的一半还短
+
+
 def fillet(shape, radius, select=None):
-    """给棱倒圆角。select 是一个函数，接收 Edge 返回 True 的才倒角，不给就是所有棱。"""
+    """给棱倒圆角。select 是一个函数，接收 Edge 返回 True 的才倒角，不给就是所有棱。
+
+    选中的棱太多或太短时直接报错（原因见上面的常量），请只选需要倒角的几条棱，或者不倒角。
+    """
+    if not isinstance(radius, (int, float)) or radius <= 0:
+        raise ValueError(f"fillet 的半径必须大于 0，收到 {radius!r}")
     edges = [e for e in shape.Edges if select is None or select(e)]
     if not edges:
         raise ValueError("fillet 没有选中任何棱")
+    if len(edges) > FILLET_MAX_EDGES:
+        message = (
+            f"fillet 选中了 {len(edges)} 条棱，超过上限 {FILLET_MAX_EDGES}，这么多棱会让 FreeCAD 崩溃。"
+            "这通常是用很多个点的折线拉伸出轮廓造成的（每个折点一条棱）：用 select 只选需要倒角的几条棱，或者不倒角"
+        )
+        _refuse_fillet(message)
+    shortest = min(e.Length for e in edges)
+    if shortest < FILLET_MIN_EDGE_RATIO * radius:
+        message = (
+            f"fillet 选中的最短一条棱只有 {shortest:.3g} mm，比半径 {radius:g} 的一半还短，倒圆角会失败甚至让 FreeCAD 崩溃。"
+            "缩小半径，或者用 select 避开这些短棱，或者不倒角"
+        )
+        _refuse_fillet(message)
     return shape.makeFillet(radius, edges)
+
+
+def _refuse_fillet(message):
+    """拒绝倒圆角：记进 NOTICES 再抛错。模型代码常把 fillet 包在 try/except 里吞掉异常，只抛错的话它不知道倒角其实没做。"""
+    NOTICES.append(f"倒圆角没有执行：{message}")
+    raise ValueError(message)
 
 
 def part(name, shape, note=""):
