@@ -26,6 +26,11 @@ SAFE_BUILTIN_NAMES = (
 # 允许 import 的模块。它们本来就在执行环境里，模型习惯写 import math，一律拒绝只会让运行白白失败
 ALLOWED_MODULES = frozenset({"math", "FreeCAD", "Part"})
 
+# FreeCAD 的 C 层在某些调用里会临时 import 自己的内部模块（实测 Part.makeCompound 会 import PartEnums），
+# 走的也是这个受限的 __import__。拒绝它时 C 代码不检查返回值，直接空指针崩溃（进程退出码 -11，没有任何结果）。
+# 这些模块是 FreeCAD 自带的枚举表，放行没有风险；代码里自己写 import 仍由 check_source 的白名单拦住。
+FREECAD_INTERNAL_MODULES = frozenset({"PartEnums"})
+
 
 class ScriptRejected(Exception):
     """代码被静态检查拒绝。line 是出问题的行号（从 1 开始），可能为 None。"""
@@ -69,6 +74,8 @@ def check_source(source: str) -> ast.Module:
 
 def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002
     """exec 里 import 语句走的入口：只放行白名单模块，作为 AST 检查之外的第二道。"""
+    if not level and name in FREECAD_INTERNAL_MODULES:
+        return builtins.__import__(name, globals, locals, fromlist, level)
     if level or name.split(".")[0] not in ALLOWED_MODULES:
         raise ImportError(f"不允许 import {name}")
     return builtins.__import__(name, globals, locals, fromlist, level)

@@ -66,3 +66,19 @@ def test_受限导入只放行白名单():
         imp("os")
     with pytest.raises(ImportError):
         imp("math", level=1)
+
+
+def test_运行时放行FreeCAD内部模块_但代码里写import仍被拒绝():
+    """Part.makeCompound 会在 C 层 import PartEnums，被拒绝就段错误；放行只发生在运行时的 __import__，静态检查不放行。"""
+    table = safe_builtins()
+    # 没有 FreeCAD 的环境里这个模块不存在：报 ModuleNotFoundError（放行了，真去 import 才找不到），不是"不允许 import"
+    with pytest.raises(ModuleNotFoundError):
+        table["__import__"]("PartEnums")
+    for blocked in ("os", "subprocess", "sys", "PartEnumsX"):
+        with pytest.raises(ImportError, match="不允许"):
+            table["__import__"](blocked)
+    with pytest.raises(ImportError, match="不允许"):
+        table["__import__"]("PartEnums", None, None, (), 1)  # 相对导入不放行
+    for source in ("import PartEnums", "from PartEnums import x"):
+        with pytest.raises(ScriptRejected):
+            check_source(source)

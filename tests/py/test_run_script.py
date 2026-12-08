@@ -113,3 +113,20 @@ def test_notices_不会带到下一次运行(fc):
     first = fc.ok("cad_run_script", code=f"p = sweep({TIGHT_RAIL!r}, 9.0, 6.0)\npart('Rail', p)\n", document="n1")
     second = fc.ok("cad_run_script", code="part('Box', box(10, 10, 10))\n", document="n2")
     assert first["notices"] and "notices" not in second
+
+
+# ---------------------------------------------------------------- 受限环境不能让 FreeCAD 崩溃（实测 Part.makeCompound 会在 C 层 import PartEnums）
+
+
+def test_makeCompound在受限环境里不崩溃(fc):
+    """__import__ 拒绝 PartEnums 时，FreeCAD 的 C 代码不检查返回值，直接段错误，进程退出码 -11、没有任何结果。"""
+    code = "a = box(1, 1, 1)\nb = box(2, 2, 2, center=(5, 0, 0))\npart('Pair', Part.makeCompound([a, b]))\n"
+    result = fc.ok("cad_run_script", code=code, document="compound")
+    assert result["ok"], result["error"]
+    assert result["parts"]["Pair"]["solids"] == 2
+
+
+def test_放行内部模块不等于放行用户自己的_import(fc):
+    for code in ("import PartEnums\npart('A', box(1, 1, 1))", "import os\npart('A', box(1, 1, 1))"):
+        result = fc.ok("cad_run_script", code=code, document="imp")
+        assert result["ok"] is False and result["error"]["type"] == "ScriptRejected"
