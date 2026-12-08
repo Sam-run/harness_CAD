@@ -1,0 +1,237 @@
+"""对话式建模的回归评估：固定原图、固定追问，输出成功率、剪影 IoU、追问的变化范围。
+
+用的是和线上同一套 app/agent（提示词、工具、历史处理），节点用 SSH 连（本机替身或真实节点），
+版本只落在输出目录，不写数据库、不上传 COS。会真实调用模型，每次建模约几分钟，请控制 --runs。
+
+用法（本机替身节点，先启动 worker，环境变量见 ~/.config/harness_cad/local-node/local-node.env）：
+    set -a; . ~/.config/harness_cad/local-node/local-node.env; set +a
+    .venv/bin/python scripts/eval_codegen.py --runs 3 --tag base
+输出：scratch/eval/<tag>/run<i>/（每个版本的代码、预览、叠图、result.json）和 scratch/eval/<tag>/summary.json。
+对比两组做法时，用不同的 --tag 和 --prompt-file（替换系统提示词的“目标”之外的整段，见 --help），每组至少 5 次。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import os
+import secrets
+import statistics
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+# 只取模型的配置，不读 .env 里的数据库和 COS
+for _line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
+    _k, _, _v = _line.partition("=")
+    if _k in ("KIMI_BASE_URL", "KIMI_MODEL", "KIMI_API_KEY", "LLM_PROVIDER"):
+        os.environ.setdefault(_k, _v.strip())
+
+from app.agent import prompt as prompt_module
+from app.agent.runner import build_agent, run_turn
+from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
+from app.config import Settings
+from app.llm.client import kimi_model, model_settings
+from app.sandbox.ssh import SshSandboxClient, node_target_from_settings
+from app.services import node_jobs
+
+IMAGE = ROOT / "scratch/codegen_spike/ref/ref.png"
+MASK = ROOT / "scratch/codegen_spike/ref/ref_mask.png"
+FIRST = "根据这张图片，帮我生成一个 CAD 内容"
+MEASURE_SCRIPT = ROOT / "scratch/t7/measure.py"
+FREECAD_PY = "/Applications/FreeCAD.app/Contents/Resources/bin/python"
+FOLLOWUP = "耳挂再细一点，出音嘴做得圆润一些，像原图里的耳塞套。"
+
+
+class EvalBackend:
+    """把每次成功运行当成一个版本存到输出目录；记录每次运行的剪影 IoU。"""
+
+    def __init__(self, out: Path, data_root: str, mask_b64: str | None) -> None:
+        self.out, self.data_root, self.mask_b64 = out, data_root, mask_b64
+        self.client = SshSandboxClient(node_target_from_settings())
+        self.tag = secrets.token_hex(3)
+        self.versions: list[dict[str, Any]] = []
+        self.runs: list[dict[str, Any]] = []  # 每次运行（含失败）的摘要
+        self._pending: dict[str, Any] | None = None
+
+    async def run(self, code: str, run_index: int) -> RunOutcome:
+        doc = f"ev-{self.tag}-{len(self.versions)}-{run_index}"
+        started = time.monotonic()
+        try:
+            result = await node_jobs.run_script(self.client, self.data_root, code, doc, ref_mask_png_b64=self.mask_b64)
+            previews: dict[str, bytes] = {}
+            overlay = None
+            if result.get("ok"):
+                _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result)
+                overlay = await node_jobs._read_optional(self.client, f"{self.data_root}/models/{doc}/overlay.png")
+        except (node_jobs.ScriptRunFailed, Exception) as exc:  # noqa: BLE001
+            self.runs.append({"ok": False, "error": str(exc)[:200], "seconds": round(time.monotonic() - started, 1)})
+            raise ModelCodeFailed(str(exc)) from None
+        sil = result.get("silhouette") or {}
+        self.runs.append({
+            "ok": bool(result.get("ok")), "iou": sil.get("iou"), "seconds": round(time.monotonic() - started, 1),
+            "error": None if result.get("ok") else (result.get("error") or {}).get("message", "")[:200],
+            "isolated": (result.get("connectivity") or {}).get("isolated"),
+        })
+        self._pending = {"overlay": overlay, "iou": sil.get("iou")}
+        return RunOutcome(result, previews)
+
+    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any], replace: int | None = None) -> SavedVersion:
+        n = replace if replace is not None else len(self.versions) + 1
+        record = {"version": n, "code": code, "parts": outcome.result["parts"], "changes": changes, "iou": (self._pending or {}).get("iou")}
+        if replace is None:
+            self.versions.append(record)
+        else:
+            self.versions[n - 1] = record
+        (self.out / f"v{n}.py").write_text(code, encoding="utf-8")
+        for view, data in outcome.previews.items():
+            (self.out / f"v{n}_{view}.png").write_bytes(data)
+        if self._pending and self._pending["overlay"]:
+            (self.out / f"v{n}_overlay.png").write_bytes(self._pending["overlay"])
+        return SavedVersion(n, {}, {})
+
+
+def measure_text(height_mm: float) -> str:
+    """T7 试验：从原图剪影量出布局数字，作为文字补充给模型（本机用 FreeCAD 自带 Python，它带 numpy/PIL/scipy）。"""
+    import subprocess
+
+    raw = subprocess.run([FREECAD_PY, str(MEASURE_SCRIPT), str(MASK), str(height_mm)], capture_output=True, text=True, check=True, timeout=60).stdout
+    data = json.loads(raw)
+    bodies = []
+    for b in data["bodies"]:
+        rows = "\n".join(
+            f"    z={r['z_mm']:>5}: " + "、".join(f"x∈[{a},{c}]" for a, c in r["segments_x_mm"]) for r in b["profile"]
+        )
+        bodies.append(f"{b['side']}侧耳机：x 从 {b['x_mm'][0]} 到 {b['x_mm'][1]}，z 从 {b['z_mm'][0]} 到 {b['z_mm'][1]}。每个高度上轮廓占据的 x 区间（可以直接用来定竖杆宽度、弧线位置、尾尖位置、耳塞位置）：\n{rows}")
+    return (
+        f"\n\n下面是我用程序从这张图的轮廓里量出来的数字（按整体高度 {data['overall']['height_mm']} mm 换算，"
+        f"整体宽 {data['overall']['width_mm']} mm；x 以整体水平中心为 0 向右为正，z 以最低点为 0 向上为正）。"
+        "建模时请以这些数字为准定位和定粗细，不要凭感觉估。左右两只关于 x=0 镜像：\n\n" + "\n\n".join(bodies)
+    )
+
+
+def change_counts(changes: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "added": len(changes.get("added", [])), "removed": len(changes.get("removed", [])), "renamed": len(changes.get("renamed", [])),
+        "modified": sorted(changes.get("modified", {})), "unchanged": len(changes.get("unchanged", [])),
+    }
+
+
+async def one_turn(backend: EvalBackend, settings: Settings, text: str, images: list, history: str, cur: dict[str, Any], thinking: bool) -> dict[str, Any]:
+    events: list[dict[str, Any]] = []
+    started = time.monotonic()
+    first_run = len(backend.runs)
+    async with kimi_model(timeout_s=300.0, settings=settings) as model:
+        result = await run_turn(
+            model=model, model_settings=model_settings(max_tokens=12000, temperature=None, thinking=thinking),
+            backend=backend, emit=events.append, text=text, images=images, history_json=history, agent=build_agent(), **cur,
+        )
+    runs = backend.runs[first_run:]
+    ok_runs = [r for r in runs if r["ok"]]
+    last_iou = next((r["iou"] for r in reversed(ok_runs) if r.get("iou") is not None), None)
+    versions = [e for e in events if e["type"] == "version"]
+    return {
+        "seconds": round(time.monotonic() - started), "requests": (result.usage or {}).get("requests"),
+        "runs": len(runs), "ok_runs": len(ok_runs), "ious": [r.get("iou") for r in ok_runs], "iou": last_iou,
+        "version": result.versions[-1] if result.versions else None, "error": result.error, "reply": result.text[:600],
+        "changes": change_counts(versions[-1]["changes"]) if versions else None,
+        "history_json": result.history_json,
+    }
+
+
+async def one_run(index: int, args: argparse.Namespace, out_root: Path, settings: Settings) -> dict[str, Any]:
+    out = out_root / f"run{index}"
+    out.mkdir(parents=True, exist_ok=True)
+    mask_b64 = base64.b64encode(MASK.read_bytes()).decode() if MASK.exists() and not args.no_mask else None
+    backend = EvalBackend(out, os.environ["AICAD_NODE_DATA_DIR"], mask_b64)
+    summary: dict[str, Any] = {"index": index}
+    first = FIRST + (measure_text(args.height_mm) if args.measure else "")
+    build = await one_turn(backend, settings, first, [(IMAGE.read_bytes(), "image/png")], "[]", {}, args.thinking)
+    history = build.pop("history_json")
+    summary["build"] = build
+    if args.followup and backend.versions and not build["error"]:
+        cur = backend.versions[-1]
+        follow = await one_turn(
+            backend, settings, FOLLOWUP, [], history,
+            {"current_version": cur["version"], "current_code": cur["code"], "current_parts": cur["parts"]}, args.thinking,
+        )
+        follow.pop("history_json")
+        summary["followup"] = follow
+    summary["parts"] = len(backend.versions[-1]["parts"]) if backend.versions else 0
+    (out / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    return summary
+
+
+def stats(values: list[float]) -> dict[str, float] | None:
+    values = [v for v in values if v is not None]
+    if not values:
+        return None
+    return {"mean": round(statistics.mean(values), 3), "min": min(values), "max": max(values), "n": len(values)}
+
+
+def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
+    builds = [r["build"] for r in results]
+    follows = [r["followup"] for r in results if "followup" in r]
+    return {
+        "runs": len(results),
+        "build_success": f"{sum(1 for b in builds if b['version'] and not b['error'])}/{len(builds)}",
+        "build_iou": stats([b["iou"] for b in builds]),
+        "run_fail_rate": f"{sum(b['runs'] - b['ok_runs'] for b in builds)}/{sum(b['runs'] for b in builds)}",
+        "build_seconds": stats([b["seconds"] for b in builds]),
+        "followup_success": f"{sum(1 for f in follows if f['version'] and not f['error'])}/{len(follows)}" if follows else None,
+        "followup_iou": stats([f["iou"] for f in follows]),
+        "followup_modified_parts": stats([len(f["changes"]["modified"]) for f in follows if f["changes"]]),
+        "followup_removed_or_added": stats([f["changes"]["removed"] + f["changes"]["added"] for f in follows if f["changes"]]),
+    }
+
+
+async def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--parallel", type=int, default=2, help="并行数。节点单任务串行、本机内存有限，别开太大")
+    ap.add_argument("--followup", action="store_true", help="建模后再发一次固定追问")
+    ap.add_argument("--thinking", action="store_true")
+    ap.add_argument("--no-mask", action="store_true", help="不传原图剪影（不算 IoU）")
+    ap.add_argument("--measure", action="store_true", help="T7 试验：把从原图剪影量出的布局数字附在第一条消息里")
+    ap.add_argument("--height-mm", type=float, default=75.0, help="--measure 用的整体高度（原图没有标尺，取同类产品的常见值）")
+    ap.add_argument("--tag", default="")
+    ap.add_argument("--prompt-file", help="用这个文件的内容整体替换系统提示词（A/B 试验用，需含 {max_runs} 占位）")
+    args = ap.parse_args()
+
+    if args.prompt_file:
+        prompt_module._SYSTEM = Path(args.prompt_file).read_text(encoding="utf-8")
+    tag = args.tag or time.strftime("%m%d-%H%M%S")
+    out_root = ROOT / "scratch/eval" / tag
+    out_root.mkdir(parents=True, exist_ok=True)
+    settings = Settings()
+    sem = asyncio.Semaphore(args.parallel)
+
+    async def guarded(i: int) -> dict[str, Any]:
+        async with sem:
+            try:
+                r = await one_run(i, args, out_root, settings)
+            except Exception as exc:  # noqa: BLE001  一次失败不拖垮整批
+                r = {"index": i, "build": {"version": None, "error": f"{type(exc).__name__}: {str(exc)[:200]}", "runs": 0, "ok_runs": 0, "iou": None, "seconds": 0}}
+            b = r["build"]
+            line = f"[run {i}] 建模 {b['seconds']}s 运行 {b['ok_runs']}/{b['runs']} iou={b['iou']} 版本={b['version']} 错误={b['error']}"
+            if "followup" in r:
+                f = r["followup"]
+                line += f"\n        追问 {f['seconds']}s 运行 {f['ok_runs']}/{f['runs']} iou={f['iou']} 改动零件={f['changes'] and f['changes']['modified']}"
+            print(line, flush=True)
+            return r
+
+    results = await asyncio.gather(*(guarded(i + 1) for i in range(args.runs)))
+    summary = summarize(list(results))
+    (out_root / "summary.json").write_text(json.dumps({"args": vars(args), "summary": summary}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    print("输出目录：", out_root)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
