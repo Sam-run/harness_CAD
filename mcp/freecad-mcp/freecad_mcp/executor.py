@@ -19,15 +19,18 @@ from .jobs import JobStore
 DEFAULT_FREECADCMD = "/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"
 RUNNER = Path(__file__).resolve().parents[3] / "runtime" / "freecad" / "runner.py"
 DEFAULT_TIMEOUT_S = 600.0
+# 个别任务类型用更短的超时：模型写的代码一次约 7 秒，超过两分钟几乎一定是死循环
+DEFAULT_SCRIPT_TIMEOUT_S = 120.0
 
 
 class Executor:
-    def __init__(self, store: JobStore, workdir: Path, freecadcmd: str | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, runner: Path | None = None):
+    def __init__(self, store: JobStore, workdir: Path, freecadcmd: str | None = None, timeout_s: float = DEFAULT_TIMEOUT_S, runner: Path | None = None, script_timeout_s: float | None = None):
         self.store = store
         self.workdir = Path(workdir).resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.freecadcmd = freecadcmd or os.environ.get("AICAD_FREECADCMD") or DEFAULT_FREECADCMD
         self.timeout_s = timeout_s
+        self.tool_timeouts = {"cad_run_script": min(timeout_s, script_timeout_s if script_timeout_s is not None else float(os.environ.get("AICAD_SCRIPT_TIMEOUT") or DEFAULT_SCRIPT_TIMEOUT_S))}
         self.runner = Path(runner) if runner else RUNNER
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -97,6 +100,7 @@ class Executor:
             "AICAD_STORE_ROOT": str(self.store.root),
             "AICAD_WORKDIR": str(self.workdir),
         }
+        timeout_s = self.tool_timeouts.get(job["tool"], self.timeout_s)
         try:
             proc = subprocess.run(
                 [self.freecadcmd, str(self.runner)],
@@ -104,14 +108,14 @@ class Executor:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                timeout=self.timeout_s,
+                timeout=timeout_s,
                 cwd=str(self.workdir),
                 check=False,
             )
             output = proc.stdout.decode("utf-8", errors="replace")
         except subprocess.TimeoutExpired as exc:
-            self._append_log(job_id, f"超时 {self.timeout_s:g} 秒，已终止 FreeCAD 进程")
-            self._finish_if_missing(job, f"任务执行超过 {self.timeout_s:g} 秒，已终止")
+            self._append_log(job_id, f"超时 {timeout_s:g} 秒，已终止 FreeCAD 进程")
+            self._finish_if_missing(job, f"任务执行超过 {timeout_s:g} 秒，已终止")
             return
         except OSError as exc:
             self.store.finish(job, ok=False, error=f"无法启动 FreeCAD：{exc}")

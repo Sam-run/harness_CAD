@@ -1242,6 +1242,19 @@ def render_preview(workdir: Path, a: dict) -> dict:
     return {"component": component_name, "facets": int(len(facets)), "axial": axial, "files": files, **summary}
 
 
+def run_script(workdir: Path, a: dict) -> dict:
+    """cad_run_script：执行模型写的建模代码。script_runner 在上一级目录，按需加载，避免循环导入。"""
+    parent = str(Path(__file__).resolve().parents[1])
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    import script_runner  # noqa: PLC0415
+
+    try:
+        return script_runner.run_script(workdir, a)
+    except ValueError as exc:  # 参数不合法属于调用方错误，按任务失败处理
+        raise CadError(str(exc)) from exc
+
+
 HANDLERS = {
     "cad_create_document": create_document,
     "cad_create_primitive": create_primitive,
@@ -1256,4 +1269,5 @@ HANDLERS = {
     "cad_validate": validate,
     "cad_export": export,
     "cad_render_preview": render_preview,
+    "cad_run_script": run_script,
 }
