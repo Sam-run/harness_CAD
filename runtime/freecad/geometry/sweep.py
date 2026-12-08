@@ -25,6 +25,14 @@ PARALLEL_LIMIT = 0.98
 SAMPLES = 64
 # 扫掠体积与"截面积沿路径积分"相差超过这个比例，说明扫掠结果不对
 VOLUME_TOLERANCE = 0.05
+# 本次运行里自动调整过什么，给调用方（脚本运行器）收集后告诉模型。每次运行开始前由调用方清空
+NOTICES: list[str] = []
+# 路径比截面弯得急时，等比缩小截面到刚好通过，缩小幅度的下限（0.75 即最多缩小 25%）；再小就报错，让模型改路径
+MIN_SHRINK = 0.75
+# 缩到刚好通过会让内侧几乎贴边，再留一点余量
+SHRINK_MARGIN = 0.97
+# 缩小截面最多尝试几轮（缩小会改变渐变截面的各处半宽，一轮不一定够）
+SHRINK_ROUNDS = 3
 
 
 def _unit(v: Vector) -> Vector:
@@ -127,6 +135,48 @@ def _check_no_self_overlap(curve, total: float, first: float, last: float, secti
                 )
 
 
+def _scan_path(curve, tangent_at, first, last, total, hint, profile, width, thickness, end_width, end_thickness, corner_radius, pts, scale):
+    """沿路径采样检查截面朝向和曲率。返回 (第一处过急的 (曲率半径, 截面半宽, 位置) 或 None, 截面积沿路径的积分体积)。
+
+    scale 是截面整体缩放系数，用于缩小后复查。朝向退化直接抛错（缩小截面也救不了）。
+    """
+    w0, t0, w1, t1 = width * scale, thickness * scale, end_width * scale, end_thickness * scale
+    corner = corner_radius * scale
+    integral = 0.0
+    previous_fraction = 0.0
+    problem = None
+    for i in range(SAMPLES + 1):
+        s = i / SAMPLES
+        if curve is None:
+            u, tangent, fraction = None, tangent_at(s), s
+        else:
+            u = first + (last - first) * s
+            tangent = tangent_at(u)
+            fraction = curve.length(first, u) / total
+        t = _unit(tangent)
+        if abs(t.dot(hint)) > PARALLEL_LIMIT:
+            where = pts[0] if curve is None else curve.value(u)
+            raise ValueError(
+                f"路径在 ({where.x:g}, {where.y:g}, {where.z:g}) 附近几乎平行于 thickness_direction，"
+                "截面朝向会翻转，换一个与弯曲平面垂直的 thickness_direction（例如路径画在 XZ 平面时用 Y）"
+            )
+        w_now, t_now = w0 + (w1 - w0) * fraction, t0 + (t1 - t0) * fraction
+        if curve is not None and problem is None:
+            curvature = curve.curvature(u)
+            if curvature > 1e-9:
+                _, b, w = _frame(tangent, hint)
+                normal = _unit(curve.normal(u))
+                # 截面在弯曲方向（主法线）上的半宽：椭圆取支撑函数，矩形取边长投影之和（圆角会略小，按矩形偏保守）
+                nb, nw = abs(normal.dot(b)), abs(normal.dot(w))
+                reach = math.hypot(t_now / 2 * nb, w_now / 2 * nw) if profile == "ellipse" else t_now / 2 * nb + w_now / 2 * nw
+                if 1.0 / curvature < reach:
+                    problem = (1.0 / curvature, reach, curve.value(u))
+        if i > 0:
+            integral += _area(profile, w_now, t_now, corner) * (fraction - previous_fraction)
+        previous_fraction = fraction
+    return problem, integral * total
+
+
 def make_sweep_shape(
     points: list[tuple[float, float, float]],
     profile: str,
@@ -168,50 +218,38 @@ def make_sweep_shape(
         def tangent_at(u: float) -> Vector:
             return curve.tangent(u)[0]
 
+    # 沿路径采样：截面朝向不能退化，路径不能比截面弯得更急（否则内侧自相交，OpenCascade 不一定报错）。
+    # 弯得太急时，把截面等比缩小到刚好通过（最多缩小 25%），并记下缩了多少，由调用方告诉模型。
+    scale = 1.0
+    worst: tuple[float, Vector] | None = None  # 缩小前最急的一处：(曲率半径, 位置)
+    for _ in range(SHRINK_ROUNDS + 1):
+        problem, expected_volume = _scan_path(
+            curve, tangent_at, first, last, total, hint, profile, width, thickness, end_width, end_thickness, corner_radius, pts, scale
+        )
+        if problem is None:
+            break
+        radius, reach, at = problem
+        if worst is None:
+            worst = (radius, at)
+        factor = scale * radius / reach * SHRINK_MARGIN
+        if factor < MIN_SHRINK or _ == SHRINK_ROUNDS:
+            raise ValueError(
+                f"路径在 ({at.x:g}, {at.y:g}, {at.z:g}) 附近曲率半径只有 {radius:.3g} mm，小于截面在弯曲方向的半宽 "
+                f"{reach:.3g} mm，扫掠会自相交（截面最多只能自动缩小 {round((1 - MIN_SHRINK) * 100)}%，这里不够）。"
+                "放缓这段弯曲（拉开路径点或去掉折回的点），或缩小截面"
+            )
+        scale = factor
+    if scale < 1.0 and worst is not None:
+        NOTICES.append(
+            f"扫掠的路径在 ({worst[1].x:g}, {worst[1].y:g}, {worst[1].z:g}) 附近弯得比截面急（曲率半径 {worst[0]:.3g} mm），"
+            f"截面已自动等比缩小到 {scale * 100:.0f}%（宽 {width:g}→{width * scale:.3g}，厚 {thickness:g}→{thickness * scale:.3g}）。"
+            "要保持原来的粗细，请放缓这段弯曲"
+        )
+    width, thickness, end_width, end_thickness = width * scale, thickness * scale, end_width * scale, end_thickness * scale
+    corner_radius = corner_radius * scale
+
     def section_size(fraction: float) -> tuple[float, float]:
         return width + (end_width - width) * fraction, thickness + (end_thickness - thickness) * fraction
-
-    # 沿路径采样：截面朝向不能退化，路径不能比截面弯得更急（否则内侧自相交，OpenCascade 不一定报错）
-    integral = 0.0
-    previous_fraction = 0.0
-    for i in range(SAMPLES + 1):
-        s = i / SAMPLES
-        if curve is None:
-            u, tangent, fraction = None, tangent_at(s), s
-        else:
-            u = first + (last - first) * s
-            tangent = tangent_at(u)
-            fraction = curve.length(first, u) / total
-        t = _unit(tangent)
-        if abs(t.dot(hint)) > PARALLEL_LIMIT:
-            where = pts[0] if curve is None else curve.value(u)
-            raise ValueError(
-                f"路径在 ({where.x:g}, {where.y:g}, {where.z:g}) 附近几乎平行于 thickness_direction，"
-                "截面朝向会翻转，换一个与弯曲平面垂直的 thickness_direction（例如路径画在 XZ 平面时用 Y）"
-            )
-        w_now, t_now = section_size(fraction)
-        if curve is not None:
-            curvature = curve.curvature(u)
-            if curvature > 1e-9:
-                _, b, w = _frame(tangent, hint)
-                normal = _unit(curve.normal(u))
-                # 截面在弯曲方向（主法线）上的半宽：椭圆取支撑函数，矩形取边长投影之和（圆角会略小，按矩形偏保守）
-                nb, nw = abs(normal.dot(b)), abs(normal.dot(w))
-                reach = (
-                    math.hypot(t_now / 2 * nb, w_now / 2 * nw) if profile == "ellipse" else t_now / 2 * nb + w_now / 2 * nw
-                )
-                radius = 1.0 / curvature
-                if radius < reach:
-                    at = curve.value(u)
-                    raise ValueError(
-                        f"路径在 ({at.x:g}, {at.y:g}, {at.z:g}) 附近曲率半径只有 {radius:.3g} mm，小于截面在弯曲方向的半宽 "
-                        f"{reach:.3g} mm，扫掠会自相交。放缓这段弯曲（拉开路径点或去掉折回的点），或缩小截面"
-                    )
-        area_now = _area(profile, w_now, t_now, corner_radius)
-        if i > 0:
-            integral += area_now * (fraction - previous_fraction)
-        previous_fraction = fraction
-    expected_volume = integral * total
 
     if curve is not None:
         _check_no_self_overlap(curve, total, first, last, section_size, profile)

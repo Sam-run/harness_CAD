@@ -15,6 +15,7 @@ import sweep as _sweep  # runtime/freecad/geometry/sweep.py，和线上 cad_crea
 
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 PARTS: dict[str, tuple[Part.Shape, str]] = {}
+NOTICES = _sweep.NOTICES  # 自动调整记录（比如扫掠截面被缩小），由脚本运行器清空和读取
 
 _AXES = {"x": Vector(1, 0, 0), "y": Vector(0, 1, 0), "z": Vector(0, 0, 1)}
 _PLANE_NORMAL = {"yz": Vector(1, 0, 0), "xz": Vector(0, 1, 0), "xy": Vector(0, 0, 1)}

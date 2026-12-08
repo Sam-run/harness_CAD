@@ -91,6 +91,8 @@ def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) 
         "changes": describe(changes),
         "stdout": result.get("stdout", ""),
     }
+    if result.get("notices"):
+        payload["notices"] = result["notices"]  # 运行时自动调整过的地方（比如扫掠截面被缩小），模型要知道，才不会误以为尺寸原样生效
     if result.get("preview_error"):
         payload["preview_error"] = result["preview_error"]
     return payload

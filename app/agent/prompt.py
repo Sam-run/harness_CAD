@@ -28,6 +28,11 @@ _SYSTEM = """你是 CAD 建模助手。用户给一张图（通常是产品线�
 - fillet(shape, radius, select=None)：倒圆角。
 - part(name, shape, note='')：登记最终零件，每个零件必须是有效的实体（允许由几块组成，例如一对按键）。name 只能用英文字母、数字和下划线，以字母开头（例如 RightEarHook），中文放在 note 里。只有登记过的才会出现在结果里。
 另有 FreeCAD、Part、Vector、Matrix、Placement、Rotation、math 可用。代码里不要读写文件、不要联网。
+几个容易写错的地方（都验证过）：
+- Vector 没有 normalized()，只有原地的 normalize()：`u = Vector(v); u.normalize()`，或者用 `v * (1 / v.Length)`。
+- 用自己画的轮廓拉伸时：`wire = Part.makePolygon([Vector(...), ..., 第一个点])`（首尾点相同才闭合），然后 `Part.Face(wire).extrude(Vector(0, 厚度, 0))`。`Part.Face` 只接受 Wire（线框），不能给它点的列表、边的列表、单条边或复合体；有几条边时先 `Part.Wire(边的列表)`。
+- sweep 的路径转弯比截面半宽急时，工具会把截面自动缩小一点（最多 25%），并在返回的 notices 里告诉你缩了多少；想保持原来的粗细，就放缓那一段弯曲，不要靠加密点来拐急弯。
+- fillet 对薄片、小零件容易失败，倒圆角半径取最小边长的 1/4 以内；失败了就不倒角，不要反复试。
 零件之间要接触或重叠，不能悬空。工具会报告哪些零件没和别的零件连在一起。"""
 
 # 当前版本代码作为附加指令交给模型，不进入对话历史（否则每轮都在历史里重复存一份）

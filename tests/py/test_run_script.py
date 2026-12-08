@@ -80,3 +80,36 @@ def test_脚本超时不会超过总超时(tmp_path):
 
     executor = Executor(JobStore(tmp_path / "s"), tmp_path / "w", timeout_s=30)
     assert executor.tool_timeouts["cad_run_script"] == 30
+
+
+# ---------------------------------------------------------------- 扫掠：弯得比截面急时自动缩小截面
+
+TIGHT_RAIL = [(-43.5, -0.3, 58.0), (-43.5, -0.3, 48.0), (-43.5, -0.3, 35.0), (-43.5, -0.3, 20.0), (-42.0, -0.3, 11.0), (-39.0, -0.3, 7.0),
+              (-35.0, -0.3, 7.0), (-32.0, -0.3, 11.0), (-32.0, -0.3, 20.0), (-32.0, -0.3, 35.0), (-32.0, -0.3, 50.0), (-32.0, -0.3, 61.0), (-34.0, -0.3, 67.0)]
+
+
+def test_路径比截面弯得略急时自动缩小截面并写进_notices(fc):
+    code = f"p = sweep({TIGHT_RAIL!r}, 9.0, 6.0)\npart('Rail', p)\n"
+    result = fc.ok("cad_run_script", code=code, document="shrink")
+    assert result["ok"], result["error"]
+    assert result["notices"] and "自动等比缩小" in result["notices"][0] and "放缓" in result["notices"][0]
+
+
+def test_路径弯得不急时没有_notices(fc):
+    code = f"p = sweep({TIGHT_RAIL!r}, 7.0, 5.0)\npart('Rail', p)\n"
+    result = fc.ok("cad_run_script", code=code, document="noshrink")
+    assert result["ok"], result["error"]
+    assert "notices" not in result
+
+
+def test_弯得太急缩小不够时仍然报错并说明缩小的上限(fc):
+    code = "p = sweep([(0, 0, 0), (0, 0, 10), (3, 0, 13), (6, 0, 10)], 12, 12)\npart('Bad', p)\n"
+    result = fc.ok("cad_run_script", code=code, document="toosharp")
+    assert result["ok"] is False
+    assert "曲率半径" in result["error"]["message"] and "最多只能自动缩小" in result["error"]["message"]
+
+
+def test_notices_不会带到下一次运行(fc):
+    first = fc.ok("cad_run_script", code=f"p = sweep({TIGHT_RAIL!r}, 9.0, 6.0)\npart('Rail', p)\n", document="n1")
+    second = fc.ok("cad_run_script", code="part('Box', box(10, 10, 10))\n", document="n2")
+    assert first["notices"] and "notices" not in second

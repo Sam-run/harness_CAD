@@ -334,6 +334,7 @@ def run_script(workdir: Path, a: dict) -> dict:
         from FreeCAD import Matrix, Placement, Rotation, Vector
 
         H.PARTS.clear()
+        H.NOTICES.clear()
         namespace = {n: getattr(H, n) for n in H.PUBLIC}
         namespace.update(
             FreeCAD=FreeCAD, Part=Part, Vector=Vector, Matrix=Matrix, Placement=Placement, Rotation=Rotation, math=math,
@@ -360,6 +361,8 @@ def run_script(workdir: Path, a: dict) -> dict:
             raise ValueError(f"这些零件几何无效或体积为 0：{'、'.join(bad)}")
         result["ok"] = True
         result["connectivity"] = _connectivity(H)
+        if H.NOTICES:
+            result["notices"] = list(dict.fromkeys(H.NOTICES))  # 自动调整过的地方，去重后交给模型
 
         _export_all(H, out, result)
         _previews(H, out, views, result, ref_mask)
