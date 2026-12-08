@@ -28,6 +28,11 @@ UPDATE cad_versions SET files = $3::jsonb, previews = $4::jsonb
 WHERE session_id = $1 AND version = $2
 RETURNING {_FULL_COLUMNS}
 """
+_UPDATE_SQL = f"""
+UPDATE cad_versions SET code = $3, parts = $4::jsonb, changes = $5::jsonb
+WHERE session_id = $1 AND version = $2
+RETURNING {_FULL_COLUMNS}
+"""
 _ATTACH_MESSAGE_SQL = "UPDATE cad_versions SET message_id = $3 WHERE session_id = $1 AND version = ANY($2::int[])"
 _LIST_SQL = f"SELECT {_COLUMNS} FROM cad_versions WHERE session_id = $1 ORDER BY version"
 _GET_SQL = f"SELECT {_FULL_COLUMNS} FROM cad_versions WHERE session_id = $1 AND version = $2"
@@ -84,6 +89,13 @@ class VersionRepository:
                 json.dumps(previews or {}),
             )
         return _version(row)
+
+    async def replace(self, session_id: str, version: int, *, code: str, parts: Any, changes: Any) -> dict[str, Any] | None:
+        """用同一轮里更新的一次成功运行覆盖这个版本的代码、零件和变化清单。文件另用 set_files 更新。版本不存在返回 None。"""
+        row = await self._db.fetchrow(
+            _UPDATE_SQL, session_id, version, code, json.dumps(parts, ensure_ascii=False), json.dumps(changes, ensure_ascii=False)
+        )
+        return None if row is None else _version(row)
 
     async def set_files(self, session_id: str, version: int, files: dict[str, str], previews: dict[str, str]) -> dict[str, Any] | None:
         row = await self._db.fetchrow(_SET_FILES_SQL, session_id, version, json.dumps(files), json.dumps(previews))

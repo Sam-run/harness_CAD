@@ -64,13 +64,19 @@ class NodeBackend:
         result["_document"] = doc
         return RunOutcome(result, previews)
 
-    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any]) -> SavedVersion:
+    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any], replace: int | None = None) -> SavedVersion:
         doc = outcome.result["_document"]
         try:
             models, _ = await node_jobs.fetch_script_files(self.client, self.data_root, doc, outcome.result)
-            row = await self.versions.create(
-                self.session_id, code=code, parts=outcome.result["parts"], changes=changes, message_id=self.message_id
-            )
+            if replace is None:
+                row = await self.versions.create(
+                    self.session_id, code=code, parts=outcome.result["parts"], changes=changes, message_id=self.message_id
+                )
+            else:
+                # 同一轮里后来的成功运行覆盖本轮的版本，一轮只留最后一次成功的结果；文件键含版本号，上传时同名覆盖
+                row = await self.versions.replace(self.session_id, replace, code=code, parts=outcome.result["parts"], changes=changes)
+                if row is None:
+                    raise ModelCodeFailed(STORE_FAILED_MESSAGE)
             files, shots = await store_version_files(self.storage, self.session_id, row["version"], models, outcome.previews)
             await self.versions.set_files(self.session_id, row["version"], files, shots)
         except (SandboxError, OSError):

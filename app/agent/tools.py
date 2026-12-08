@@ -47,8 +47,8 @@ class Backend(Protocol):
     async def run(self, code: str, run_index: int) -> RunOutcome:
         """在节点上执行代码并读回预览图。节点任务失败抛 ModelCodeFailed。"""
 
-    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any]) -> SavedVersion:
-        """把成功的运行落成一个版本（入库、上传产物）。"""
+    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any], replace: int | None = None) -> SavedVersion:
+        """把成功的运行落成一个版本（入库、上传产物）。replace 不为空时覆盖这个版本号，不新建。"""
 
 
 @dataclass
@@ -119,9 +119,13 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
         payload = _error_payload(err, result.get("stdout", ""))
         return ToolReturn(return_value=json.dumps(payload, ensure_ascii=False))
 
+    # 给模型看的是相对上一次运行的变化，便于判断刚才这次改动的效果；落库和给页面的是相对本轮开始时当前版本的变化，
+    # 因为一轮只留最后一次成功的结果作为一个版本，用户关心的是这一版相对他之前看到的那一版改了什么。
     changes = compute_changes(deps.last_parts if deps.last_parts is not None else deps.previous_parts, result["parts"])
-    saved = await deps.backend.save_version(code, outcome, changes)
-    deps.versions.append(saved.version)
+    stored = compute_changes(deps.previous_parts, result["parts"])
+    saved = await deps.backend.save_version(code, outcome, stored, replace=deps.versions[-1] if deps.versions else None)
+    if saved.version not in deps.versions:
+        deps.versions.append(saved.version)
     deps.last_parts = result["parts"]
     elapsed = round(time.monotonic() - started, 1)
     deps.emit(events.tool_result(
@@ -129,7 +133,7 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
         summary={"parts": len(result["parts"]), "isolated": result["connectivity"]["isolated"], "version": saved.version,
                  "changed": len(changes["modified"]) + len(changes["added"]) + len(changes["removed"]) + len(changes["renamed"])},
     ))
-    deps.emit(events.version(saved.version, parts=result["parts"], changes=changes, files=saved.files, previews=saved.previews))
+    deps.emit(events.version(saved.version, parts=result["parts"], changes=stored, files=saved.files, previews=saved.previews))
 
     payload = tool_payload(result, changes, saved.version)
     shown = [v for v in VIEW_ORDER if v in outcome.previews]

@@ -240,9 +240,13 @@ class FakeBackend:
             raise item
         return item
 
-    async def save_version(self, code, outcome, changes) -> SavedVersion:
-        number = len(self.saved) + 1
-        self.saved.append({"code": code, "changes": changes})
+    async def save_version(self, code, outcome, changes, replace=None) -> SavedVersion:
+        if replace is None:
+            number = len(self.saved) + 1
+            self.saved.append({"code": code, "changes": changes})
+        else:
+            number = replace
+            self.saved[number - 1] = {"code": code, "changes": changes}
         return SavedVersion(number, {"STEP": f"k/{number}/step"}, {"front": f"k/{number}/front"})
 
 
@@ -338,15 +342,30 @@ def test_追问的变化清单与当前版本比对():
     assert ver["changes"]["modified"] == {"Hook": {"volume_pct": -50.0}} and ver["changes"]["unchanged"] == ["Body"]
 
 
-def test_同一轮第二次运行与第一次产出的版本比对():
+def test_同一轮多次成功运行只留最后一个版本_变化清单相对本轮开始时的当前版本():
     model, _ = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    base = {"Body": part((0, 0, 0), (20, 10, 10), 1000.0)}
     first = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0)}
     second = {"Body": part((0, 0, 0), (20, 10, 10), 3000.0)}
     backend = FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})])
-    _, emitted = turn(model, backend)
+    result, emitted = turn(model, backend, current_parts=base)
     versions = [e for e in emitted if e["type"] == "version"]
-    assert versions[0]["changes"]["first"] is True
-    assert versions[1]["changes"]["modified"] == {"Body": {"volume_pct": 50.0}}
+    # 两次运行都落在同一个版本号上，第二次覆盖第一次
+    assert result.versions == [1] and [v["version"] for v in versions] == [1, 1]
+    assert [s["code"] for s in backend.saved] == ["b"]
+    # 页面和库里的变化清单都是相对本轮开始时的 base，不是相对第一次运行
+    assert versions[1]["changes"]["modified"] == {"Body": {"volume_pct": 200.0}}
+
+
+def test_给模型看的变化清单仍然是相对上一次运行():
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    first = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0)}
+    second = {"Body": part((0, 0, 0), (20, 10, 10), 3000.0)}
+    backend = FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})])
+    turn(model, backend)
+    returns = [p.content for m in seen[-1]["messages"] if hasattr(m, "parts") for p in m.parts if p.part_kind == "tool-return"]
+    # 第二次运行相对第一次体积 +50%；相对本轮开始（没有上一版）则是 first，所以出现 +50% 说明基准是上一次运行
+    assert "体积 +50%" in returns[-1]
 
 
 def test_超过运行次数上限_工具拒绝且不再执行():
