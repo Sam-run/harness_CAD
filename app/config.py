@@ -86,23 +86,6 @@ class Settings(BaseSettings):
     # An empty value falls back to the default (see _blank_timeout_uses_default).
     aicad_job_timeout: float = Field(default=600, gt=0)
 
-    # Admission limits for POST /build (app/services/build_admission.py). Counted over running build
-    # tasks: build_max_active for the whole service, build_max_per_client for one client address.
-    build_max_active: int = Field(default=6, ge=1)
-    build_max_per_client: int = Field(default=3, ge=1)
-
-    # 规划时是否把用户的原图一起发给模型（复盘 P3b），只用来判断部件的相对位置和连接关系。
-    # 默认关闭：会增加输入 token，效果要先对比验证。环境变量 AICAD_PLAN_WITH_IMAGES=1 打开。
-    plan_with_images: bool = Field(default=False, validation_alias="AICAD_PLAN_WITH_IMAGES")
-
-    @field_validator("plan_with_images", mode="before")
-    @classmethod
-    def _blank_plan_with_images_is_off(cls, value: object) -> object:
-        """Treat an empty or whitespace-only value as unset. .env.example ships the variable empty."""
-        if isinstance(value, str) and not value.strip():
-            return False
-        return value
-
     @field_validator("aicad_job_timeout", mode="before")
     @classmethod
     def _blank_timeout_uses_default(cls, value: object) -> object:

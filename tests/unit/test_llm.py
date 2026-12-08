@@ -1,4 +1,4 @@
-"""Kimi 模型层测试：重试策略、请求参数、错误脱敏和输出校验重试。
+"""Kimi 模型层测试：重试策略、请求参数和错误脱敏。
 
 全部用 httpx2.MockTransport 代替网络，不需要真实密钥，也不访问任何地址。
 异步用例用 asyncio.run 运行，与 tests/unit 其他文件一致。
@@ -12,35 +12,19 @@ from typing import Any
 
 import httpx2
 import pytest
+from pydantic_ai import Agent
+from pydantic_ai.messages import BinaryContent
 
 from app.config import Settings
-from app.llm import agents as agents_module
 from app.llm import client as client_module
 from app.llm import transport as transport_module
-from app.llm.agents import (
-    ImageInput,
-    analyze_scene,
-    create_plan,
-    propose_repair,
-    review_preview,
-)
-from app.llm.client import (
-    DEFAULT_TIMEOUT_S,
-    MAX_ATTEMPTS,
-    PLAN_TIMEOUT_S,
-    REVIEW_TIMEOUT_S,
-    VISION_TIMEOUT_S,
-    model_settings,
-    require_config,
-)
+from app.llm.client import kimi_model, model_settings, require_config, to_llm_error
 from app.llm.errors import ERROR_TEXT_LIMIT, LLMError, brief_message, redact
-from app.llm.extract import extract_json
 from app.llm.transport import RETRY_MAX_DELAY_S, RetryingTransport, retry_delay_s
 
 BASE_URL = "https://gateway.example.test/v1"
 API_KEY = "sk-kimi-SECRET-TEST-VALUE-9f8e7d"
 MODEL = "kimi-k3.1-pro"
-REQUEST = "根据图片创建一个轴流风扇转子：风扇直径 1800 mm，轮毂直径 500 mm，叶片数量 24，叶片扭转角 25°"
 PNG = b"\x89PNG\r\n\x1a\nfake-image-bytes"
 
 
@@ -60,67 +44,22 @@ def make_settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **kwargs)
 
 
-def scene_fixture() -> dict[str, Any]:
-    """通过 check_scene 的最小场景：一个叶轮，直径与叶片数都能在原话里找到。"""
-
-    def dim(component_id: str, name: str, value: float, unit: str, source: str = "user_input") -> dict[str, Any]:
-        return {
-            "component_id": component_id,
-            "name": name,
-            "value": value,
-            "unit": unit,
-            "source": source,
-            "confidence": 1,
-        }
-
-    return {
-        "machine_type": "axial_fan_rotor",
-        "components": [
-            {"id": "Hub", "name": "轮毂", "geometry_type": "cylinder"},
-            {"id": "Blade", "name": "叶片", "geometry_type": "blade", "count": 24},
-        ],
-        "dimensions": [
-            dim("assembly", "fan_diameter", 1800, "mm"),
-            dim("Hub", "diameter", 500, "mm"),
-            dim("Blade", "count", 24, "count"),
-        ],
-        "relations": [{"type": "pattern_of", "from": "Blade", "to": "Hub"}],
-        "assumptions": ["主轴直径按轮毂比例估算"],
-        "unknowns": ["叶片弦长"],
-    }
-
-
-def plan_fixture() -> dict[str, Any]:
-    """通过 check_plan 的最小计划：新建文档、一个圆柱、校验、导出。"""
-    return {
-        "plan_id": "p1",
-        "machine_type": "axial_fan_rotor",
-        "units": "mm",
-        "parameters": {"fan_diameter": 1800},
-        "steps": [
-            {"step_id": "s1", "tool": "cad_create_document", "arguments": {"document": "FanRotor"}},
-            {
-                "step_id": "s2",
-                "tool": "cad_create_primitive",
-                "arguments": {
-                    "document": "FanRotor",
-                    "component_name": "Hub",
-                    "primitive_type": "cylinder",
-                    "parameters": {"radius": 250, "height": 120},
-                },
-                "depends_on": ["s1"],
-            },
-            {"step_id": "s3", "tool": "cad_validate", "arguments": {"document": "FanRotor"}, "depends_on": ["s2"]},
-            {
-                "step_id": "s4",
-                "tool": "cad_export",
-                "arguments": {"document": "FanRotor", "formats": ["FCStd", "STEP", "STL"]},
-                "depends_on": ["s3"],
-            },
-        ],
-        "validation": {"expect_solids": 1},
-        "exports": ["FCStd", "STEP", "STL"],
-    }
+async def ask(settings: Settings, *, content: Any = "你好", timeout_s: float = 300.0, max_tokens: int = 8000) -> str:
+    """走线上 run_turn 同样的路径：kimi_model 加普通 Agent，异常交给 to_llm_error 转成中文 LLMError。"""
+    secrets = (settings.llm_base_url.strip(), settings.llm_api_key.get_secret_value())
+    failure: LLMError | None = None
+    try:
+        async with kimi_model(timeout_s=timeout_s, settings=settings) as model:
+            result = await Agent(output_type=str).run(
+                content,
+                model=model,
+                model_settings=model_settings(max_tokens=max_tokens, temperature=None, thinking=settings.thinking_enabled),
+            )
+    except Exception as exc:  # noqa: BLE001  与 run_turn 一样，统一在 to_llm_error 里分类
+        failure = to_llm_error(exc, secrets=secrets, timeout_s=timeout_s)
+    if failure is not None:
+        raise failure from None
+    return result.output
 
 
 def chat_body(content: str, finish_reason: str = "stop") -> dict[str, Any]:
@@ -245,17 +184,10 @@ def test_显式传入temperature时才发送():
     assert model_settings(max_tokens=8000, temperature=0.6, thinking=False)["temperature"] == 0.6
 
 
-def test_各类请求的超时与文档一致():
-    assert VISION_TIMEOUT_S == 300
-    assert PLAN_TIMEOUT_S == 180
-    assert REVIEW_TIMEOUT_S == 180
-    assert DEFAULT_TIMEOUT_S == 300
-
-
-def test_看图请求体使用max_completion_tokens且带thinking且没有temperature(gateway_for, sleeps):
-    gateway = FakeGateway(ok(json.dumps(scene_fixture(), ensure_ascii=False)))
+def test_请求体使用max_completion_tokens且带thinking且没有temperature(gateway_for, sleeps):
+    gateway = FakeGateway(ok("好的"))
     gateway_for(gateway)
-    result = run(analyze_scene(request=REQUEST, settings=make_settings()))
+    result = run(ask(make_settings()))
     body = gateway.bodies()[0]
     assert body["max_completion_tokens"] == 8000
     assert "max_tokens" not in body
@@ -263,17 +195,17 @@ def test_看图请求体使用max_completion_tokens且带thinking且没有temper
     assert "temperature" not in body
     assert "response_format" not in body
     assert body["model"] == MODEL
-    assert result.value["machine_type"] == "axial_fan_rotor"
+    assert result == "好的"
 
 
 def test_开启思考后请求体不含thinking字段(gateway_for, sleeps):
-    gateway = FakeGateway(ok(json.dumps(scene_fixture(), ensure_ascii=False)))
+    gateway = FakeGateway(ok("好的"))
     gateway_for(gateway)
-    run(analyze_scene(request=REQUEST, settings=make_settings(ai_cad_thinking="enabled")))
+    run(ask(make_settings(ai_cad_thinking="enabled")))
     assert "thinking" not in gateway.bodies()[0]
 
 
-def test_规划请求的超时为180秒(monkeypatch: pytest.MonkeyPatch, gateway_for, sleeps):
+def test_调用方给的超时传到传输层(monkeypatch: pytest.MonkeyPatch, gateway_for, sleeps):
     seen: dict[str, float] = {}
     real = client_module.RetryingTransport
 
@@ -282,9 +214,9 @@ def test_规划请求的超时为180秒(monkeypatch: pytest.MonkeyPatch, gateway
         return real(wrapped, timeout_s=timeout_s, **kwargs)
 
     monkeypatch.setattr(client_module, "RetryingTransport", spy)
-    gateway_for(FakeGateway(ok(json.dumps(plan_fixture()))))
-    run(create_plan(scene=scene_fixture(), request=REQUEST, settings=make_settings()))
-    assert seen["timeout"] == PLAN_TIMEOUT_S
+    gateway_for(FakeGateway(ok("好的")))
+    run(ask(make_settings(), timeout_s=123.0))
+    assert seen["timeout"] == 123.0
 
 
 # ---------------------------------------------------------------- 网络重试策略
@@ -310,19 +242,19 @@ def test_RetryAfter无效时退回指数退避(raw: str):
 
 
 def test_429按RetryAfter等待后重试一次成功(gateway_for, sleeps):
-    gateway = FakeGateway(fail(429, headers={"retry-after": "7"}), ok(json.dumps(scene_fixture())))
+    gateway = FakeGateway(fail(429, headers={"retry-after": "7"}), ok("好的"))
     gateway_for(gateway)
-    result = run(analyze_scene(request=REQUEST, settings=make_settings()))
+    result = run(ask(make_settings()))
     assert len(gateway.requests) == 2
     assert sleeps == [7.0]
-    assert result.value["machine_type"] == "axial_fan_rotor"
+    assert result == "好的"
 
 
 @pytest.mark.parametrize("status", [502, 503, 504])
 def test_网关错误重试一次(gateway_for, sleeps, status: int):
-    gateway = FakeGateway(fail(status), ok(json.dumps(scene_fixture())))
+    gateway = FakeGateway(fail(status), ok("好的"))
     gateway_for(gateway)
-    run(analyze_scene(request=REQUEST, settings=make_settings()))
+    run(ask(make_settings()))
     assert len(gateway.requests) == 2
     assert sleeps == [2.0]
 
@@ -331,7 +263,7 @@ def test_重试后仍失败时只请求两次(gateway_for, sleeps):
     gateway = FakeGateway(fail(503), fail(503))
     gateway_for(gateway)
     with pytest.raises(LLMError, match="HTTP 503"):
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert len(gateway.requests) == 2
 
 
@@ -340,15 +272,15 @@ def test_其他状态码不重试(gateway_for, sleeps, status: int):
     gateway = FakeGateway(fail(status))
     gateway_for(gateway)
     with pytest.raises(LLMError):
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert len(gateway.requests) == 1
     assert sleeps == []
 
 
 def test_连接失败重试一次(gateway_for, sleeps):
-    gateway = FakeGateway(httpx2.ConnectError("refused"), ok(json.dumps(scene_fixture())))
+    gateway = FakeGateway(httpx2.ConnectError("refused"), ok("好的"))
     gateway_for(gateway)
-    run(analyze_scene(request=REQUEST, settings=make_settings()))
+    run(ask(make_settings()))
     assert len(gateway.requests) == 2
     assert sleeps == [2.0]
 
@@ -357,7 +289,7 @@ def test_连接失败两次后报中文错误(gateway_for, sleeps):
     gateway = FakeGateway(httpx2.ConnectError("refused"), httpx2.ConnectError("refused"))
     gateway_for(gateway)
     with pytest.raises(LLMError, match="连接失败"):
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert len(gateway.requests) == 2
 
 
@@ -448,7 +380,7 @@ def test_HTTP错误信息不含密钥和地址(gateway_for, sleeps):
     leak = {"error": {"message": f"upstream saw {API_KEY} via {BASE_URL}"}}
     gateway_for(FakeGateway(fail(400, leak)))
     with pytest.raises(LLMError) as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     message = str(info.value)
     assert "HTTP 400" in message
     assert API_KEY not in message
@@ -458,17 +390,17 @@ def test_HTTP错误信息不含密钥和地址(gateway_for, sleeps):
 def test_HTTP错误的网关摘要不超过200个字符(gateway_for, sleeps):
     gateway_for(FakeGateway(fail(400, {"error": {"message": "长" * 500}})))
     with pytest.raises(LLMError) as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     reason = str(info.value).split("：", 1)[1]
     assert len(reason) == ERROR_TEXT_LIMIT
 
 
 def test_连接超时不重试(gateway_for, sleeps):
     """连接阶段的超时也属于超时，按规则不重试。"""
-    gateway = FakeGateway(httpx2.ConnectTimeout("connect timed out"), ok(json.dumps(scene_fixture())))
+    gateway = FakeGateway(httpx2.ConnectTimeout("connect timed out"), ok("好的"))
     gateway_for(gateway)
     with pytest.raises(LLMError, match="超时"):
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert len(gateway.requests) == 1
     assert sleeps == []
 
@@ -477,7 +409,7 @@ def test_连接超时不重试(gateway_for, sleeps):
 def test_连接失败的错误信息不含地址和密钥(gateway_for, sleeps):
     gateway_for(FakeGateway(httpx2.ConnectError(f"cannot reach {BASE_URL}"), httpx2.ConnectError("again")))
     with pytest.raises(LLMError) as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert BASE_URL not in str(info.value)
     assert API_KEY not in str(info.value)
 
@@ -485,196 +417,27 @@ def test_连接失败的错误信息不含地址和密钥(gateway_for, sleeps):
 def test_超时错误用中文且不含地址(gateway_for, sleeps):
     gateway_for(FakeGateway(httpx2.ReadTimeout(f"timed out {BASE_URL}")))
     with pytest.raises(LLMError, match="超时") as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
+        run(ask(make_settings()))
     assert BASE_URL not in str(info.value)
 
 
-def test_错误不带原始异常的链(gateway_for, sleeps):
-    gateway_for(FakeGateway(fail(400, {"error": {"message": f"leak {API_KEY}"}})))
-    with pytest.raises(LLMError) as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert info.value.__cause__ is None
-    assert API_KEY not in repr(info.value.__context__)
+# ---------------------------------------------------------------- 图片与截断
 
 
-# ---------------------------------------------------------------- 输出提取与校验重试
-
-
-def test_提取JSON兼容代码块():
-    assert extract_json('好的\n```json\n{"a": 1}\n```\n结束') == {"a": 1}
-
-
-def test_提取JSON兼容前后多余文字():
-    assert extract_json('前言 {"a": 2} 后记') == {"a": 2}
-
-
-def test_没有JSON对象时报错():
-    with pytest.raises(ValueError, match="没有 JSON 对象"):
-        extract_json("没有任何对象")
-
-
-def test_JSON无法解析时报错():
-    with pytest.raises(ValueError, match="无法解析"):
-        extract_json("{不是合法的}")
-
-
-def test_校验失败后修正再通过(gateway_for, sleeps):
-    bad = scene_fixture()
-    bad["components"] = []  # minItems 失败
-    gateway = FakeGateway(ok(json.dumps(bad)), ok(json.dumps(scene_fixture())))
+def test_图片作为内容块发送(gateway_for, sleeps):
+    gateway = FakeGateway(ok("好的"))
     gateway_for(gateway)
-    result = run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert result.attempts == 2
-    assert len(gateway.requests) == 2
-    retry_messages = gateway.bodies()[1]["messages"]
-    assert any("没有通过校验" in str(m.get("content")) for m in retry_messages)
-
-
-def test_连续两次校验失败后报中文错误(gateway_for, sleeps):
-    bad = scene_fixture()
-    bad["components"] = []
-    gateway = FakeGateway(ok(json.dumps(bad)), ok(json.dumps(bad)))
-    gateway_for(gateway)
-    with pytest.raises(LLMError, match=f"连续 {MAX_ATTEMPTS} 次") as info:
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert len(gateway.requests) == MAX_ATTEMPTS
-    # 只有修复方案的报错附校验错误；分析的文案保持原样
-    assert str(info.value) == f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验"
-
-
-def test_修复方案连续校验失败时报错带上具体错误(gateway_for, sleeps):
-    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
-    # can_auto_repair 为 true 却没有 actions 和 retry_step，两次都违反契约
-    bad = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
-    gateway = FakeGateway(ok(json.dumps(bad)), ok(json.dumps(bad)))
-    gateway_for(gateway)
-    with pytest.raises(LLMError) as info:
-        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
-    message = str(info.value)
-    assert message.startswith(f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验")
-    assert "can_auto_repair 为 true 时必须给出 actions 或 retry_step" in message
-    assert len(gateway.requests) == MAX_ATTEMPTS
-
-
-def test_修复方案报错只带最后一次的校验错误(gateway_for, sleeps):
-    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
-    first = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
-    # 第二次换成另一种错误：不能自动修复却给了 retry_step
-    second = {
-        "diagnosis": "半径太小",
-        "strategy": "parameter",
-        "can_auto_repair": False,
-        "actions": [],
-        "retry_step": {"step_id": "s2", "arguments": failed["arguments"]},
-    }
-    gateway_for(FakeGateway(ok(json.dumps(first)), ok(json.dumps(second))))
-    with pytest.raises(LLMError) as info:
-        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
-    message = str(info.value)
-    assert "can_auto_repair 为 false 时不能给出 actions 和 retry_step" in message
-    assert "can_auto_repair 为 true 时必须给出" not in message
-
-
-def test_修复方案最后一轮不是JSON时报错不带上一轮的校验错误(gateway_for, sleeps):
-    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
-    bad = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
-    gateway_for(FakeGateway(ok(json.dumps(bad)), ok("这不是 JSON")))
-    with pytest.raises(LLMError) as info:
-        run(propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings()))
-    assert str(info.value) == f"Kimi 连续 {MAX_ATTEMPTS} 次输出都没有通过校验"
-
-
-def test_校验错误展示最多列5条且单条截断():
-    errors = [f"错误{i}" for i in range(7)]
-    errors[0] = "长" * 300
-    text = agents_module._error_lines(errors)
-    lines = text.splitlines()
-    assert len(lines) == 6
-    assert lines[0] == "- " + "长" * 200 + "…"
-    assert lines[4] == "- 错误4"
-    assert lines[5] == "（另有 2 条未列出）"
-
-
-def test_输出不是JSON时修正重试(gateway_for, sleeps):
-    gateway = FakeGateway(ok("这不是 JSON"), ok(json.dumps(scene_fixture())))
-    gateway_for(gateway)
-    result = run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert result.attempts == 2
-
-
-def test_校验器重试不计入网络重试(gateway_for, sleeps):
-    bad = scene_fixture()
-    bad["components"] = []
-    gateway_for(FakeGateway(ok(json.dumps(bad)), ok(json.dumps(scene_fixture()))))
-    run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert sleeps == []
+    run(ask(make_settings(), content=["看这张图", BinaryContent(data=PNG, media_type="image/png")]))
+    content = gateway.bodies()[0]["messages"][-1]["content"]
+    image_parts = [part for part in content if part.get("type") == "image_url"]
+    assert len(image_parts) == 1
+    assert image_parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_截断的回答直接报中文错误(gateway_for, sleeps):
     gateway_for(FakeGateway(ok("", finish_reason="length")))
     with pytest.raises(LLMError, match="长度上限"):
-        run(analyze_scene(request=REQUEST, settings=make_settings()))
-
-
-def test_场景校验的降级提示进入结果(gateway_for, sleeps):
-    scene = scene_fixture()
-    scene["dimensions"][1]["value"] = 999  # 原话里没有 999，应降级为 estimated
-    gateway_for(FakeGateway(ok(json.dumps(scene))))
-    result = run(analyze_scene(request=REQUEST, settings=make_settings()))
-    assert any("999" in w for w in result.warnings)
-    assert result.value["dimensions"][1]["source"] == "estimated"
-
-
-def test_规划通过校验并返回计划(gateway_for, sleeps):
-    gateway_for(FakeGateway(ok(json.dumps(plan_fixture()))))
-    result = run(create_plan(scene=scene_fixture(), request=REQUEST, settings=make_settings()))
-    assert result.value["machine_type"] == "axial_fan_rotor"
-
-
-def test_修复方案校验失败后修正重试(gateway_for, sleeps):
-    failed = {"step_id": "s2", "tool": "cad_create_primitive", "arguments": {"document": "FanRotor", "component_name": "Hub", "primitive_type": "cylinder", "parameters": {"radius": 250, "height": 120}}}
-    # 第一次：can_auto_repair 为 true 却没有 actions 和 retry_step，违反契约
-    bad = {"diagnosis": "半径太小", "strategy": "parameter", "can_auto_repair": True, "actions": []}
-    # 第二次：retry_step 只改可调参数 radius，符合契约
-    retry_args = json.loads(json.dumps(failed["arguments"]))
-    retry_args["parameters"]["radius"] = 260
-    good = {
-        "diagnosis": "半径太小",
-        "strategy": "parameter",
-        "can_auto_repair": True,
-        "actions": [],
-        "retry_step": {"step_id": "s2", "arguments": retry_args},
-    }
-    gateway_for(FakeGateway(ok(json.dumps(bad)), ok(json.dumps(good))))
-    result = run(
-        propose_repair(request=REQUEST, failed_step=failed, document="FanRotor", error="boom", settings=make_settings())
-    )
-    assert result.attempts == 2
-    assert result.value["retry_step"]["step_id"] == "s2"
-
-
-def test_预览自评至少需要一张图():
-    with pytest.raises(LLMError, match="预览图"):
-        run(review_preview(request=REQUEST, scene_summary="s", images=[], settings=make_settings()))
-
-
-def test_不支持的图片类型不发送到网关(gateway_for, sleeps):
-    gateway = FakeGateway()
-    gateway_for(gateway)
-    image = ImageInput(media_type="image/gif", data=PNG)
-    with pytest.raises(LLMError, match="PNG"):
-        run(analyze_scene(request=REQUEST, images=[image], settings=make_settings()))
-    assert gateway.requests == []
-
-
-def test_看图请求把图片作为内容块发送(gateway_for, sleeps):
-    gateway = FakeGateway(ok(json.dumps(scene_fixture())))
-    gateway_for(gateway)
-    run(analyze_scene(request=REQUEST, images=[ImageInput(media_type="image/png", data=PNG)], settings=make_settings()))
-    content = gateway.bodies()[0]["messages"][-1]["content"]
-    image_parts = [part for part in content if part.get("type") == "image_url"]
-    assert len(image_parts) == 1
-    assert image_parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+        run(ask(make_settings()))
 
 
 def test_没有SDK时导入包不失败():

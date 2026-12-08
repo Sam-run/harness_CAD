@@ -3,7 +3,7 @@
 节点（地址由 FREECAD_NODE_HOST 指定）上的 worker 从 `jobs/queue/` 领取任务，把结果写到 `jobs/results/`。
 这里通过 SSH 客户端的 write/read 完成提交和读取，任务文件格式与 mcp/freecad-mcp/freecad_mcp/jobs.py 一致。
 
-建模任务按 cad_run_steps 的语义提交：一批步骤按顺序执行，某一步失败后，同批后面还在排队的步骤会被取消。
+对话式建模只用 cad_run_script：提交一个任务，轮询到终态，再读回导出文件和预览图。
 """
 
 from __future__ import annotations
@@ -60,10 +60,6 @@ def _result_path(data_root: str, job_id: str) -> str:
     return posixpath.join(data_root, "jobs", "results", f"{job_id}.json")
 
 
-def _log_path(data_root: str, job_id: str) -> str:
-    return posixpath.join(data_root, "jobs", "logs", f"{job_id}.log")
-
-
 async def submit_steps(
     client: SshSandboxClient,
     data_root: str,
@@ -105,21 +101,6 @@ async def read_result(client: SshSandboxClient, data_root: str, job_id: str) -> 
     return json.loads(data.decode("utf-8"))
 
 
-async def read_file(client: SshSandboxClient, path: str) -> bytes:
-    """读取节点上的文件。调用方必须先用 node_review.preview_path_ok 核对路径。"""
-    return await client.read(NODE_REF, path)
-
-
-async def read_log_tail(client: SshSandboxClient, data_root: str, job_id: str, max_chars: int = 1500) -> str:
-    """任务日志末尾。读取失败或没有日志时返回空字符串。"""
-    if not FC_JOB_ID_PATTERN.fullmatch(job_id):
-        return ""
-    try:
-        data = await client.read(NODE_REF, _log_path(data_root, job_id))
-    except SandboxError:
-        return ""
-    text = data.decode("utf-8", errors="replace")
-    return text if len(text) <= max_chars else "…" + text[-max_chars:]
 async def queue_ahead(client: SshSandboxClient, data_root: str, job_ids: Sequence[str]) -> int | None:
     """队列里排在 job_ids 最靠前的一步之前的步骤数（别人的和同批前面还没领取的都算）。
 

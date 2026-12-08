@@ -189,7 +189,7 @@ SSE 在直连 uvicorn 时逐条到达（已实测）。生产入口 Caddy 的配
 **4.2.4 Web 端的节点客户端**
 
 - 沿用 `app/services/node_jobs.py` 的 `submit_steps`（单步批次）、`read_result`、`read_file`，新增 `run_script(client, data_root, code, document, views)`，内部提交一个 `cad_run_script` 任务并轮询到终态（间隔 `POLL_INTERVAL_S=2.0`，上限 120 秒加排队时间）。
-- 节点同一时刻只跑一个 FreeCAD 任务，多个用户同时用会排队。沿用 `app/services/build_admission.py` 的并发准入，把名字和计数改成面向 `cad_run_script`。
+- 节点同一时刻只跑一个 FreeCAD 任务，多个用户同时用会排队，`run_script` 最长等待排队 600 秒。T4 实际只做了同会话互斥（`app/services/turns.py` 的 `TurnRegistry`，第二条消息返回 409），没有沿用旧的跨会话并发准入：`build_admission.py` 在 T8 随旧链路删除，现在没有按客户端或全局限制同时进行的轮次数。
 
 ### 4.3 事件模型（与传输方式解耦）
 

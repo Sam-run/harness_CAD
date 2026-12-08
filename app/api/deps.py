@@ -14,6 +14,7 @@ HTTPException 时不会带上它，而第一次请求（列表或新建会话）
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
 from typing import Annotated, Any
@@ -22,6 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
 
 from app.config import Settings, get_settings
 from app.db.sessions import SessionRepository
+from app.sandbox.ssh import NodeTarget
 
 # 会话 ID 与 app/db/sessions.py 的 new_session_id() 格式一致。pydantic 使用 Rust 正则，$ 只匹配串尾。
 SESSION_ID_PATTERN = r"^sess-[0-9a-f]{16}$"
@@ -49,6 +51,11 @@ STORAGE_NOT_CONFIGURED_MESSAGE = (
 )
 STORAGE_REQUEST_FAILED_MESSAGE = "对象存储请求失败，请稍后重试"
 SESSION_NOT_FOUND_MESSAGE = "会话不存在"
+NODE_NOT_CONFIGURED_MESSAGE = (
+    "FreeCAD 节点未配置，请设置 FREECAD_NODE_HOST、FREECAD_NODE_KEY_PATH、FREECAD_NODE_KNOWN_HOSTS 后重启服务"
+)
+# 节点上 worker 的数据根，与 deploy/freecad-node/guard.py 的 AICAD_DATA_DIR 默认值一致。
+DEFAULT_NODE_DATA_ROOT = "/opt/freecad-node/data/freecad"
 
 
 def resolve_settings(app: FastAPI) -> Settings:
@@ -111,6 +118,24 @@ SessionRepo = Annotated[SessionRepository, Depends(get_sessions)]
 PoolDep = Annotated[Any, Depends(require_pool)]
 StorageDep = Annotated[Any, Depends(require_storage)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
+
+
+def node_target(settings: Settings) -> NodeTarget:
+    """FreeCAD 节点的 SSH 目标。三项必填配置缺任何一项返回 503，文案只列变量名。"""
+    target = NodeTarget(
+        host=settings.freecad_node_host,
+        key_path=settings.freecad_node_key_path,
+        known_hosts=settings.freecad_node_known_hosts,
+        user=settings.freecad_node_user,
+    )
+    if target.missing():
+        raise HTTPException(status_code=503, detail=NODE_NOT_CONFIGURED_MESSAGE)
+    return target
+
+
+def node_data_root() -> str:
+    """节点上的数据根目录。环境变量 AICAD_NODE_DATA_DIR 优先，没有则用默认值。"""
+    return os.environ.get("AICAD_NODE_DATA_DIR") or DEFAULT_NODE_DATA_ROOT
 
 
 async def require_active_session(repo: SessionRepository, session_id: str) -> dict[str, Any]:

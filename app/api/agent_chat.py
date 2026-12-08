@@ -26,7 +26,6 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.agent.service import NodeBackend, execute_turn, load_images
-from app.api.build import node_data_root, node_target
 from app.api.deps import (
     ATTACHMENT_ID_PATTERN,
     MAX_IMAGES,
@@ -35,6 +34,8 @@ from app.api.deps import (
     SessionRepo,
     SettingsDep,
     StorageDep,
+    node_data_root,
+    node_target,
     require_active_session,
 )
 from app.api.versions_view import public_version

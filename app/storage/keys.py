@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 
-from app.services.jobs import JOB_ID_PATTERN
 from app.storage.errors import InvalidStorageInput
 
 # 会话 ID 格式与 app/db/sessions.py 的 new_session_id() 一致：sess- 加 8 字节的十六进制（16 位）。
 SESSION_ID_PATTERN = re.compile(r"sess-[0-9a-f]{16}")
+
+# 旧流程的任务 ID 格式。新流程不再产生这种键，保留它是为了仍能读写 COS 里已有的旧布局对象。
+JOB_ID_PATTERN = re.compile(r"job-[0-9a-f]{12}")
 
 # 附件的 sha256：64 位小写十六进制。
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")

@@ -108,7 +108,7 @@ CI 用 `sudo -n` 调用它，所以服务器上必须已配置让 `deployci` 免
 
 ### 什么时候要重新安装
 
-只有 `deploy/cvm-deploy.sh` 或 `deploy/install-deps.sh` 本身有改动时才需要。只改应用代码（`app/`、`web/`、`prompts/` 等）不用动，CI 会照常打包部署。
+只有 `deploy/cvm-deploy.sh` 或 `deploy/install-deps.sh` 本身有改动时才需要。只改应用代码（`app/`、`web/` 等）不用动，CI 会照常打包部署。
 
 **改了这两个脚本的提交，说明里写一句"需要在服务器重新安装 cad-deploy"**，并在推送前先装好，否则推送触发的部署仍跑旧脚本。
 

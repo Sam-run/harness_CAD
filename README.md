@@ -123,7 +123,7 @@ npm test
 
 ## 日志查询（腾讯云 CLS）
 
-服务通过 `app/observability/cls.py` 把事件上报到腾讯云 CLS，事件名包括 `service_start`、`kimi_call`（含失败的 `ok=False`）和 `kimi_raw_output`。查询用 `tccli`。
+服务通过 `app/observability/cls.py` 把事件上报到腾讯云 CLS，目前只有启动时的 `service_start`。`kimi_call` 和 `kimi_raw_output` 是旧的分析、规划链路上报的，该链路已删除，对话式建模（`app/agent/`）还没有接入上报，历史日志里仍能查到旧事件。查询用 `tccli`。
 
 | 项 | 值 |
 |---|---|
@@ -140,22 +140,10 @@ tccli cls DescribeTopics --region ap-beijing --Limit 100
 # 搜索最近 30 分钟内含某个关键字的日志（毫秒时间戳）
 FROM=$(( $(date -j -v-30M +%s) * 1000 )); TO=$(( $(date +%s) * 1000 ))
 tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
-  --From $FROM --To $TO --Query "kimi_call" --Limit 100
+  --From $FROM --To $TO --Query "service_start" --Limit 100
 ```
 
-`--Query` 支持 `OR`，例如 `"kimi_call OR kimi_raw_output"`。时间参数是毫秒，按北京时间换算时要带 `+0800`。
-
-### 规划失败时的排查
-
-规划服务部署在 CVM `aicad-app-cvm`（43.143.216.99，北京1）上，服务的 CLS 配置写在 `/etc/harness_cad/app.env`。服务启动时会上报 `service_start`，之后每次 Kimi 调用上报 `kimi_call`，解析失败时上报 `kimi_raw_output`。规划任务的 ID 以 `plan-` 开头，按它搜索可以找到对应的请求。
-
-```sh
-FROM=$(( $(date -j -v-1H +%s) * 1000 )); TO=$(( $(date +%s) * 1000 ))
-tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
-  --From $FROM --To $TO --Query "plan- OR kimi_call" --Limit 100
-```
-
-如果一段时间内没有任何 `service_start` 或 `kimi_call`，先检查服务器上 `/etc/harness_cad/app.env` 里是否有四个 `CLS_*` 变量。`CLS_*` 缺任何一个时，上报会静默关闭，不会报错。
+`--Query` 支持 `OR`，例如 `"service_start OR kimi_call"`。时间参数是毫秒，按北京时间换算时要带 `+0800`。
 
 ## 开发
 
@@ -215,21 +203,12 @@ R3 的历史状态（原计划把部件数当实体数，并要求开窗机匣 X
 计划里的校验由代码按 Scene 补齐，不靠 Kimi 记得写（`lib/contracts.js` 的 `normalizePlan`）：
 
 - `expect_length_mm`：Scene 的 `assembly.overall_length`，核对轴向总长。
-- `expect_bbox_diameter_mm`（非风扇机型）：取 Scene 里已确认的 `assembly` 外径（`overall_diameter`、`max_outer_diameter`、`maximum_outer_diameter`、`max_casing_diameter`、`outer_diameter`，来源不是 `estimated` 和 `unknown`）。规划模型自己写的值会被覆盖，Scene 里没有已确认的外径就删掉这项，不做外径校验。风扇转子仍用规划里的风扇外径。这条只在 Python 后端（`app/contracts/checks.py`）生效。
 - `expect_within`：Scene 里 `contains` 关系的容器（机匣）和被包含的部件，核对部件在容器里面。部件放到机匣外面时，外径和实体数都看不出来，只有它能发现，失败信息会写出每个越界部件的实际范围和容器范围。容器是管体（有同轴内壁，开窗的也算）时按装配适配核对：轴向落在容器的轴向范围内（容差是 `bbox_tolerance_ratio` 乘容器轴向长度），径向不超过内壁半径（不放宽），阶梯形机匣按各段内孔分别核对。开窗会切小容器的包围盒，但不改变内壁，所以不用包围盒判断径向，窗口一侧的同轴部件不会被误报。容器没有内壁（实心体、方盒）时仍按包围盒核对。
 - `expect_solids`：`compound` 装配时按计划的步骤重新推算（`expectedSolids`）：图元和叶片各 1 个，阵列是 `count` × 源组件的实体数，装配取各组件之和。Kimi 常把它写成组件个数，而一个阵列组件展开后有很多实体，照写会让正确的模型校验失败。`fuse` 融合后的实体数取决于几何是否相交，推算不了，保留 Kimi 写的值。
 - `expect_part_solids`：校验目标是装配体时，按计划推算的每个部件应有的实体数（部件名 -> 个数），由代码补齐，Kimi 不用写；fuse 装配的总数推算不出来，但融合前各部件的数仍然确定，所以也有。它不参与通过与否，只在实体数不符时让错误写出是哪个部件多了或少了，例如 `实体数量 10，期望 9。各部件实体数：BLin 3 个（计划 2 个），其余 2 个与计划一致`；部件都与计划一致时写“都与计划一致”，说明差别在期望值上，不在建模；推算不出来的部件标“计划推算不出来”。单个组件、没有部件明细时错误只有总数。
 - 预览调整到校验之前，导出总是追加 GLB。
 
 外径（`expect_bbox_diameter_mm`）的对账：X、Y 两个方向都不能超过期望外径（偏心或错位的部件会撑大包围盒），且较大的那个方向要等于它。管体开了窗口时，窗口一侧被切掉，那个方向小于外径是正常的，不算失败。
-
-规划完成后、建模前，Python 后端按计划里的基础件参数估算包围盒，核对 `expect_within` 里的部件能否放进容器（`app/contracts/layout.py` 的 `layout_conflicts`）。结果在规划任务的 `layout_warnings` 里，页面在“规划已就绪”面板列出，按钮改为“仍然建模”。它只提示，不拦截建模，也不改计划，规划时算一次，随任务记录保存。这是估算，宁可漏报不误报：开窗管体按整圆估算，叶片只比径向，被 `cad_modify_component` 改过的部件和多段内孔不同的机匣（只比轴向）不做径向比较。同样只在 Python 后端生效。
-
-建模失败时，`GET /api/sessions/{id}/build/{task_id}` 在 `failure` 字段里给出失败摘要（`app/services/build_failure.py` 的 `describe_failure`）：失败的步骤序号、计划里的 `step_id`、工具名、已完成和被取消的步数、日志末尾，以及把节点上那条“几何检查未通过：A；B；C”按“；”拆开的逐项原文。同一部件有多个方向越界时，节点用“，”把几个方向连在同一项里；旧版节点用“；”连接，拆分时会把没有部件名的后半段合回前一项。拆不开时整段原文作为一项，不丢内容。页面完整显示这些逐项原文，不再截断；失败面板有“复制错误信息”按钮，复制内容带会话 ID 和建模任务 ID。这里只列出失败的检查项，通过的检查项节点没有返回，页面不显示。同样只在 Python 后端生效。
-
-页面顶栏的“ID”按钮列出当前会话已经产生的会话 ID 和分析、规划、建模任务 ID，每项可单独复制，也可以全部复制；会话下拉里每个历史会话带 ID 的末 4 位，用来区分标题相同的会话。还没产生的任务不列出。任务 ID 只存在页面状态里，刷新页面或重新打开历史会话后不恢复，只剩会话 ID。失败摘要的 `job_id` 是节点上失败步骤的任务 ID（`fc-` 开头），排查节点日志用它，页面只在失败面板的“复制错误信息”里给出，不在 ID 列表里列。
-
-规划完成后，页面的“规划已就绪”面板有“查看全部 N 步”折叠列表，逐步显示工具、参数摘要和模型写的 `note`（例如“估算值，非图纸尺寸”），建模前可以审阅。序号从 1 开始，与建模失败面板里的“第 N 步”一致。建模失败后，失败面板里有同一份列表，已完成的步骤打勾，失败的步骤标红，被取消的置灰。参数摘要只给审阅用，数值原样显示，不显示 `depends_on`。展开状态记在页面里，开始新的规划时重置。纯前端，不改后端。
 
 发现布局问题后可以局部修复：`cad_move_component` 把一个或一组已建好的组件整体平移（相对位移）。修复方案里挪动不超过 2000 mm、且不离开轴线时可以自动执行，否则需要用户确认。同时移动一个组件和它依赖的组件（阵列和它的源）会被拒绝，避免位移两次。
 

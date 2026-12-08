@@ -23,7 +23,7 @@ class DbError(Exception):
 
 
 class Database(Protocol):
-    """连接池和连接共用的查询方法。仓库只依赖这些方法；PgJobRepository.locked 另外需要连接池的 acquire。"""
+    """连接池和连接共用的查询方法。仓库只依赖这些方法。"""
 
     async def execute(self, query: str, *args: Any) -> str: ...
 

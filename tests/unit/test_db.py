@@ -1,4 +1,4 @@
-"""PostgreSQL 持久化层：SQL 参数、save 与历史记录、软删除、错误信息不含密码。
+"""PostgreSQL 持久化层：SQL 参数、会话与消息、软删除、错误信息不含密码。
 
 没有运行中的 PostgreSQL，因此用 FakeDb 代替连接池和连接。测试不读取 DATABASE_URL。
 真实数据库测试在 tests/live/test_db_live.py 中，由 RUN_LIVE_TESTS 控制。
@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import re
 import sys
@@ -17,10 +16,8 @@ from typing import Any
 
 import pytest
 
-from app.db.jobs import PgJobRepository
 from app.db.pool import SCHEMA_PATH, DbError, apply_schema, create_pool
 from app.db.sessions import SessionRepository
-from app.services.jobs import JobRepository
 
 SECRET_PASSWORD = "s3cr3t-P@ss"
 DSN = f"postgresql://aicad:{SECRET_PASSWORD}@db.internal.example:5432/harness"
@@ -92,19 +89,6 @@ class FakeDb:
         return [query for _, query, _ in self.log]
 
 
-def job_record(**overrides: Any) -> dict[str, Any]:
-    record: dict[str, Any] = {
-        "job_id": "job-0123456789ab",
-        "session_id": "sess-1",
-        "state": "CREATED",
-        "request": "做一个法兰，内径 20 毫米",
-        "updated_at": "2026-12-02T10:40:09.123Z",
-        "history": [{"at": "2026-12-02T10:40:09.123Z", "state": "CREATED"}],
-    }
-    record.update(overrides)
-    return record
-
-
 # ---------------------------------------------------------------- 结构与协议
 
 
@@ -124,153 +108,6 @@ def test_schema_在查询用到的列上有索引():
     assert "ON jobs (session_id)" in sql
     assert "ON job_history (job_id, id)" in sql
     assert "ON async_tasks (session_id, kind, status)" in sql
-
-
-def test_PgJobRepository_方法签名与协议一致():
-    for name in ("get", "save", "append_history", "list"):
-        protocol_params = list(inspect.signature(getattr(JobRepository, name)).parameters)
-        impl_params = list(inspect.signature(getattr(PgJobRepository, name)).parameters)
-        assert protocol_params == impl_params, name
-        assert inspect.iscoroutinefunction(getattr(PgJobRepository, name)), name
-
-
-# ---------------------------------------------------------------- 任务：保存与读取
-
-
-def test_save_是_upsert_并按位置传参():
-    db = FakeDb()
-    repo = PgJobRepository(db)
-    run(repo.save(job_record()))
-
-    (kind, query, args), = db.log
-    assert kind == "execute"
-    assert "ON CONFLICT (job_id) DO UPDATE" in query
-    assert args[0] == "job-0123456789ab"
-    assert args[1] == "sess-1"
-    assert args[2] == "CREATED"
-    assert args[4] == datetime(2026, 12, 2, 10, 40, 9, 123000, tzinfo=UTC)
-
-
-def test_save_整条记录写入_data_且中文不转义():
-    db = FakeDb()
-    run(PgJobRepository(db).save(job_record()))
-    data = json.loads(db.log[0][2][3])
-    assert data["request"] == "做一个法兰，内径 20 毫米"
-    assert "做一个法兰" in db.log[0][2][3]
-
-
-def test_save_无_session_id_时传_None():
-    db = FakeDb()
-    run(PgJobRepository(db).save(job_record(session_id=None)))
-    assert db.log[0][2][1] is None
-
-
-def test_任务_get_不存在时返回_None():
-    db = FakeDb()
-    assert run(PgJobRepository(db).get("job-0123456789ab")) is None
-    assert db.log[0][2] == ("job-0123456789ab",)
-
-
-def test_get_解码字符串形式的_jsonb():
-    db = FakeDb()
-    db.row = {"data": json.dumps(job_record())}
-    job = run(PgJobRepository(db).get("job-0123456789ab"))
-    assert job is not None
-    assert job["state"] == "CREATED"
-    assert job["request"] == "做一个法兰，内径 20 毫米"
-
-
-def test_get_接受已解码的_dict():
-    db = FakeDb()
-    db.row = {"data": job_record()}
-    assert run(PgJobRepository(db).get("job-0123456789ab"))["session_id"] == "sess-1"
-
-
-def test_list_按_updated_at_倒序查询():
-    db = FakeDb()
-    db.rows = [{"data": json.dumps(job_record())}, {"data": job_record(job_id="job-aaaaaaaaaaaa")}]
-    jobs = run(PgJobRepository(db).list())
-    assert "ORDER BY updated_at DESC" in db.log[0][1]
-    assert [job["job_id"] for job in jobs] == ["job-0123456789ab", "job-aaaaaaaaaaaa"]
-
-
-# ---------------------------------------------------------------- 任务：历史记录
-
-
-def test_append_history_写入_job_history_且_from_state_由数据库推导():
-    db = FakeDb()
-    entry = {"at": "2026-12-02T10:41:00.000Z", "state": "ANALYZING", "note": "开始分析"}
-    run(PgJobRepository(db).append_history("job-0123456789ab", entry))
-
-    (_kind, query, args), = db.log
-    assert "INSERT INTO job_history" in query
-    # 上一次转换的 to_state 在同一条语句里取得，不需要先读。
-    assert "ORDER BY h.id DESC LIMIT 1" in query
-    assert args == (
-        "job-0123456789ab",
-        "ANALYZING",
-        datetime(2026, 12, 2, 10, 41, 0, tzinfo=UTC),
-        "开始分析",
-    )
-
-
-def test_append_history_无_note_时传_None():
-    db = FakeDb()
-    run(PgJobRepository(db).append_history("job-0123456789ab", {"at": "2026-12-02T10:41:00Z", "state": "ANALYZING"}))
-    assert db.log[0][2][3] is None
-
-
-def test_append_history_不在应用层先读取上一状态():
-    db = FakeDb()
-    run(PgJobRepository(db).append_history("job-0123456789ab", {"at": "2026-12-02T10:41:00Z", "state": "ANALYZING"}))
-    assert [kind for kind, _, _ in db.log] == ["execute"]
-
-
-# ---------------------------------------------------------------- 读改写的行锁
-
-
-def test_locked_在事务里对任务行加_FOR_UPDATE_锁():
-    db = FakeDb()
-    repo = PgJobRepository(db)
-
-    async def scenario() -> None:
-        async with repo.locked("job-0123456789ab") as locked_repo:
-            await locked_repo.save(job_record())
-
-    run(scenario())
-    kinds = [(kind, query) for kind, query, _ in db.log]
-    assert kinds[0] == ("transaction", "BEGIN")
-    assert kinds[1][0] == "execute" and "FOR UPDATE" in kinds[1][1]
-    assert kinds[2][0] == "execute" and "ON CONFLICT" in kinds[2][1]
-    assert kinds[-1] == ("transaction", "COMMIT")
-    assert db.log[1][2] == ("job-0123456789ab",)
-
-
-def test_locked_块内异常会回滚():
-    db = FakeDb()
-    repo = PgJobRepository(db)
-
-    async def scenario() -> None:
-        async with repo.locked("job-0123456789ab") as locked_repo:
-            await locked_repo.save(job_record())
-            raise RuntimeError("模型输出不合法")
-
-    with pytest.raises(RuntimeError):
-        run(scenario())
-    assert db.log[-1] == ("transaction", "ROLLBACK", ())
-
-
-def test_locked_产出的仓库使用同一连接():
-    db = FakeDb()
-    repo = PgJobRepository(db)
-
-    async def scenario() -> PgJobRepository:
-        async with repo.locked("job-0123456789ab") as locked_repo:
-            return locked_repo
-
-    locked_repo = run(scenario())
-    assert locked_repo is not repo
-    assert locked_repo._db is db
 
 
 # ---------------------------------------------------------------- 会话
@@ -529,4 +366,4 @@ def test_导入_app_db_不需要_asyncpg(monkeypatch):
     import importlib
 
     module = importlib.import_module("app.db")
-    assert module.PgJobRepository is not None
+    assert module.SessionRepository is not None

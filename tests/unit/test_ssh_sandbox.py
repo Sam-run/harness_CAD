@@ -16,7 +16,6 @@ from app.sandbox.client import (
     SandboxRef,
 )
 from app.sandbox.ssh import GUARD_DENIED, GUARD_NOT_FOUND, NodeTarget, SshSandboxClient
-from app.sandbox.store import read_records, verify_dir
 
 TARGET = NodeTarget(host="freecad-node.test", key_path="/etc/harness_cad/freecad_node_key", known_hosts="/etc/harness_cad/known_hosts")
 REF = SandboxRef(sandbox_id="freecad-node", tool="cad")
@@ -158,22 +157,3 @@ def test_paths_with_spaces_are_quoted_in_remote_command() -> None:
     run(client.read(REF, "/opt/freecad-node/data/freecad/a b.json"))
     # shlex quotes the path, so the guard sees one argument.
     assert "'/opt/freecad-node/data/freecad/a b.json'" in fake.last_remote
-
-
-# ---------------------------------------------------------------- integration with the store reader
-
-
-def test_verify_dir_runs_through_ssh_commands() -> None:
-    """The store issues `stat`, `test` and `kill` as shell commands. Check that the SSH client
-    passes them through to ssh, and that the store's error path is reached on refusal."""
-    fake = FakeRunner(returncode=1)  # stat fails, so the directory is reported missing
-    client, fake = make(fake)
-    result = run(verify_dir(client, REF, "/opt/freecad-node/data/freecad"))
-    assert result.ok is False
-    assert result.reason == "no_directory"
-    assert any("stat" in call["argv"][-1] for call in fake.calls)
-
-
-def test_read_records_returns_none_when_directory_missing() -> None:
-    client, _ = make(FakeRunner(returncode=1))
-    assert run(read_records(client, REF, "/opt/freecad-node/data/freecad")) is None

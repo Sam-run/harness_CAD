@@ -198,13 +198,3 @@ def test_freecad_node_settings_read_from_env(clean_env: pytest.MonkeyPatch) -> N
     assert s.freecad_node_host == "freecad-node.test"
     assert s.freecad_node_key_path == "/etc/harness_cad/freecad_node_key"
     assert s.freecad_node_known_hosts == "/etc/harness_cad/known_hosts"
-
-
-@pytest.mark.parametrize(("raw", "expected"), [(None, False), ("", False), ("  ", False), ("0", False), ("1", True), ("true", True)])
-def test_AICAD_PLAN_WITH_IMAGES_默认关闭_空值也按关闭处理(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: bool) -> None:
-    """.env.example 里这个变量是空的，复制后不填也要能启动。"""
-    if raw is None:
-        monkeypatch.delenv("AICAD_PLAN_WITH_IMAGES", raising=False)
-    else:
-        monkeypatch.setenv("AICAD_PLAN_WITH_IMAGES", raw)
-    assert Settings(_env_file=None).plan_with_images is expected

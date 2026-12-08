@@ -1,4 +1,4 @@
-"""排队位置：node_jobs.queue_ahead 数队列里排在本批之前的步骤，_wait_for_jobs 把它报告给页面。
+"""排队位置：node_jobs.queue_ahead 数队列里排在本批之前的步骤。
 
 队列目录用假的 SshSandboxClient.run 模拟，输出格式与节点上 `find -printf '%s\\t%T@\\t%f\\n'` 一致。
 """
@@ -8,10 +8,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import pytest
-
-import app.api.build as build_api
-from app.sandbox.client import KIND_SANDBOX, CommandResult, SandboxError
+from app.sandbox.client import CommandResult
 from app.services import node_jobs
 
 ROOT = "/opt/freecad-node/data/freecad"
@@ -99,95 +96,3 @@ def test_只读目录列表_命令符合节点守卫的白名单() -> None:
     assert client.commands == [
         f"find {ROOT}/jobs/queue -mindepth 1 -maxdepth 1 -type f -printf '%s\\t%T@\\t%f\\n'",
     ]
-
-
-# ---------------------------------------------------------------- 轮询报告
-
-
-class Script:
-    """让 read_result 先返回若干轮"还没有结果"，然后全部完成。"""
-
-    def __init__(self, waiting_polls: int) -> None:
-        self.waiting_polls = waiting_polls
-        self.polls = 0
-
-    async def read_result(self, client: Any, data_root: str, job_id: str) -> dict[str, Any] | None:
-        if job_id == MINE[0]:
-            self.polls += 1
-        if self.polls <= self.waiting_polls:
-            return None
-        return {"state": "COMPLETED", "error": None, "result": None}
-
-
-@pytest.fixture
-def patched(monkeypatch: pytest.MonkeyPatch):
-    def install(waiting_polls: int, positions: list[Any]) -> None:
-        script = Script(waiting_polls)
-        remaining = list(positions)
-
-        async def fake_queue_ahead(client: Any, data_root: str, job_ids: Any) -> int | None:
-            item = remaining.pop(0) if len(remaining) > 1 else remaining[0]
-            if isinstance(item, BaseException):
-                raise item
-            return item
-
-        monkeypatch.setattr(node_jobs, "read_result", script.read_result)
-        monkeypatch.setattr(node_jobs, "queue_ahead", fake_queue_ahead)
-        monkeypatch.setattr(build_api, "POLL_INTERVAL_S", 0)
-
-    return install
-
-
-JOBS = [{"job_id": job_id, "tool": "cad_validate", "index": index} for index, job_id in enumerate(MINE)]
-
-
-def wait_reporting(reported: list[Any]) -> dict[str, Any]:
-    return asyncio.run(build_api._wait_for_jobs(object(), ROOT, JOBS, on_queue=reported.append))
-
-
-def test_排队期间按间隔报告位置_结束时报告_None(patched) -> None:
-    patched(waiting_polls=4, positions=[5, 3, 1])
-    reported: list[Any] = []
-
-    out = wait_reporting(reported)
-
-    assert out["ok"] is True
-    # 第 1、3、5 轮刷新（QUEUE_REFRESH_EVERY_POLLS=2）：依次得到 5、3、1，最后完成时报告 None。
-    assert reported == [5, 3, 1, None]
-
-
-def test_读取队列失败时不影响建模(patched) -> None:
-    patched(waiting_polls=2, positions=[SandboxError("x", kind=KIND_SANDBOX)])
-    reported: list[Any] = []
-
-    out = wait_reporting(reported)
-
-    assert out["ok"] is True
-    assert reported == [None]
-
-
-def test_不传_on_queue_时不读队列(patched, monkeypatch: pytest.MonkeyPatch) -> None:
-    patched(waiting_polls=2, positions=[0])
-    calls: list[Any] = []
-
-    async def spy(client: Any, data_root: str, job_ids: Any) -> int | None:
-        calls.append(job_ids)
-        return 0
-
-    monkeypatch.setattr(node_jobs, "queue_ahead", spy)
-
-    asyncio.run(build_api._wait_for_jobs(object(), ROOT, JOBS))
-
-    assert calls == []
-
-
-# ---------------------------------------------------------------- 记录字段
-
-
-def test_排队位置只在内存里_不写入数据库序列化() -> None:
-    from app.services.analysis_jobs import AnalysisTask
-
-    record = AnalysisTask(task_id="build-0123456789ab", session_id="s", kind="build")
-    record.queue_ahead = 3
-
-    assert "queue_ahead" not in record.to_dict()

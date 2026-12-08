@@ -273,7 +273,7 @@ class Harness:
         settings = Settings.model_construct(
             llm_base_url="https://kimi.example.invalid/v1", llm_model="m", llm_api_key=SecretStr("sk-fake"),
             database_url=SecretStr("postgresql://u:p@h/d"), freecad_node_host="node.test", freecad_node_key_path="/k",
-            freecad_node_known_hosts="/h", freecad_node_user="root", build_max_active=6, build_max_per_client=3,
+            freecad_node_known_hosts="/h", freecad_node_user="root",
         )
 
         async def pool_factory(dsn):

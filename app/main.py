@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent_chat, analysis, attachments, build, chat, files, sessions
+from app.api import agent_chat, attachments, sessions
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -32,15 +32,9 @@ from app.api.deps import (
 )
 from app.config import Settings
 from app.db.pool import DbError, apply_schema, create_pool
-from app.db.tasks import PgTaskRepository
 from app.db.turn_events import TurnEventRepository
 from app.llm.errors import LLMError
 from app.observability import cls as cls_log
-from app.services.analysis_jobs import (
-    INTERRUPTED_MESSAGE,
-    AnalysisTask,
-    AnalysisTaskRegistry,
-)
 from app.services.turns import INTERRUPTED_MESSAGE as TURN_INTERRUPTED_MESSAGE
 from app.storage.cos import get_storage
 from app.storage.errors import StorageError
@@ -95,14 +89,12 @@ def _open_storage(app: FastAPI) -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """启动时建立依赖，关闭时释放连接池。
 
-    数据库可用时：把上次进程遗留的 running 任务标为失败，再把全部异步任务恢复进内存注册表，
-    之后每次状态变化都同步写回数据库。数据库不可用时，注册表保持纯内存模式。
+    数据库可用时：把上次进程遗留的未完成对话轮次补上"被中断"的终态事件。
     配置了 CLS 时启动日志上报；未配置时不做任何事。
     """
     await _open_database(app, resolve_settings(app))
     _open_storage(app)
     if app.state.pool is not None:
-        await _restore_tasks(app)
         await _close_interrupted_turns(app)
     reporter = cls_log.configure(resolve_settings(app))
     if reporter is not None:
@@ -110,8 +102,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        registry: AnalysisTaskRegistry = app.state.analysis_tasks
-        await registry.drain()
         turns = getattr(app.state, "turns", None)
         if turns is not None:
             await turns.drain()
@@ -121,21 +111,6 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         if pool is not None:
             await pool.close()
             app.state.pool = None
-
-
-async def _restore_tasks(app: FastAPI) -> None:
-    """启动恢复。失败只记录，不阻止应用启动；此时注册表仍是纯内存模式。"""
-    repo = PgTaskRepository(app.state.pool)
-    try:
-        interrupted = await repo.mark_interrupted(INTERRUPTED_MESSAGE)
-        if interrupted:
-            logger.warning("启动时发现 %d 个未完成的异步任务，已标为失败", interrupted)
-        records = [AnalysisTask.from_dict(row) for row in await repo.load_all()]
-    except Exception:
-        logger.exception("恢复异步任务失败，服务以空任务表启动")
-        return
-    app.state.analysis_tasks.restore(records)
-    app.state.analysis_tasks.set_on_change(repo.save_record)
 
 
 async def _close_interrupted_turns(app: FastAPI) -> None:
@@ -202,7 +177,6 @@ def create_app(
     app.state.pool_error = DB_NOT_CONFIGURED_MESSAGE
     app.state.storage = None
     app.state.storage_error = STORAGE_NOT_CONFIGURED_MESSAGE
-    app.state.analysis_tasks = AnalysisTaskRegistry()
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -210,17 +184,13 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> HTMLResponse:
-        """单页前端。只做上传、分析、规划、建模和结果展示，调用本应用已有的 /api 接口。"""
+        """单页前端：上传图片、对话建模、版本和下载，调用本应用的 /api 接口。"""
         return HTMLResponse(_INDEX_HTML.read_text(encoding="utf-8"))
 
     # 3D 查看器的打包文件（web/static/viewer.js，由 web/src/viewer-entry.js 构建）。
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     app.include_router(sessions.router)
     app.include_router(attachments.router)
-    app.include_router(analysis.router)
-    app.include_router(build.router)
-    app.include_router(chat.router)
-    app.include_router(files.router)
     app.include_router(agent_chat.router)
     _register_error_handlers(app)
     return app
