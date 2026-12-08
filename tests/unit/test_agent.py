@@ -1,0 +1,386 @@
+"""对话式建模 agent 层：变化清单、历史图片裁剪、run_freecad 工具、一轮对话的事件流。
+
+不调真实模型，也不连节点、数据库和 COS：模型用 pydantic-ai 的 FunctionModel，Backend 用假对象。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+from pydantic_ai.messages import (
+    BinaryContent,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from app.agent import events
+from app.agent.changes import compute_changes, describe
+from app.agent.history import (
+    PLACEHOLDER,
+    PREVIEW_MARK,
+    keep_latest_preview,
+    strip_for_storage,
+)
+from app.agent.prompt import MAX_RUNS_PER_TURN, system_prompt
+from app.agent.runner import history_from_json, history_to_json, run_turn
+from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 8
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def part(lo, hi, volume):
+    return {"min": list(lo), "max": list(hi), "volume_mm3": volume, "size": [hi[i] - lo[i] for i in range(3)], "solids": 1}
+
+
+# ---------------------------------------------------------------- 变化清单
+
+
+BASE = {
+    "Body": part((0, 0, 0), (20, 10, 10), 2000.0),
+    "Hook": part((0, 0, 10), (5, 3, 40), 300.0),
+    "Button": part((8, 0, 10), (12, 2, 12), 40.0),
+}
+
+
+def test_第一版没有变化可言():
+    changes = compute_changes(None, BASE)
+    assert changes["first"] is True and changes["added"] == [] and changes["modified"] == {}
+    assert "第一个版本" in describe(changes)
+    assert compute_changes({}, BASE)["first"] is True
+
+
+def test_没有变化():
+    changes = compute_changes(BASE, dict(BASE))
+    assert not changes["first"]
+    assert changes["unchanged"] == ["Body", "Button", "Hook"]
+    assert changes["added"] == changes["removed"] == changes["renamed"] == [] and changes["modified"] == {}
+    assert "都没有变化" in describe(changes)
+
+
+def test_新增和删除():
+    new = {k: v for k, v in BASE.items() if k != "Button"}
+    new["Strap"] = part((100, 0, 0), (140, 5, 5), 500.0)
+    changes = compute_changes(BASE, new)
+    assert changes["added"] == ["Strap"] and changes["removed"] == ["Button"]
+    text = describe(changes)
+    assert "新增零件 Strap" in text and "删除零件 Button" in text
+
+
+def test_体积变化超过阈值才算():
+    new = dict(BASE)
+    new["Hook"] = part((0, 0, 10), (5, 3, 40), 300.0 * 1.015)  # 1.5%，不算
+    new["Body"] = part((0, 0, 0), (20, 10, 10), 2000.0 * 1.53)  # +53%
+    changes = compute_changes(BASE, new)
+    assert set(changes["modified"]) == {"Body"}
+    assert changes["modified"]["Body"]["volume_pct"] == 53.0
+    assert "Body：体积 +53%" in describe(changes)
+
+
+def test_位移超过_1mm_才算():
+    new = dict(BASE)
+    new["Button"] = part((8.5, 0, 10), (12.5, 2, 12), 40.0)  # 位移 0.5 mm，不算
+    new["Hook"] = part((3.2, 0, 10), (8.2, 3, 40), 300.0)  # 位移 3.2 mm
+    changes = compute_changes(BASE, new)
+    assert set(changes["modified"]) == {"Hook"}
+    assert changes["modified"]["Hook"]["shift_mm"] == 3.2
+    assert "位移 3.2 mm" in describe(changes)
+
+
+def test_重命名按位置和体积配对而不是算删除加新增():
+    new = {k: v for k, v in BASE.items() if k != "Hook"}
+    new["EarHook"] = part((0.3, 0, 10), (5.3, 3, 40), 305.0)
+    changes = compute_changes(BASE, new)
+    assert changes["added"] == [] and changes["removed"] == []
+    assert changes["renamed"] == [{"from": "Hook", "to": "EarHook"}]
+    assert "Hook 改名为 EarHook" in describe(changes)
+
+
+def test_重命名同时变了形状也要报告():
+    new = {k: v for k, v in BASE.items() if k != "Hook"}
+    new["EarHook"] = part((0, 0, 10), (5, 3, 40), 200.0)  # 体积 -33%
+    changes = compute_changes(BASE, new)
+    assert changes["renamed"] == [{"from": "Hook", "to": "EarHook", "volume_pct": -33.3}]
+
+
+def test_位置或体积差太多时不当作重命名():
+    new = {k: v for k, v in BASE.items() if k != "Hook"}
+    new["Far"] = part((200, 0, 10), (205, 3, 40), 300.0)  # 距离太远
+    new["Huge"] = part((0, 0, 10), (5, 3, 40), 3000.0)  # 体积差 10 倍
+    changes = compute_changes(BASE, new)
+    assert changes["renamed"] == [] and changes["removed"] == ["Hook"] and changes["added"] == ["Far", "Huge"]
+
+
+def test_同名优先于重命名配对():
+    # Body 同名且没变；新增的 Body2 和已有零件重叠，也不能把 Body 当成被改名
+    new = dict(BASE)
+    new["Body2"] = part((0, 0, 0), (20, 10, 10), 2000.0)
+    changes = compute_changes(BASE, new)
+    assert changes["added"] == ["Body2"] and changes["renamed"] == [] and "Body" in changes["unchanged"]
+
+
+# ---------------------------------------------------------------- 历史图片裁剪
+
+
+def preview_request(label: str) -> ModelRequest:
+    return ModelRequest(parts=[
+        ToolReturnPart(tool_name="run_freecad", content="{}", tool_call_id=label),
+        UserPromptPart(content=[f"{PREVIEW_MARK}，依次为：正视图。", BinaryContent(data=PNG, media_type="image/png")]),
+    ])
+
+
+def user_upload() -> ModelRequest:
+    return ModelRequest(parts=[UserPromptPart(content=["看图", BinaryContent(data=b"ORIGINAL", media_type="image/png")])])
+
+
+def images_in(messages) -> list[bytes]:
+    out = []
+    for m in messages:
+        for p in getattr(m, "parts", []):
+            if isinstance(p, UserPromptPart) and isinstance(p.content, list):
+                out += [x.data for x in p.content if isinstance(x, BinaryContent)]
+    return out
+
+
+def test_只保留最近一次预览图():
+    msgs = [user_upload(), preview_request("a"), ModelResponse(parts=[TextPart("x")]), preview_request("b"), preview_request("c")]
+    out = keep_latest_preview(msgs)
+    assert images_in(out) == [b"ORIGINAL", PNG]
+    assert out[1].parts[1].content == [PLACEHOLDER]
+    assert out[3].parts[1].content == [PLACEHOLDER]
+    assert out[1].parts[0].content == "{}"  # 工具返回的文字事实保留
+    assert images_in(msgs).count(PNG) == 3  # 入参没被修改
+
+
+def test_没有预览图时原样返回():
+    msgs = [user_upload()]
+    assert keep_latest_preview(msgs) == msgs
+
+
+def test_落库前去掉全部预览图_保留原图():
+    out = strip_for_storage([user_upload(), preview_request("a"), preview_request("b")])
+    assert images_in(out) == [b"ORIGINAL"]
+
+
+def test_落库前清掉_instructions():
+    msg = ModelRequest(parts=[UserPromptPart(content="hi")], instructions="CODE-V1")
+    assert strip_for_storage([msg])[0].instructions is None
+    assert msg.instructions == "CODE-V1"  # 入参没被修改
+
+
+def test_历史序列化往返():
+    msgs = [user_upload(), preview_request("a")]
+    text = history_to_json(msgs)
+    back = history_from_json(text)
+    assert images_in(back) == [b"ORIGINAL"]
+    assert len(text) < 2000
+
+
+# ---------------------------------------------------------------- 提示词
+
+
+def test_提示词包含当前版本代码和运行次数():
+    base = system_prompt()
+    assert f"最多运行 {MAX_RUNS_PER_TURN} 次" in base and "当前版本代码" in base and "{max_runs}" not in base
+    with_code = system_prompt(3, "part('A', box(1,1,1))")
+    assert "v3" in with_code and "part('A', box(1,1,1))" in with_code
+    assert "v3" not in base
+
+
+# ---------------------------------------------------------------- 一轮对话
+
+
+def good_result(parts: dict[str, Any] | None = None) -> dict[str, Any]:
+    parts = parts or {"Body": part((0, 0, 0), (20, 10, 10), 2000.0)}
+    return {
+        "ok": True, "parts": parts, "stdout": "hi", "elapsed_s": 6.0,
+        "connectivity": {"groups": [list(parts)], "isolated": []},
+        "exports": {"FCStd": {"ok": True}, "STEP": {"ok": True}},
+        "silhouette": {"iou": 0.4}, "preview_error": None,
+    }
+
+
+class FakeBackend:
+    """按脚本依次返回运行结果。runs 记录收到的代码。"""
+
+    def __init__(self, outcomes: list[Any]):
+        self.outcomes = list(outcomes)
+        self.codes: list[str] = []
+        self.saved: list[dict[str, Any]] = []
+
+    async def run(self, code: str, run_index: int) -> RunOutcome:
+        self.codes.append(code)
+        item = self.outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def save_version(self, code, outcome, changes) -> SavedVersion:
+        number = len(self.saved) + 1
+        self.saved.append({"code": code, "changes": changes})
+        return SavedVersion(number, {"STEP": f"k/{number}/step"}, {"front": f"k/{number}/front"})
+
+
+def scripted_model(script: list[Any]) -> tuple[FunctionModel, list[Any]]:
+    """script 里每项是一次模型请求的输出：字符串是文字，("tool", code) 是调用 run_freecad。seen 记录每次请求收到的消息。"""
+    seen: list[Any] = []
+    state = {"i": 0}
+
+    async def stream(messages, info):
+        seen.append({"messages": list(messages), "instructions": info.instructions})
+        item = script[min(state["i"], len(script) - 1)]
+        state["i"] += 1
+        if isinstance(item, tuple):
+            yield {0: DeltaToolCall(name="run_freecad", json_args=json.dumps({"code": item[1]}), tool_call_id=f"call{state['i']}")}
+        else:
+            yield item
+
+    return FunctionModel(stream_function=stream), seen
+
+
+def turn(model, backend, **kw):
+    emitted: list[dict[str, Any]] = []
+    kw.setdefault("text", "做一个盒子")
+    kw.setdefault("images", [(b"IMG", "image/png")])
+    kw.setdefault("model_settings", None)
+    result = run(run_turn(model=model, backend=backend, emit=emitted.append, **kw))
+    return result, emitted
+
+
+def test_一轮建模_事件顺序和版本():
+    model, _seen = scripted_model([("tool", "part('Body', box(20,10,10))"), "建好了，尺寸是估的。"])
+    backend = FakeBackend([RunOutcome(good_result(), {"front": PNG, "iso": PNG})])
+    result, emitted = turn(model, backend)
+    assert result.error is None and result.text == "建好了，尺寸是估的。" and result.versions == [1] and result.runs == 1
+    kinds = [e["type"] for e in emitted]
+    assert kinds[:3] == ["tool_start", "tool_result", "version"]
+    assert "".join(e["delta"] for e in emitted if e["type"] == "text") == "建好了，尺寸是估的。"
+    start, res, ver = emitted[0], emitted[1], emitted[2]
+    assert start["code"] == "part('Body', box(20,10,10))" and start["n"] == 1
+    assert res["ok"] is True and res["summary"]["parts"] == 1 and res["summary"]["version"] == 1
+    assert ver["version"] == 1 and ver["files"] == ["STEP"] and ver["previews"] == ["front"]
+    assert ver["changes"]["first"] is True
+
+
+def test_工具返回给模型的内容_有预览图和变化清单_没有剪影重合度():
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG, "iso": PNG})]))
+    second = seen[1]["messages"]
+    tool_return = next(p for m in second if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart))
+    payload = json.loads(tool_return.content)
+    assert payload["ok"] and payload["version"] == 1 and "Body" in payload["parts"] and payload["isolated_parts"] == []
+    assert payload["exports"] == {"FCStd": True, "STEP": True}
+    assert "第一个版本" in payload["changes"]
+    assert "iou" not in json.dumps(payload) and "silhouette" not in json.dumps(payload)
+    assert images_in(second).count(PNG) == 2  # front + iso
+
+
+def test_模型代码报错_返回给模型继续修_不产出版本():
+    err = {"type": "ValueError", "message": "boom", "where": {"line": 2, "source": "x"}}
+    model, seen = scripted_model([("tool", "bad"), ("tool", "good"), "好了"])
+    backend = FakeBackend([RunOutcome({"ok": False, "error": err, "stdout": ""}), RunOutcome(good_result(), {"front": PNG})])
+    result, emitted = turn(model, backend)
+    assert result.versions == [1] and result.runs == 2 and result.error is None
+    results = [e for e in emitted if e["type"] == "tool_result"]
+    assert [r["ok"] for r in results] == [False, True] and results[0]["error"] == err
+    assert [e["type"] for e in emitted].count("version") == 1
+    second_request = seen[1]["messages"]
+    payload = json.loads(next(p for m in second_request if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)).content)
+    assert payload["ok"] is False and payload["error"] == err
+
+
+def test_追问时当前版本代码进入系统提示_不进入历史():
+    model, seen = scripted_model(["改好了"])
+    current = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0)}
+    result, _ = turn(model, FakeBackend([]), current_version=2, current_code="part('Body', box(20,10,10))", current_parts=current, text="再细一点", images=[])
+    assert "v2" in seen[0]["instructions"] and "part('Body', box(20,10,10))" in seen[0]["instructions"]
+    assert "box(20,10,10)" not in result.history_json
+
+
+def test_追问的变化清单与当前版本比对():
+    model, _ = scripted_model([("tool", "code"), "好了"])
+    old = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0), "Hook": part((0, 0, 10), (5, 3, 40), 300.0)}
+    new = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0), "Hook": part((0, 0, 10), (5, 3, 40), 150.0)}
+    backend = FakeBackend([RunOutcome(good_result(new), {})])
+    _, emitted = turn(model, backend, current_parts=old)
+    ver = next(e for e in emitted if e["type"] == "version")
+    assert ver["changes"]["modified"] == {"Hook": {"volume_pct": -50.0}} and ver["changes"]["unchanged"] == ["Body"]
+
+
+def test_同一轮第二次运行与第一次产出的版本比对():
+    model, _ = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    first = {"Body": part((0, 0, 0), (20, 10, 10), 2000.0)}
+    second = {"Body": part((0, 0, 0), (20, 10, 10), 3000.0)}
+    backend = FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})])
+    _, emitted = turn(model, backend)
+    versions = [e for e in emitted if e["type"] == "version"]
+    assert versions[0]["changes"]["first"] is True
+    assert versions[1]["changes"]["modified"] == {"Body": {"volume_pct": 50.0}}
+
+
+def test_超过运行次数上限_工具拒绝且不再执行():
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), ("tool", "c"), "结束"])
+    backend = FakeBackend([RunOutcome(good_result(), {}), RunOutcome(good_result(), {})])
+    result, emitted = turn(model, backend, max_runs=2)
+    assert result.runs == 2 and len(backend.codes) == 2 and result.error is None
+    assert [e["type"] for e in emitted].count("tool_start") == 2
+    refusal = json.loads(next(p for m in seen[3]["messages"] if isinstance(m, ModelRequest) for p in reversed(m.parts) if isinstance(p, ToolReturnPart) and p.tool_call_id == "call3").content)
+    assert refusal["ok"] is False and "不能再运行" in refusal["error"]
+
+
+def test_节点任务失败_结束这一轮并保持原历史():
+    model, _ = scripted_model([("tool", "a"), "不会到这里"])
+    backend = FakeBackend([ModelCodeFailed("建模节点执行失败：任务执行超过 120 秒，已终止")])
+    before = history_to_json([user_upload()])
+    result, emitted = turn(model, backend, history_json=before)
+    assert result.error == "建模节点执行失败：任务执行超过 120 秒，已终止"
+    assert result.history_json == before and result.versions == []
+    assert emitted[-1] == events.error(result.error)
+    failed = next(e for e in emitted if e["type"] == "tool_result")
+    assert failed["ok"] is False and failed["error"]["type"] == "NodeError"
+
+
+def test_模型调用失败_给中文说明_不含地址和堆栈():
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    async def stream(messages, info):
+        raise ModelHTTPError(503, "kimi", body={"error": {"message": "overloaded https://secret.example/v1"}})
+        yield ""
+
+    result, emitted = turn(FunctionModel(stream_function=stream), FakeBackend([]), secrets=("https://secret.example/v1",))
+    assert result.error and "503" in result.error and "secret.example" not in result.error
+    assert emitted[-1]["type"] == "error" and "Traceback" not in emitted[-1]["message"]
+
+
+def test_取消会向上传递():
+    async def stream(messages, info):
+        await asyncio.sleep(10)
+        yield "x"
+
+    async def go():
+        task = asyncio.ensure_future(run_turn(model=FunctionModel(stream_function=stream), model_settings=None, backend=FakeBackend([]), emit=lambda e: None, text="hi", images=[]))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(go())
+
+
+def test_多轮后历史里的图片不累积():
+    model, _ = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    backend = FakeBackend([RunOutcome(good_result(), {"front": PNG, "iso": PNG}), RunOutcome(good_result(), {"front": PNG, "iso": PNG})])
+    result, _ = turn(model, backend)
+    stored = history_from_json(result.history_json)
+    assert images_in(stored) == [b"IMG"]  # 只剩用户上传的原图
+    assert PLACEHOLDER in result.history_json

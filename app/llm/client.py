@@ -151,7 +151,7 @@ def model_settings(*, max_tokens: int, temperature: float | None, thinking: bool
     return params
 
 
-def _to_llm_error(exc: Exception, *, secrets: tuple[str, ...], timeout_s: float) -> LLMError:
+def to_llm_error(exc: Exception, *, secrets: tuple[str, ...], timeout_s: float) -> LLMError:
     """把 pydantic-ai 或 OpenAI SDK 的异常转成中文的 LLMError。
 
     不使用 str(exc)：它可能含有网关地址或密钥。只用异常的类型、状态码和脱敏后的网关摘要。
@@ -242,10 +242,10 @@ async def call_agent(
     except LLMError as exc:
         cls_log.emit("kimi_call", ok=False, error=str(exc), elapsed_s=round(time.monotonic() - started, 2))
         raise
-    except Exception as exc:  # noqa: BLE001 — SDK 与 pydantic-ai 的异常类型很多，统一在 _to_llm_error 里分类
+    except Exception as exc:  # noqa: BLE001 — SDK 与 pydantic-ai 的异常类型很多，统一在 to_llm_error 里分类
         # 原始异常可能含有网关返回的内容（其中可能带着密钥或地址）。只保留转换后的中文错误，
         # 并在 except 块结束后抛出，这样原始异常不会成为新异常的 __context__。
-        failure = _to_llm_error(exc, secrets=secrets, timeout_s=timeout_s)
+        failure = to_llm_error(exc, secrets=secrets, timeout_s=timeout_s)
         # 上报用的错误原因与中文错误一致，不含原始异常内容。
         # 校验失败的每一轮原始输出已在 agents._parse_output 中单独上报（kimi_raw_output）。
         cls_log.emit(

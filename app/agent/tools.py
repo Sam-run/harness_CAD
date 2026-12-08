@@ -1,0 +1,140 @@
+"""run_freecad 工具（文档 4.1、3.3）。
+
+工具本身只做编排：执行代码、落版本、算变化清单、整理给模型的返回。具体的执行和存储通过 Backend 注入，
+所以 agent 层测试不需要节点、数据库和 COS。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from pydantic_ai import RunContext
+from pydantic_ai.messages import BinaryContent, ToolReturn
+
+from app.agent import events
+from app.agent.changes import compute_changes, describe
+from app.agent.history import PREVIEW_MARK
+from app.agent.prompt import MAX_RUNS_PER_TURN
+
+# 返回给模型的预览视角顺序
+VIEW_ORDER = ("front", "iso")
+VIEW_LABELS = {"front": "正视图（front）", "iso": "斜视图（iso）"}
+
+
+class ModelCodeFailed(Exception):
+    """节点任务本身失败（不是模型代码的错）。message 可以直接展示给用户，会结束这一轮。"""
+
+
+@dataclass
+class RunOutcome:
+    """Backend.run 的结果。"""
+
+    result: dict[str, Any]  # script_runner 的结果字典，ok 为 False 时含 error
+    previews: dict[str, bytes] = field(default_factory=dict)
+
+
+@dataclass
+class SavedVersion:
+    version: int
+    files: dict[str, str]
+    previews: dict[str, str]
+
+
+class Backend(Protocol):
+    async def run(self, code: str, run_index: int) -> RunOutcome:
+        """在节点上执行代码并读回预览图。节点任务失败抛 ModelCodeFailed。"""
+
+    async def save_version(self, code: str, outcome: RunOutcome, changes: dict[str, Any]) -> SavedVersion:
+        """把成功的运行落成一个版本（入库、上传产物）。"""
+
+
+@dataclass
+class TurnDeps:
+    """一轮对话里工具能用到的东西。"""
+
+    backend: Backend
+    emit: Any  # 同步回调 (event dict) -> None
+    previous_parts: dict[str, Any] | None = None  # 当前版本的零件，用来算第一次运行的变化清单
+    max_runs: int = MAX_RUNS_PER_TURN
+    runs: int = 0
+    versions: list[int] = field(default_factory=list)
+    last_parts: dict[str, Any] | None = None
+
+
+def _summ_part(p: dict[str, Any]) -> dict[str, Any]:
+    out = {"size": p["size"], "min": p["min"], "max": p["max"], "volume_mm3": p["volume_mm3"]}
+    if p.get("solids", 1) > 1:
+        out["solids"] = p["solids"]
+    aligned, oriented = sorted(p["size"], reverse=True), p.get("oriented_size")
+    if oriented and any(abs(a - o) / o > 0.02 for a, o in zip(aligned, oriented, strict=False) if o > 0):
+        out["oriented_size"] = oriented
+    return out
+
+
+def _error_payload(error: dict[str, Any] | None, stdout: str) -> dict[str, Any]:
+    return {"ok": False, "error": error, "stdout": stdout}
+
+
+def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) -> dict[str, Any]:
+    """成功运行返回给模型的事实。不含剪影重合度（只供评估，文档 4.2.3）。"""
+    conn = result["connectivity"]
+    payload: dict[str, Any] = {
+        "ok": True,
+        "version": version,
+        "parts": {n: _summ_part(p) for n, p in result["parts"].items()},
+        "connected_groups": conn["groups"],
+        "isolated_parts": conn["isolated"],
+        "exports": {k: v.get("ok") for k, v in (result.get("exports") or {}).items()},
+        "changes": describe(changes),
+        "stdout": result.get("stdout", ""),
+    }
+    if result.get("preview_error"):
+        payload["preview_error"] = result["preview_error"]
+    return payload
+
+
+async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
+    """运行一份完整的 FreeCAD 建模代码。返回每个零件的实测尺寸、零件连接情况、导出结果和与上一版的变化清单，成功时附预览图。"""
+    deps = ctx.deps
+    call_id = ctx.tool_call_id or f"call-{deps.runs + 1}"
+    if deps.runs >= deps.max_runs:
+        # 不计入运行次数，也不发页面事件：没有真的运行
+        msg = f"这一轮已经运行了 {deps.max_runs} 次，不能再运行，请直接结束并说明。"
+        return ToolReturn(return_value=json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+    deps.runs += 1
+    deps.emit(events.tool_start(call_id, code, deps.runs))
+    started = time.monotonic()
+    try:
+        outcome = await deps.backend.run(code, deps.runs)
+    except ModelCodeFailed as exc:
+        deps.emit(events.tool_result(call_id, ok=False, error={"type": "NodeError", "message": str(exc)}, elapsed_s=round(time.monotonic() - started, 1)))
+        raise
+    result = outcome.result
+    if not result.get("ok"):
+        err = result.get("error") or {}
+        deps.emit(events.tool_result(call_id, ok=False, error=err, elapsed_s=round(time.monotonic() - started, 1)))
+        payload = _error_payload(err, result.get("stdout", ""))
+        return ToolReturn(return_value=json.dumps(payload, ensure_ascii=False))
+
+    changes = compute_changes(deps.last_parts if deps.last_parts is not None else deps.previous_parts, result["parts"])
+    saved = await deps.backend.save_version(code, outcome, changes)
+    deps.versions.append(saved.version)
+    deps.last_parts = result["parts"]
+    elapsed = round(time.monotonic() - started, 1)
+    deps.emit(events.tool_result(
+        call_id, ok=True, elapsed_s=elapsed,
+        summary={"parts": len(result["parts"]), "isolated": result["connectivity"]["isolated"], "version": saved.version,
+                 "changed": len(changes["modified"]) + len(changes["added"]) + len(changes["removed"]) + len(changes["renamed"])},
+    ))
+    deps.emit(events.version(saved.version, parts=result["parts"], changes=changes, files=saved.files, previews=saved.previews))
+
+    payload = tool_payload(result, changes, saved.version)
+    shown = [v for v in VIEW_ORDER if v in outcome.previews]
+    content: list[Any] = []
+    if shown:
+        content.append(PREVIEW_MARK + "，依次为：" + "、".join(VIEW_LABELS[v] for v in shown) + "。")
+        content += [BinaryContent(data=outcome.previews[v], media_type="image/png") for v in shown]
+    return ToolReturn(return_value=json.dumps(payload, ensure_ascii=False), content=content or None)
