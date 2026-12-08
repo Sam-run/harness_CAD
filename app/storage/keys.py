@@ -28,6 +28,10 @@ MODEL_EXTENSIONS: tuple[str, ...] = ("FCStd", "STEP", "STL", "GLB")
 PREVIEW_VIEWS: tuple[str, ...] = ("iso", "front", "side", "top")
 
 
+# 版本号：从 1 开始的正整数，不带前导零，最多 6 位（一个会话不会有一百万个版本）。
+VERSION_PATTERN = re.compile(r"[1-9][0-9]{0,5}")
+
+
 def _require(pattern: re.Pattern[str], value: object, label: str) -> str:
     """值必须是字符串，且整体匹配 pattern。fullmatch 不接受结尾换行。"""
     if not isinstance(value, str) or not pattern.fullmatch(value):
@@ -72,7 +76,25 @@ def preview_key(session_id: object, job_id: object, view: object) -> str:
     return f"sessions/{sid}/jobs/{jid}/previews/{view}.png"
 
 
-# 合法的键必须匹配下面四种之一。底层存储接收的键都要先过这一关，
+def version_file_key(session_id: object, version: object, ext: object) -> str:
+    """版本的模型文件键：sessions/{session_id}/versions/{n}/model.{ext}。扩展名必须是 MODEL_EXTENSIONS 之一。"""
+    sid = _require(SESSION_ID_PATTERN, session_id, "会话 ID")
+    n = _require(VERSION_PATTERN, str(version) if isinstance(version, int) and not isinstance(version, bool) else version, "版本号")
+    if not isinstance(ext, str) or ext not in MODEL_EXTENSIONS:
+        raise InvalidStorageInput("模型文件扩展名不在允许列表中")
+    return f"sessions/{sid}/versions/{n}/model.{ext}"
+
+
+def version_preview_key(session_id: object, version: object, view: object) -> str:
+    """版本的预览图键：sessions/{session_id}/versions/{n}/preview_{view}.png。"""
+    sid = _require(SESSION_ID_PATTERN, session_id, "会话 ID")
+    n = _require(VERSION_PATTERN, str(version) if isinstance(version, int) and not isinstance(version, bool) else version, "版本号")
+    if not isinstance(view, str) or view not in PREVIEW_VIEWS:
+        raise InvalidStorageInput("预览视角不在允许列表中")
+    return f"sessions/{sid}/versions/{n}/preview_{view}.png"
+
+
+# 合法的键必须匹配下面六种之一。底层存储接收的键都要先过这一关，
 # 所以即使调用方自己拼键，也写不出布局之外的对象。
 _KEY_RE = re.compile(
     "|".join(
@@ -87,13 +109,18 @@ _KEY_RE = re.compile(
                 rf"sessions/{SESSION_ID_PATTERN.pattern}/jobs/{JOB_ID_PATTERN.pattern}/previews/"
                 rf"(?:{'|'.join(PREVIEW_VIEWS)})\.png"
             ),
+            rf"sessions/{SESSION_ID_PATTERN.pattern}/versions/{VERSION_PATTERN.pattern}/model\.(?:{'|'.join(MODEL_EXTENSIONS)})",
+            (
+                rf"sessions/{SESSION_ID_PATTERN.pattern}/versions/{VERSION_PATTERN.pattern}/"
+                rf"preview_(?:{'|'.join(PREVIEW_VIEWS)})\.png"
+            ),
         ]
     )
 )
 
 
 def validate_key(key: object) -> str:
-    """确认键属于 6.6 节的四种布局之一，返回原值。不符合则抛出 InvalidStorageInput。"""
+    """确认键属于存储布局（6.6 节的四种加版本的两种）之一，返回原值。不符合则抛出 InvalidStorageInput。"""
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
         raise InvalidStorageInput("对象键不符合存储布局")
     return key

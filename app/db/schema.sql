@@ -123,3 +123,36 @@ CREATE TABLE IF NOT EXISTS chat_states (
     waiting_questions jsonb NOT NULL DEFAULT '[]'::jsonb,
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
+
+-- 对话式建模（docs/agent-chat-redesign.md 4.4）。以下两张表只追加，不改旧表。
+
+-- 一个会话里的 CAD 版本。每次 run_freecad 成功产出一个版本，version 在会话内从 1 递增。
+CREATE TABLE IF NOT EXISTS cad_versions (
+    id          bigserial PRIMARY KEY,
+    session_id  text NOT NULL REFERENCES sessions (id),
+    version     integer NOT NULL,
+    message_id  bigint REFERENCES messages (id),
+    code        text NOT NULL,
+    parts       jsonb NOT NULL,
+    changes     jsonb NOT NULL DEFAULT '{}'::jsonb,
+    files       jsonb NOT NULL DEFAULT '{}'::jsonb,
+    previews    jsonb NOT NULL DEFAULT '{}'::jsonb,
+    is_current  boolean NOT NULL DEFAULT false,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (session_id, version)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS cad_versions_one_current
+    ON cad_versions (session_id) WHERE is_current;
+
+-- 一轮对话的事件流，用于刷新后重放和 SSE 断线续传。
+CREATE TABLE IF NOT EXISTS turn_events (
+    id          bigserial PRIMARY KEY,
+    session_id  text NOT NULL REFERENCES sessions (id),
+    turn_id     text NOT NULL,
+    seq         integer NOT NULL,
+    event       jsonb NOT NULL,
+    UNIQUE (turn_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS turn_events_session ON turn_events (session_id, id);

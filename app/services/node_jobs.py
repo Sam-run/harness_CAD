@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import posixpath
 import re
@@ -17,7 +18,13 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from app.sandbox.client import KIND_NOT_FOUND, SandboxError, SandboxRef
+from app.sandbox.client import (
+    KIND_NOT_FOUND,
+    KIND_SANDBOX,
+    KIND_TIMEOUT,
+    SandboxError,
+    SandboxRef,
+)
 from app.sandbox.ssh import NODE_SANDBOX_ID, SshSandboxClient
 
 # 节点是固定主机，不是每次新建的沙箱，引用固定为 freecad-node。
@@ -25,6 +32,20 @@ NODE_REF = SandboxRef(sandbox_id=NODE_SANDBOX_ID, tool="freecad-node")
 
 FC_JOB_ID_PATTERN = re.compile(r"fc-[0-9a-f]{12}")
 TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED")
+
+# cad_run_script 的轮询：一次约 7 秒，节点上单任务超时 120 秒（AICAD_SCRIPT_TIMEOUT），再加排队时间。
+SCRIPT_POLL_INTERVAL_S = 2.0
+SCRIPT_RUN_LIMIT_S = 120.0
+SCRIPT_MAX_QUEUE_WAIT_S = 600.0
+SCRIPT_MAX_TRANSIENT_FAILURES = 5
+# 版本目录下要读回的文件。名字固定，与 script_runner 写出的一致。
+SCRIPT_MODEL_FILES = {"FCStd": "model.FCStd", "STEP": "model.step", "STL": "model.stl", "GLB": "model.glb"}
+SCRIPT_PREVIEW_FILES = {"front": "preview_front.png", "iso": "preview_iso.png", "side": "preview_side.png", "top": "preview_top.png"}
+DOCUMENT_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+class ScriptRunFailed(Exception):
+    """节点任务本身失败（超时、被取消、进程崩溃），与模型代码报错（结果里 ok 为 False）不同。message 可直接展示给用户。"""
 
 
 def new_fc_job_id() -> str:
@@ -140,3 +161,105 @@ async def list_queue(client: SshSandboxClient, data_root: str) -> list[tuple[str
         except ValueError:
             continue
     return entries
+
+
+async def run_script(
+    client: SshSandboxClient,
+    data_root: str,
+    code: str,
+    document: str,
+    views: Sequence[str] = ("front", "iso"),
+    *,
+    ref_mask_png_b64: str | None = None,
+    poll_interval_s: float = SCRIPT_POLL_INTERVAL_S,
+    max_wait_s: float = SCRIPT_RUN_LIMIT_S + SCRIPT_MAX_QUEUE_WAIT_S,
+    on_queue: Any = None,
+) -> dict[str, Any]:
+    """提交一个 cad_run_script 任务并轮询到终态，返回脚本结果字典（含 ok、parts、exports 等）。
+
+    模型代码出错时 ok 为 False，结果里有 error，调用方把它交还给模型。节点任务本身失败
+    （超时、取消、进程崩溃、读不到结果）抛 ScriptRunFailed。节点连不上抛 SandboxError。
+    产物在节点的 <data_root>/models/<document>/ 下，用 fetch_script_files 读出。
+    on_queue 是 (排在前面的任务数 | None) 的回调，轮询时更新排队位置。
+    """
+    if not DOCUMENT_PATTERN.fullmatch(document):
+        raise ValueError("版本目录名格式不对")
+    arguments: dict[str, Any] = {"code": code, "document": document, "views": list(views)}
+    if ref_mask_png_b64:
+        arguments["ref_mask_png"] = ref_mask_png_b64
+    _, jobs = await submit_steps(client, data_root, [("cad_run_script", arguments)])
+    job_id = jobs[0]["job_id"]
+    deadline = time.monotonic() + max_wait_s
+    failures = 0
+    polls = 0
+    while True:
+        if on_queue is not None and polls % 2 == 0:
+            try:
+                on_queue(await queue_ahead(client, data_root, [job_id]))
+            except SandboxError:
+                pass  # 排队位置只是提示
+        polls += 1
+        try:
+            record = await read_result(client, data_root, job_id)
+            failures = 0
+        except SandboxError as exc:
+            failures += 1
+            if exc.kind not in (KIND_SANDBOX, KIND_TIMEOUT) or failures >= SCRIPT_MAX_TRANSIENT_FAILURES:
+                raise
+            record = None
+        if record is not None and record.get("state") in TERMINAL_STATES:
+            if on_queue is not None:
+                on_queue(None)
+            state = record["state"]
+            if state == "COMPLETED":
+                result = record.get("result")
+                if not isinstance(result, dict):
+                    raise ScriptRunFailed("建模节点返回了无法识别的结果")
+                return result
+            if state == "CANCELLED":
+                raise ScriptRunFailed("建模任务被取消")
+            raise ScriptRunFailed(f"建模节点执行失败：{record.get('error') or '未知原因'}")
+        if time.monotonic() > deadline:
+            raise ScriptRunFailed("等待建模节点超时")
+        await asyncio.sleep(poll_interval_s)
+
+
+async def fetch_script_files(
+    client: SshSandboxClient,
+    data_root: str,
+    document: str,
+    result: dict[str, Any],
+    *,
+    max_bytes: int = 64 * 1024 * 1024,
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """读出一次成功运行的产物，返回 ({格式: 字节}, {视角: PNG 字节})。
+
+    只读 script_runner 写出的固定文件名，路径由 data_root 和校验过的 document 拼出，不使用结果里的任何路径。
+    导出失败的格式（result['exports'][fmt]['ok'] 不为真）和不存在的文件跳过。单个文件超过 max_bytes 也跳过。
+    """
+    if not DOCUMENT_PATTERN.fullmatch(document):
+        raise ValueError("版本目录名格式不对")
+    base = posixpath.join(data_root, "models", document)
+    exports = result.get("exports") or {}
+    models: dict[str, bytes] = {}
+    for fmt, name in SCRIPT_MODEL_FILES.items():
+        if not (exports.get(fmt) or {}).get("ok"):
+            continue
+        data = await _read_optional(client, posixpath.join(base, name))
+        if data is not None and len(data) <= max_bytes:
+            models[fmt] = data
+    previews: dict[str, bytes] = {}
+    for view, name in SCRIPT_PREVIEW_FILES.items():
+        data = await _read_optional(client, posixpath.join(base, name))
+        if data is not None and data.startswith(b"\x89PNG\r\n\x1a\n"):
+            previews[view] = data
+    return models, previews
+
+
+async def _read_optional(client: SshSandboxClient, path: str) -> bytes | None:
+    try:
+        return await client.read(NODE_REF, path)
+    except SandboxError as exc:
+        if exc.kind == KIND_NOT_FOUND:
+            return None
+        raise
