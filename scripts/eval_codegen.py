@@ -140,6 +140,7 @@ async def one_turn(backend: EvalBackend, settings: Settings, text: str, images: 
         "seconds": round(time.monotonic() - started), "requests": (result.usage or {}).get("requests"),
         "runs": len(runs), "ok_runs": len(ok_runs), "ious": [r.get("iou") for r in ok_runs], "iou": last_iou,
         "version": result.versions[-1] if result.versions else None, "error": result.error, "reply": result.text[:600],
+        "run_log": runs,  # 每次运行（含失败）的 ok、iou、耗时、错误，用来汇总失败原因
         "changes": change_counts(versions[-1]["changes"]) if versions else None,
         "history_json": result.history_json,
     }
@@ -175,6 +176,18 @@ def stats(values: list[float]) -> dict[str, float] | None:
     return {"mean": round(statistics.mean(values), 3), "min": min(values), "max": max(values), "n": len(values)}
 
 
+def failure_kinds(results: list[dict[str, Any]]) -> dict[str, int]:
+    """把失败运行的错误归类计数（取错误信息的前 40 个字，足够区分扫掠、几何无效、OCC 内核报错等）。"""
+    counts: dict[str, int] = {}
+    for r in results:
+        for turn in ("build", "followup"):
+            for run in (r.get(turn) or {}).get("run_log", []):
+                if not run["ok"]:
+                    key = (run.get("error") or "未知")[:40]
+                    counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     builds = [r["build"] for r in results]
     follows = [r["followup"] for r in results if "followup" in r]
@@ -184,6 +197,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         "build_iou": stats([b["iou"] for b in builds]),
         "run_fail_rate": f"{sum(b['runs'] - b['ok_runs'] for b in builds)}/{sum(b['runs'] for b in builds)}",
         "build_seconds": stats([b["seconds"] for b in builds]),
+        "failure_kinds": failure_kinds(results),
         "followup_success": f"{sum(1 for f in follows if f['version'] and not f['error'])}/{len(follows)}" if follows else None,
         "followup_iou": stats([f["iou"] for f in follows]),
         "followup_modified_parts": stats([len(f["changes"]["modified"]) for f in follows if f["changes"]]),
