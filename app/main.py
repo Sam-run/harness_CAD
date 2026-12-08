@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import analysis, attachments, build, chat, files, sessions
+from app.api import analysis, attachments, build, chat, files, sessions, sse_probe
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -204,5 +204,6 @@ def create_app(
     app.include_router(build.router)
     app.include_router(chat.router)
     app.include_router(files.router)
+    app.include_router(sse_probe.router)  # T0 临时探针，验证后删除
     _register_error_handlers(app)
     return app
