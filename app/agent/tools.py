@@ -78,6 +78,26 @@ def _error_payload(error: dict[str, Any] | None, stdout: str) -> dict[str, Any]:
     return {"ok": False, "error": error, "stdout": stdout}
 
 
+def with_runs_left(payload: dict[str, Any], deps: TurnDeps) -> dict[str, Any]:
+    """在返回给模型的结果里写上本轮还剩几次运行。快用完时附一句提醒，免得模型在最后一次做大改、改坏了又没机会修。"""
+    left = max(deps.max_runs - deps.runs, 0)
+    payload["runs_left"] = left
+    if left == 0:
+        payload["runs_hint"] = "本轮运行次数已用完，不能再运行。请直接结束，说明做到了哪些、还有哪些没改到。"
+    elif left == 1:
+        payload["runs_hint"] = "本轮只剩最后 1 次运行。只做有把握的小改动；已有版本可用时也可以直接结束。"
+    return payload
+
+
+def _refusal(deps: TurnDeps) -> str:
+    """次数用完后再调用时的回复。写明本轮有没有保存版本，免得模型误说“无法生成可下载的模型”。"""
+    if deps.versions:
+        saved = f"本轮最后一次成功运行的结果已保存为 v{deps.versions[-1]}，用户可以直接下载。"
+    else:
+        saved = "本轮没有成功的运行，没有生成新版本。"
+    return f"这一轮已经运行了 {deps.max_runs} 次，不能再运行。{saved}请直接结束，说明做到了哪些、还有哪些没改到。"
+
+
 def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) -> dict[str, Any]:
     """成功运行返回给模型的事实。不含剪影重合度（只供评估，文档 4.2.3）。"""
     conn = result["connectivity"]
@@ -104,8 +124,7 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
     call_id = ctx.tool_call_id or f"call-{deps.runs + 1}"
     if deps.runs >= deps.max_runs:
         # 不计入运行次数，也不发页面事件：没有真的运行
-        msg = f"这一轮已经运行了 {deps.max_runs} 次，不能再运行，请直接结束并说明。"
-        return ToolReturn(return_value=json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        return ToolReturn(return_value=json.dumps({"ok": False, "error": _refusal(deps), "runs_left": 0}, ensure_ascii=False))
     deps.runs += 1
     deps.emit(events.tool_start(call_id, code, deps.runs))
     started = time.monotonic()
@@ -118,7 +137,7 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
     if not result.get("ok"):
         err = result.get("error") or {}
         deps.emit(events.tool_result(call_id, ok=False, error=err, elapsed_s=round(time.monotonic() - started, 1)))
-        payload = _error_payload(err, result.get("stdout", ""))
+        payload = with_runs_left(_error_payload(err, result.get("stdout", "")), deps)
         return ToolReturn(return_value=json.dumps(payload, ensure_ascii=False))
 
     # 给模型看的是相对上一次运行的变化，便于判断刚才这次改动的效果；落库和给页面的是相对本轮开始时当前版本的变化，
@@ -137,7 +156,7 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
     ))
     deps.emit(events.version(saved.version, parts=result["parts"], changes=stored, files=saved.files, previews=saved.previews))
 
-    payload = tool_payload(result, changes, saved.version)
+    payload = with_runs_left(tool_payload(result, changes, saved.version), deps)
     shown = [v for v in VIEW_ORDER if v in outcome.previews]
     content: list[Any] = []
     if shown:

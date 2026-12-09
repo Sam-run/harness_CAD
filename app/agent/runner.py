@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.capabilities import ProcessHistory
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -120,13 +121,36 @@ async def run_turn(
         result.error = str(exc)
     except LLMError as exc:
         result.error = str(exc)
+    except UsageLimitExceeded:
+        # 不是模型服务的错，不能走 to_llm_error（那里会落到“Kimi 服务调用失败”）
+        result.error = request_limit_message(deps.versions)
     except Exception as exc:  # noqa: BLE001  模型和网络的异常类型很多，统一成一句中文，不带堆栈和地址
         result.error = str(to_llm_error(exc, secrets=secrets, timeout_s=timeout_s))
     result.versions = list(deps.versions)
     result.runs = deps.runs
     if result.error:
         emit(events.error(result.error))
+    elif deps.runs >= deps.max_runs:
+        # 次数用完时模型的收尾说法不可靠（曾说“无法生成可下载模型”，其实已有版本），由这里补一句固定说明
+        note = runs_exhausted_note(deps.max_runs, deps.versions, current_version)
+        delta = f"\n\n{note}" if result.text.strip() else note
+        result.text += delta
+        emit(events.text(delta))
     return result
+
+
+def request_limit_message(versions: list[int]) -> str:
+    """模型请求次数超过 REQUEST_LIMIT 时给用户的说明。"""
+    saved = f"本轮已保存的 v{versions[-1]} 不受影响，可以直接下载。" if versions else "本轮没有生成新版本。"
+    return f"这一轮的模型请求次数达到上限（{REQUEST_LIMIT} 次），已停止。{saved}可以再发一次消息继续。"
+
+
+def runs_exhausted_note(max_runs: int, versions: list[int], current_version: int | None) -> str:
+    """运行次数用完时追加在回复末尾的固定说明：这一轮留下了哪个版本、怎么继续。"""
+    if versions:
+        return f"本轮已用完 {max_runs} 次运行。最新结果已保存为 v{versions[-1]}，可以直接下载；想继续调整，回复“继续”或说明要改的地方。"
+    kept = f"当前仍是 v{current_version}" if current_version is not None else "还没有可下载的模型"
+    return f"本轮已用完 {max_runs} 次运行，都没有成功，没有生成新版本，{kept}。可以回复“继续”让我接着改，或换个说法描述要改的地方。"
 
 
 def _text_delta(event: Any) -> str:

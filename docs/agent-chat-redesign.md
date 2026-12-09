@@ -152,9 +152,9 @@ SSE 在直连 uvicorn 时逐条到达（已实测）。生产入口 Caddy 的配
 要点：
 
 - 使用 `Agent.run_stream_events`（pydantic-ai 2.77 已有）获取流式事件。
-- `UsageLimits(request_limit=20)`。
+- `UsageLimits(request_limit=20)`。超限时给用户固定的中文说明（`request_limit_message`），写明已保存的版本，不再显示成“Kimi 服务调用失败”。
 - 模型配置沿用 `app/llm/client.py` 的 `kimi_model`、`model_settings`（`thinking` 默认关闭）。
-- 每轮最多 6 次 `run_freecad`，超出时工具返回错误并要求 agent 直接结束。
+- 每轮最多 6 次 `run_freecad`，超出时工具返回错误并要求 agent 直接结束。每次工具返回（含失败）带 `runs_left`，剩 1 次和 0 次时附 `runs_hint`。次数用完时，`run_turn` 在回复末尾追加固定说明（`runs_exhausted_note`）：保存了哪个版本、能否下载、怎么继续。不靠模型自己措辞，因为它曾在已有版本时说“无法生成可下载模型”。
 - 不使用 `ask_user`、尺寸确认、`CallDeferred`。
 
 ### 4.2 FreeCAD 执行（`runtime/freecad/`、`app/sandbox/`、`deploy/freecad-node/`）

@@ -424,3 +424,71 @@ def test_多轮后历史里的图片不累积():
     stored = history_from_json(result.history_json)
     assert images_in(stored) == [b"IMG"]  # 只剩用户上传的原图
     assert PLACEHOLDER in result.history_json
+
+
+# ---------------------------------------------------------------- 运行次数与收尾
+
+
+def tool_returns(seen) -> list[dict[str, Any]]:
+    """最后一次请求里看到的全部工具返回，按顺序解析成 dict。"""
+    return [json.loads(p.content) for m in seen[-1]["messages"] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart)]
+
+
+def test_工具返回带剩余次数_最后一次附提醒():
+    err = {"type": "ValueError", "message": "boom"}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), ("tool", "c"), "好了"])
+    backend = FakeBackend([RunOutcome(good_result(), {}), RunOutcome({"ok": False, "error": err, "stdout": ""}), RunOutcome(good_result(), {})])
+    turn(model, backend, max_runs=3)
+    first, second, third = tool_returns(seen)
+    assert first["runs_left"] == 2 and "runs_hint" not in first
+    assert second["ok"] is False and second["runs_left"] == 1 and "最后 1 次" in second["runs_hint"]  # 失败的运行也带
+    assert third["runs_left"] == 0 and "已用完" in third["runs_hint"]
+
+
+def test_次数用完后的拒绝写明已保存的版本():
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(), {})]), max_runs=1)
+    refusal = tool_returns(seen)[-1]
+    assert refusal["ok"] is False and refusal["runs_left"] == 0 and "v1" in refusal["error"] and "可以直接下载" in refusal["error"]
+
+
+def test_次数用完且没有成功_拒绝里说没有新版本():
+    err = {"type": "ValueError", "message": "boom"}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome({"ok": False, "error": err, "stdout": ""})]), max_runs=1)
+    assert "没有生成新版本" in tool_returns(seen)[-1]["error"]
+
+
+def test_次数用完_回复末尾追加固定说明_有版本():
+    model, _ = scripted_model([("tool", "a"), ("tool", "b"), "暂时无法生成最终可下载模型。"])
+    result, emitted = turn(model, FakeBackend([RunOutcome(good_result(), {}), RunOutcome(good_result(), {})]), max_runs=2)
+    assert result.error is None
+    assert result.text.startswith("暂时无法生成最终可下载模型。\n\n本轮已用完 2 次运行")
+    assert "最新结果已保存为 v1，可以直接下载" in result.text
+    # 页面在流里看到的文字和落库的回复一致
+    assert "".join(e["delta"] for e in emitted if e["type"] == "text") == result.text
+
+
+def test_次数用完_全部失败_说明当前版本没变():
+    err = {"type": "ValueError", "message": "boom"}
+    model, _ = scripted_model([("tool", "a"), "没改好"])
+    result, _ = turn(model, FakeBackend([RunOutcome({"ok": False, "error": err, "stdout": ""})]), max_runs=1, current_version=3)
+    assert result.versions == [] and "都没有成功" in result.text and "当前仍是 v3" in result.text
+
+
+def test_次数没用完_不追加说明():
+    model, _ = scripted_model([("tool", "a"), "建好了"])
+    result, _ = turn(model, FakeBackend([RunOutcome(good_result(), {})]), max_runs=2)
+    assert result.text == "建好了"
+
+
+def test_模型请求超过上限_给出中文说明_不说成服务失败():
+    from app.agent.runner import REQUEST_LIMIT
+
+    model, seen = scripted_model([("tool", "a")])  # 一直调用工具，不肯结束
+    result, emitted = turn(model, FakeBackend([RunOutcome(good_result(), {})]), max_runs=1)
+    assert len(seen) == REQUEST_LIMIT
+    assert result.error is not None and "Kimi" not in result.error
+    assert f"请求次数达到上限（{REQUEST_LIMIT} 次）" in result.error and "v1" in result.error
+    assert emitted[-1] == events.error(result.error)
+    assert "本轮已用完" not in result.text  # 出错时不追加收尾说明
