@@ -224,3 +224,134 @@ def test_fillet被包在try里吞掉异常时_notices仍告诉模型倒角没做
     result = fc.ok("cad_run_script", code=code, document="swallowed")
     assert result["ok"], result["error"]
     assert result["notices"] and "倒圆角没有执行" in result["notices"][0] and "超过上限" in result["notices"][0]
+
+
+# ---------------------------------------------------------------- 包围盒收紧的剖分精度随形状大小走
+
+
+@pytest.mark.parametrize(
+    "radii,center",
+    [((250, 300, 90), (8050, 7700, 920)), ((310, 420, 180), (7150, 8420, 500)), ((12, 9, 6), (0, 0, 0))],
+    ids=["洗手盆量级", "坐便器量级", "耳机量级"],
+)
+def test_大尺寸椭球的包围盒几秒内算完且误差小(fc, radii, center):
+    """ellipsoid 是 B 样条曲面，包围盒要靠剖分收紧。旧的固定精度 0.01 对 300 mm 的椭球单个零件 20 到 50 秒，会把整次运行拖过超时。"""
+    code = (
+        f"e = ellipsoid({radii[0]}, {radii[1]}, {radii[2]}, {center})\n"
+        "part('E', e)\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="bbox")
+    assert result["ok"], result["error"]
+    part = result["parts"]["E"]
+    exact_min = [center[i] - radii[i] for i in range(3)]
+    exact_max = [center[i] + radii[i] for i in range(3)]
+    errors = [abs(part["min"][i] - exact_min[i]) for i in range(3)] + [abs(part["max"][i] - exact_max[i]) for i in range(3)]
+    assert max(errors) < 0.1, errors
+    assert result["elapsed_s"] < 15, result["elapsed_s"]  # 本机实测约 2 到 3 秒；留出 CI 机器慢的余量
+
+
+# ---------------------------------------------------------------- 超时提示带阶段和耗时
+
+
+def _timeout_job(fc, monkeypatch, progress: dict | str | None, document: str = "slowdoc"):
+    """提交一个 cad_run_script，让子进程"超时"，并预先写好 progress.json（None 表示不写）。返回任务结果里的错误消息。"""
+    import subprocess
+
+    import freecad_mcp.executor as ex
+
+    job = fc.store.submit("cad_run_script", {"code": "part('A', box(1,1,1))", "document": document})
+    claimed = fc.store.claim()
+    if progress is not None:
+        out = fc.workdir / document
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "progress.json").write_text(progress if isinstance(progress, str) else json.dumps(progress, ensure_ascii=False), encoding="utf-8")
+
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="freecadcmd", timeout=1)
+
+    monkeypatch.setattr(ex.subprocess, "run", boom)
+    fc.executor.run_job(claimed)
+    got = fc.store.get(job["job_id"])
+    assert got["state"] == "COMPLETED" and got["result"]["error"]["type"] == "TimedOut"
+    return got["result"]["error"]["message"]
+
+
+def test_超时在零件报告阶段_提示点名零件并说明布尔运算不是原因(fc, monkeypatch):
+    progress = {
+        "stage": "零件报告", "stage_elapsed_s": 118.4, "total_elapsed_s": 121.0, "done": {"运行代码": 2.6},
+        "parts_total": 72, "parts_done": 40, "current_part": "VanityBasin",
+        "slow_parts": [{"name": "Toilet", "seconds": 50.2}, {"name": "LivingRug", "seconds": 0.1}],
+    }
+    message = _timeout_job(fc, monkeypatch, progress)
+    assert "“零件报告”阶段" in message and "118 秒" in message
+    assert "运行代码 3 秒" in message  # 之前各阶段的耗时
+    assert "40/72" in message and "卡在零件 VanityBasin" in message and "Toilet 50 秒" in message
+    assert "精简布尔运算帮不上忙" in message and "ellipsoid" in message
+    assert "死循环" not in message  # 这个阶段不该再把模型引向死循环和布尔运算
+
+
+def test_超时在运行代码阶段_仍提示死循环和布尔运算(fc, monkeypatch):
+    progress = {"stage": "运行代码", "stage_elapsed_s": 119.0, "total_elapsed_s": 119.5, "done": {}, "parts_total": 0, "parts_done": 0, "current_part": "", "slow_parts": []}
+    message = _timeout_job(fc, monkeypatch, progress)
+    assert "“运行代码”阶段" in message and "死循环" in message and "布尔运算" in message
+
+
+def test_超时在导出阶段_提示零件太多或网格太细(fc, monkeypatch):
+    progress = {"stage": "导出四种格式", "stage_elapsed_s": 80.0, "total_elapsed_s": 100.0, "done": {"运行代码": 3.0, "零件报告": 15.0, "连通性检查": 2.0}, "parts_total": 5, "parts_done": 5, "current_part": "", "slow_parts": []}
+    message = _timeout_job(fc, monkeypatch, progress)
+    assert "“导出四种格式”阶段" in message and "零件报告 15 秒" in message and "减少零件数量" in message
+
+
+@pytest.mark.parametrize("bad", [None, "不是 json{{", '{"stage": "零件报告"}', '{"stage": "x", "stage_elapsed_s": "abc"}', "[]"], ids=["没有文件", "损坏", "缺字段", "字段类型错", "不是对象"])
+def test_读不到可用进度时退回通用提示(fc, monkeypatch, bad):
+    message = _timeout_job(fc, monkeypatch, bad)
+    assert "超过" in message and "死循环" in message and "阶段" not in message
+
+
+def test_进度里的字符串过长时被截断且不会注入提示(fc, monkeypatch):
+    progress = {
+        "stage": "零件报告", "stage_elapsed_s": 10, "done": {}, "parts_total": 1, "parts_done": 0,
+        "current_part": "X" * 500, "slow_parts": [{"name": "Y" * 500, "seconds": 3}],
+    }
+    message = _timeout_job(fc, monkeypatch, progress)
+    assert "X" * 65 not in message and "Y" * 65 not in message
+
+
+def test_文档名不合法时不读进度(fc, monkeypatch):
+    import subprocess
+
+    import freecad_mcp.executor as ex
+
+    outside = fc.workdir.parent / "secret"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "progress.json").write_text(json.dumps({"stage": "泄露", "stage_elapsed_s": 1}), encoding="utf-8")
+    job = fc.store.submit("cad_run_script", {"code": "x", "document": "../secret"})
+    claimed = fc.store.claim()
+    monkeypatch.setattr(ex.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd="f", timeout=1)))
+    fc.executor.run_job(claimed)
+    message = fc.store.get(job["job_id"])["result"]["error"]["message"]
+    assert "泄露" not in message and "死循环" in message
+
+
+# ---------------------------------------------------------------- 正常运行时写出的进度
+
+
+def test_正常运行写出各阶段进度(fc):
+    code = "part('A', box(1,1,1))\npart('B', box(2,2,2, (5,0,0)))\n"
+    result = fc.ok("cad_run_script", code=code, document="prog")
+    assert result["ok"]
+    progress = json.loads((fc.workdir / "prog" / "progress.json").read_text(encoding="utf-8"))
+    assert progress["stage"] == "完成"
+    assert progress["parts_total"] == 2 and progress["parts_done"] == 2 and progress["current_part"] == ""
+    assert set(progress["done"]) >= {"运行代码", "零件报告", "连通性检查", "导出四种格式", "渲染预览"}
+    assert len(progress["slow_parts"]) == 2
+
+
+def test_重复使用同一目录时不读到上一次的进度(fc):
+    fc.ok("cad_run_script", code="part('A', box(1,1,1))", document="reuse")
+    out = fc.workdir / "reuse"
+    assert json.loads((out / "progress.json").read_text(encoding="utf-8"))["stage"] == "完成"
+    # 第二次运行在代码阶段就失败：进度里不能还是上一次的"完成"
+    result = fc.ok("cad_run_script", code="raise ValueError('boom')", document="reuse")
+    assert result["ok"] is False
+    assert json.loads((out / "progress.json").read_text(encoding="utf-8"))["stage"] == "运行代码"

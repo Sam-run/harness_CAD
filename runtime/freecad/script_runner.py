@@ -22,6 +22,58 @@ from pathlib import Path
 from script_guard import ScriptRejected, check_source, safe_builtins
 
 STDOUT_LIMIT = 2000
+PROGRESS_FILE = "progress.json"  # 进度记录：进程被超时终止时没有机会写 result.json，执行器靠它告诉模型卡在哪一步
+SLOW_PART_TOP = 3  # 零件报告阶段记录最慢的几个零件
+
+
+class _Progress:
+    """记录当前阶段和各阶段已用时，每次切换阶段都落盘。落盘失败不影响建模。
+
+    阶段依次是：运行代码、零件报告、连通性检查、导出、预览。进程在某个阶段被杀时，文件里最后一条就是它在做什么、已经做了多久。
+    """
+
+    def __init__(self, out: Path) -> None:
+        self.path = out / PROGRESS_FILE
+        self.started = time.time()
+        self.stage = ""
+        self.stage_started = self.started
+        self.done: dict[str, float] = {}
+        self.slow_parts: list[tuple[float, str]] = []  # 零件报告阶段耗时最长的零件 (秒, 名字)
+        self.parts_total = 0
+        self.parts_done = 0
+        self.current_part = ""
+
+    def begin(self, stage: str) -> None:
+        now = time.time()
+        if self.stage:
+            self.done[self.stage] = round(now - self.stage_started, 2)
+        self.stage, self.stage_started = stage, now
+        self.save()
+
+    def part_start(self, name: str) -> None:
+        self.current_part = name
+        self.save()
+
+    def part_done(self, name: str, seconds: float) -> None:
+        self.parts_done += 1
+        self.current_part = ""
+        self.slow_parts = sorted(self.slow_parts + [(round(seconds, 2), name)], reverse=True)[:SLOW_PART_TOP]
+
+    def snapshot(self) -> dict:
+        now = time.time()
+        return {
+            "stage": self.stage, "stage_elapsed_s": round(now - self.stage_started, 2), "total_elapsed_s": round(now - self.started, 2),
+            "done": dict(self.done), "parts_total": self.parts_total, "parts_done": self.parts_done, "current_part": self.current_part,
+            "slow_parts": [{"name": n, "seconds": t} for t, n in self.slow_parts],
+        }
+
+    def save(self) -> None:
+        try:
+            tmp = self.path.with_name(f".{PROGRESS_FILE}.tmp")
+            tmp.write_text(json.dumps(self.snapshot(), ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
 
 
 def _write(out: Path, data: dict) -> None:
@@ -326,6 +378,9 @@ def run_script(workdir: Path, a: dict) -> dict:
     result: dict = {"ok": False, "error": None, "stdout": "", "parts": {}, "overall": None, "files": [], "preview_error": None}
     started = time.time()
     buf = io.StringIO()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / PROGRESS_FILE).unlink(missing_ok=True)  # 同一个目录被重用时，不读到上一次的进度
+    progress = _Progress(out)
     try:
         check_source(source)
         import FreeCAD
@@ -340,6 +395,7 @@ def run_script(workdir: Path, a: dict) -> dict:
             FreeCAD=FreeCAD, Part=Part, Vector=Vector, Matrix=Matrix, Placement=Placement, Rotation=Rotation, math=math,
             __name__="model_code", __builtins__=safe_builtins(),
         )
+        progress.begin("运行代码")
         with contextlib.redirect_stdout(buf):
             exec(compile(source, "model.py", "exec"), namespace)  # noqa: S102  已过 AST 检查，环境受限，见 script_guard
         result["stdout"] = buf.getvalue()[-STDOUT_LIMIT:]
@@ -348,8 +404,13 @@ def run_script(workdir: Path, a: dict) -> dict:
 
         import ops  # 线上同一份包围盒与预览实现
 
+        progress.begin("零件报告")
+        progress.parts_total = len(H.PARTS)
         for name, (shape, note) in H.PARTS.items():
+            progress.part_start(name)  # 先落盘再算：进程卡在这个零件里时，进度里能看到是哪一个
+            part_started = time.time()
             report = _part_report(shape, ops.tight_bbox)
+            progress.part_done(name, time.time() - part_started)
             if note:
                 report["note"] = note
             result["parts"][name] = report
@@ -360,12 +421,16 @@ def run_script(workdir: Path, a: dict) -> dict:
         if bad:
             raise ValueError(f"这些零件几何无效或体积为 0：{'、'.join(bad)}")
         result["ok"] = True
+        progress.begin("连通性检查")
         result["connectivity"] = _connectivity(H)
         if H.NOTICES:
             result["notices"] = list(dict.fromkeys(H.NOTICES))  # 自动调整过的地方，去重后交给模型
 
+        progress.begin("导出四种格式")
         _export_all(H, out, result)
+        progress.begin("渲染预览")
         _previews(H, out, views, result, ref_mask)
+        progress.begin("完成")
     except ScriptRejected as exc:
         result["error"] = {"type": "ScriptRejected", "message": str(exc), "where": {"line": exc.line, "source": (source.splitlines()[exc.line - 1].strip() if exc.line and exc.line <= len(source.splitlines()) else "")} if exc.line else None}
     except BaseException as exc:  # noqa: BLE001  包括 SystemExit，任何失败都要变成结构化结果

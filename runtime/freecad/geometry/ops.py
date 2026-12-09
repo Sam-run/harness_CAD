@@ -93,8 +93,18 @@ def ensure_new_name(doc, name: str) -> None:
 # 扫掠体的侧面就是这类曲面，不收紧的话 Y 向厚度 5 mm 的耳挂会被报成 5.14 mm，包含检查和尺寸对账都会差一点。
 # 圆柱、长方体、球、圆锥、圆环的包围盒本来就是精确的，不动它们，现有行为和耗时都不变。
 LOOSE_BBOX_SURFACES = ("BSplineSurface", "BezierSurface", "SurfaceOfExtrusion", "SurfaceOfRevolution", "OffsetSurface")
-# 剖分精度（mm）：包围盒因此高估的量不会超过它，远小于校验的容差
-TIGHT_BBOX_DEFLECTION = 0.01
+# 剖分精度（mm）：包围盒因此高估的量不会超过它，远小于校验的容差。
+# 精度随形状大小走：取包围盒对角线的万分之一，夹在下限和上限之间。固定 0.01 对毫米级的小零件合适，
+# 但对 300 到 400 mm 的椭球要剖出几十万个三角形，单个零件 20 到 50 秒（户型模型里的洗手盆和坐便器曾因此超时）。
+# 实测（椭球半轴 250/300/90，对角线 1294 mm）：精度 0.1 的耗时 0.8 秒、误差 0.004 mm；0.01 要 20 秒以上。
+TIGHT_BBOX_DEFLECTION_MIN = 0.01
+TIGHT_BBOX_DEFLECTION_MAX = 0.2
+TIGHT_BBOX_DEFLECTION_RATIO = 1e-4
+
+
+def tight_bbox_deflection(diagonal: float) -> float:
+    """按包围盒对角线（mm）给出收紧包围盒用的剖分精度。"""
+    return min(TIGHT_BBOX_DEFLECTION_MAX, max(TIGHT_BBOX_DEFLECTION_MIN, diagonal * TIGHT_BBOX_DEFLECTION_RATIO))
 
 
 def tight_bbox(shape):
@@ -105,7 +115,7 @@ def tight_bbox(shape):
     bb = shape.BoundBox
     if not any(type(face.Surface).__name__ in LOOSE_BBOX_SURFACES for face in shape.Faces):
         return bb
-    vertices, _ = shape.tessellate(TIGHT_BBOX_DEFLECTION)
+    vertices, _ = shape.tessellate(tight_bbox_deflection(bb.DiagonalLength))
     if not vertices:
         return bb
     tight = FreeCAD.BoundBox()

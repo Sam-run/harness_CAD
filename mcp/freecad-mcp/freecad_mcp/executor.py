@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -116,7 +117,7 @@ class Executor:
         except subprocess.TimeoutExpired as exc:
             self._append_log(job_id, f"超时 {timeout_s:g} 秒，已终止 FreeCAD 进程")
             self._finish_if_missing(job, f"任务执行超过 {timeout_s:g} 秒，已终止", script_error=(
-                "TimedOut", f"代码运行超过 {timeout_s:g} 秒被终止。检查有没有死循环，或者几何运算太重（点太多、布尔运算太多），简化后再运行"))
+                "TimedOut", self._timeout_message(job, timeout_s)))
             return
         except OSError as exc:
             self.store.finish(job, ok=False, error=f"无法启动 FreeCAD：{exc}")
@@ -129,6 +130,45 @@ class Executor:
             "ProcessCrashed",
             f"FreeCAD 进程崩溃了（退出码 {proc.returncode}），没有任何结果。通常是某个几何运算触发了内核错误：最常见的是对很多很短的棱倒圆角，"
             "其次是布尔运算或放样的输入形状有问题。把最近改动的那一步换个做法（不倒角、换更少的点、拆开做），不要原样重试"))
+
+    def _timeout_message(self, job: dict, timeout_s: float) -> str:
+        """超时提示。script_runner 每进入一个阶段就把进度写到 <document>/progress.json，这里据此告诉模型卡在哪一步。
+
+        读不到进度（没来得及写、文件损坏、不是 cad_run_script）时退回通用提示。进度内容来自节点上的 FreeCAD 进程，
+        只当数据用：取出的字段先转成数字或截断后的字符串再拼文字。
+        """
+        generic = f"代码运行超过 {timeout_s:g} 秒被终止。检查有没有死循环，或者几何运算太重（点太多、布尔运算太多），简化后再运行"
+        document = (job.get("arguments") or {}).get("document")
+        if not isinstance(document, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", document):
+            return generic
+        try:
+            progress = json.loads((self.workdir / document / "progress.json").read_text(encoding="utf-8"))
+            stage = str(progress["stage"])[:20]
+            elapsed = float(progress["stage_elapsed_s"])
+            done = {str(k)[:20]: float(v) for k, v in progress.get("done", {}).items()}
+            total, finished = int(progress.get("parts_total", 0)), int(progress.get("parts_done", 0))
+            current = str(progress.get("current_part", ""))[:64]
+            slow = [(str(x["name"])[:64], float(x["seconds"])) for x in progress.get("slow_parts", [])][:3]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return generic
+        used = "，".join(f"{name} {sec:.0f} 秒" for name, sec in done.items())
+        text = f"代码运行超过 {timeout_s:g} 秒被终止。被终止时在“{stage}”阶段，这一阶段已经过 {elapsed:.0f} 秒"
+        if used:
+            text += f"；之前各阶段：{used}"
+        text += "。"
+        if stage == "运行代码":
+            text += "时间花在你的建模代码里：检查有没有死循环、点太多的扫掠，或布尔运算（fuse/cut）太多太复杂，简化后再运行。"
+        elif stage == "零件报告":
+            # 零件报告是建模代码跑完之后，系统逐个量零件尺寸的阶段，不是布尔运算的问题。
+            text += f"建模代码本身已经跑完，慢在逐个测量零件（{finished}/{total} 个已完成）"
+            if current:
+                text += f"，卡在零件 {current}"
+            if slow:
+                text += "；最慢的零件：" + "、".join(f"{n} {t:.0f} 秒" for n, t in slow)
+            text += "。精简布尔运算帮不上忙。常见原因是单个零件的曲面太复杂，例如很大的 ellipsoid（它是 B 样条曲面）：改用 sphere、cylinder 或 cone 这类解析曲面，或把它做小、拆成几个小零件。"
+        else:
+            text += f"建模代码已经跑完，慢在{stage}阶段，通常是零件太多或单个零件的网格太细。减少零件数量，或把很小的细节合并进相邻零件。"
+        return text
 
     def _finish_if_missing(self, job: dict, error: str, script_error: tuple[str, str] | None = None) -> None:
         """进程结束但没有结果文件时补一个。
