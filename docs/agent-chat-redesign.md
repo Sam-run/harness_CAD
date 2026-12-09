@@ -256,6 +256,7 @@ CREATE TABLE IF NOT EXISTS turn_events (
 | `POST /api/sessions/{id}/versions/{n}/restore` | 设为当前版本。 |
 | `GET /api/sessions/{id}/versions/{n}/files/{fmt}` | `fmt` 为 `FCStd|STEP|STL|GLB|PNG`。 |
 | `GET /api/sessions/{id}/turns/{turn_id}/events?after=<seq>` | 轮询兜底，3.4。 |
+| `GET /api/sessions/{id}/process` | 已正常结束的各轮的过程（中间说明、每次建模的代码、结果、报错和耗时），按最终回复的消息 ID 归组，页面放在最终回复之前。从 `turn_events` 折出，不另存。 |
 
 - 会话、附件、cookie 隔离、软删除的现有逻辑不动。新会话只走新路由。
 - 同一会话同一时刻只允许一个进行中的轮次（内存锁加数据库状态），避免历史写冲突。服务重启时进行中的轮次标记为中断，页面显示"上次的回复被中断，可以重新发送"。

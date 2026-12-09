@@ -159,6 +159,8 @@ class FakeDb:
             return [dict(v) for v in sorted(self._vers(args[0]), key=lambda v: v["version"])]
         if "DISTINCT turn_id" in query:
             return [{"turn_id": t} for t in {e["turn_id"] for e in self.events if e["session_id"] == args[0]}]
+        if "SELECT turn_id, event FROM turn_events" in query:
+            return [{"turn_id": e["turn_id"], "event": e["event"]} for e in self.events if e["session_id"] == args[0]]
         if "seq > $2" in query:
             return [{"seq": e["seq"], "event": e["event"]} for e in sorted(self.events, key=lambda e: e["seq"]) if e["turn_id"] == args[0] and e["seq"] > args[1]]
         if "HAVING NOT bool_or" in query:
@@ -623,6 +625,31 @@ def make_versions(h, n: int = 2) -> str:
         h.model = scripted_model([("tool", f"code-{i}"), "好了"])
         send(h, sid, "改一下")
     return sid
+
+
+def test_过程接口_失败重试的每次运行都在_最终回复不重复(h):
+    sid = h.session()
+    h.node.results = [{"ok": False, "error": {"type": "TimedOut", "message": "代码运行超过 120 秒被终止"}, "stdout": ""}, good_result()]
+    h.model = scripted_model([("tool", "code-1"), ("tool", "code-2"), "建好了"])
+    send(h, sid)
+    detail = h.client.get(f"/api/sessions/{sid}").json()
+    final = next(m for m in detail["messages"] if m["role"] == "assistant")
+    body = h.client.get(f"/api/sessions/{sid}/process").json()
+    [turn] = body["turns"]
+    assert turn["message_id"] == final["id"]
+    tools = [i for i in turn["items"] if i["kind"] == "tool"]
+    assert [(t["n"], t["state"], t["code"]) for t in tools] == [(1, "fail", "code-1"), (2, "ok", "code-2")]
+    assert tools[0]["error"]["type"] == "TimedOut"
+    assert "建好了" not in json.dumps(turn["items"], ensure_ascii=False)
+
+
+def test_过程接口_会话不存在_404(h):
+    assert h.client.get("/api/sessions/sess-" + "0" * 16 + "/process").status_code == 404
+
+
+def test_过程接口_别人的会话_404(h):
+    sid = h.session()
+    assert TestClient(h.app).get(f"/api/sessions/{sid}/process").status_code == 404
 
 
 def test_版本列表_不含代码(h):

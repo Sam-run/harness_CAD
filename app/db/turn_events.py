@@ -17,6 +17,7 @@ _INSERT_SQL = "INSERT INTO turn_events (session_id, turn_id, seq, event) VALUES 
 _AFTER_SQL = "SELECT seq, event FROM turn_events WHERE turn_id = $1 AND seq > $2 ORDER BY seq"
 _LAST_TURN_SQL = "SELECT turn_id FROM turn_events WHERE session_id = $1 ORDER BY id DESC LIMIT 1"
 _SESSION_TURNS_SQL = "SELECT DISTINCT turn_id FROM turn_events WHERE session_id = $1"
+_SESSION_EVENTS_SQL = "SELECT turn_id, event FROM turn_events WHERE session_id = $1 ORDER BY id"
 # 没有终态事件的轮次：服务重启后它们不会再有后续事件
 _UNFINISHED_SQL = """
 SELECT t.session_id, t.turn_id, max(t.seq) AS last_seq
@@ -48,6 +49,10 @@ class TurnEventRepository:
     async def turn_ids(self, session_id: str) -> set[str]:
         """会话里出现过的全部轮次 ID。用来确认请求里的 turn_id 属于这个会话。"""
         return {row["turn_id"] for row in await self._db.fetch(_SESSION_TURNS_SQL, session_id)}
+
+    async def session_events(self, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """会话里全部轮次的事件，按写入顺序，每项是 (turn_id, 事件)。"""
+        return [(row["turn_id"], _event(row["event"])) for row in await self._db.fetch(_SESSION_EVENTS_SQL, session_id)]
 
     async def close_unfinished(self, message: str) -> int:
         """给所有没有终态事件的轮次补一个 error 事件。启动时调用，返回补了几个。"""

@@ -4,6 +4,7 @@ POST /api/sessions/{id}/messages                       发消息，响应是 SSE
 GET  /api/sessions/{id}/turns/{turn_id}/stream         重连：从 Last-Event-ID 之后继续推（SSE）
 GET  /api/sessions/{id}/turns/{turn_id}/events?after=  轮询兜底：同样的事件，JSON 列表
 POST /api/sessions/{id}/turns/{turn_id}/cancel         停止进行中的轮次，已产出的版本保留
+GET  /api/sessions/{id}/process                        已结束各轮的过程（说明文字、每次建模的代码和结果），页面放在最终回复之前
 GET  /api/sessions/{id}/versions                       版本列表（不含代码）
 GET  /api/sessions/{id}/versions/{n}                   单个版本，含代码
 POST /api/sessions/{id}/versions/{n}/restore           设为当前版本
@@ -25,6 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.agent.process import fold_turns
 from app.agent.service import NodeBackend, execute_turn, load_images
 from app.api.deps import (
     ATTACHMENT_ID_PATTERN,
@@ -224,6 +226,13 @@ async def cancel_turn(
     if not get_registry(request).cancel(session_id, turn_id):
         raise HTTPException(status_code=409, detail=CANCEL_NOT_ACTIVE_MESSAGE)
     return {"cancelling": True}
+
+
+@router.get("/{session_id}/process")
+async def session_process(session_id: SessionId, repo: SessionRepo, pool: PoolDep) -> dict[str, Any]:
+    """已正常结束的各轮的过程：中间说明文字，以及每次建模的代码、结果、报错和耗时。页面把它放在对应的最终回复之前。"""
+    await require_active_session(repo, session_id)
+    return {"turns": fold_turns(await TurnEventRepository(pool).session_events(session_id))}
 
 
 @router.get("/{session_id}/versions")

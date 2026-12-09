@@ -383,6 +383,8 @@
     epoch: 0, sessionId: null, sessions: [], messages: [], versions: [], currentVersion: null, viewing: null,
     // 进行中的一轮：{ id, items, running, lastSeq, controller }。items 按事件顺序累积，渲染时原样展开。
     turn: null, localUser: null, notices: [], activity: null,
+    // 已结束各轮的过程（说明文字、每次建模的代码和结果），键是这一轮最终回复的消息 ID
+    process: new Map(),
     attach: [], expanded: new Set(), refOpen: false,
     viewer: null, modelState: '', loadToken: 0, stickBottom: false, followThread: false, retryUpload: null,
   };
@@ -519,6 +521,11 @@
           (m.attachment_ids || []).map((id) => ({ url: `/api/sessions/${S.sessionId}/attachments/${id}`, state: 'done' }))));
         firstUser = false;
       } else if (m.role === 'assistant') {
+        // 最终回复之前，先把这一轮的过程原样展开：中间说明、每次建模（含失败和超时）的代码与报错
+        for (const item of S.process.get(m.id) || []) {
+          if (item.kind === 'text') html.push(agentHtml(item.text, null));
+          else html.push(toolHtml(item));
+        }
         if (m.content) html.push(agentHtml(m.content, at));
         for (const v of S.versions) if (v.message_id === m.id) { html.push(versionRowHtml(v.version)); attached.add(v.version); }
       }
@@ -735,7 +742,23 @@
     S.messages = detail.messages;
     S.versions = detail.versions || [];
     S.currentVersion = detail.current_version;
+    await loadProcess();
     return detail;
+  }
+
+  // 过程只是补充信息：取不到时保留已有的，不影响对话本身。
+  async function loadProcess() {
+    try {
+      const data = await api('GET', `/api/sessions/${S.sessionId}/process`);
+      const map = new Map();
+      for (const t of data.turns || []) {
+        map.set(t.message_id, t.items.map((i) => (i.kind === 'text' ? i : {
+          kind: 'tool', callId: `${t.turn_id}-${i.call_id}`, n: i.n, code: i.code, state: i.state,
+          summary: i.summary, error: i.error, elapsed: i.elapsed_s,
+        })));
+      }
+      S.process = map;
+    } catch (_) { /* 保留当前显示 */ }
   }
 
   function resetSession() {
@@ -744,7 +767,7 @@
     if (S.retryUpload) S.retryUpload();
     Object.assign(S, {
       sessionId: null, messages: [], versions: [], currentVersion: null, viewing: null, turn: null, localUser: null,
-      notices: [], activity: null, attach: [], expanded: new Set(), refOpen: false, modelState: '',
+      process: new Map(), notices: [], activity: null, attach: [], expanded: new Set(), refOpen: false, modelState: '',
     });
     disposeViewer();
     $('text').value = '';
