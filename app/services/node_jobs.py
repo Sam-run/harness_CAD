@@ -34,9 +34,10 @@ NODE_REF = SandboxRef(sandbox_id=NODE_SANDBOX_ID, tool="freecad-node")
 FC_JOB_ID_PATTERN = re.compile(r"fc-[0-9a-f]{12}")
 TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED")
 
-# cad_run_script 的轮询：一次约 7 秒，节点上单任务超时 120 秒（AICAD_SCRIPT_TIMEOUT），再加排队时间。
+# cad_run_script 的轮询：节点上单任务超时 300 秒（AICAD_SCRIPT_TIMEOUT，默认值在 executor.py 的 DEFAULT_SCRIPT_TIMEOUT_S），再加排队时间。
+# 两处要一起改：这里偏小会在节点还没超时前就放弃等待。
 SCRIPT_POLL_INTERVAL_S = 2.0
-SCRIPT_RUN_LIMIT_S = 120.0
+SCRIPT_RUN_LIMIT_S = 300.0
 SCRIPT_MAX_QUEUE_WAIT_S = 600.0
 SCRIPT_MAX_TRANSIENT_FAILURES = 5
 # cad_measure_image：节点上约 1 秒。量图只是补充信息，排队超过这个时间就放弃，不让用户为它等。

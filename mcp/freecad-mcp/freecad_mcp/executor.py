@@ -20,8 +20,10 @@ from .jobs import JobStore
 DEFAULT_FREECADCMD = "/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"
 RUNNER = Path(__file__).resolve().parents[3] / "runtime" / "freecad" / "runner.py"
 DEFAULT_TIMEOUT_S = 600.0
-# 个别任务类型用更短的超时：模型写的代码一次约 7 秒，超过两分钟几乎一定是死循环
-DEFAULT_SCRIPT_TIMEOUT_S = 120.0
+# 个别任务类型用更短的超时（受总超时限制）。模型写的代码一般几秒到几十秒，户型这类零件多的模型会更久，
+# 线上出现过 120 秒不够的情况，所以放宽到 5 分钟；真正的死循环仍会被终止。
+# 改这个值时，app/services/node_jobs.py 的 SCRIPT_RUN_LIMIT_S 要同步（后端据此算最长等待时间）。
+DEFAULT_SCRIPT_TIMEOUT_S = 300.0
 
 
 class Executor:

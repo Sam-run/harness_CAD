@@ -304,7 +304,7 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 
 ## 6. 配置与部署
 
-- 新增环境变量：`AICAD_SCRIPT_TIMEOUT`（`cad_run_script` 超时，默认 120）。其余沿用。
+- 新增环境变量：`AICAD_SCRIPT_TIMEOUT`（`cad_run_script` 超时，默认 300；最初是 120，户型这类零件多的模型不够用）。其余沿用。
 - 新增环境变量：`AICAD_MEASURE_IMAGE`（设为 `enabled` 时第一轮先量图，见 7.1，默认关闭）。它依赖节点上的 `cad_measure_image`：**先部署节点代码，再打开开关**。节点没更新时，量图任务会以“未知的工具”失败，web 侧把它当作没有量图，这一轮照常进行，日志里有一条 warning。
 - `numpy`、`PIL`、`scipy`、`matplotlib` 在 FreeCAD 自带 Python 里已有（实测 numpy 1.26、PIL 12、scipy 1.16、matplotlib 3.10），节点上执行的代码不需要新依赖。**web 应用自己的 venv 没有 numpy 和 PIL**，所以任何图像处理（剪影、叠图）都放在节点侧的 `script_runner.py` 里，不放进 web 应用。
 - 节点代码由 `.github/workflows/deploy.yml` 的 `deploy-node` 自动更新，会重启 `freecad-node`，**中断正在跑的建模**。按 DEPLOY.md 第九节的要求，选空闲时间推送，并先确认 `jobs/queue` 和 `running` 为空。
