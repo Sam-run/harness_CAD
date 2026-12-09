@@ -212,11 +212,13 @@ async def fetch_script_files(
     result: dict[str, Any],
     *,
     max_bytes: int = 64 * 1024 * 1024,
+    with_models: bool = True,
 ) -> tuple[dict[str, bytes], dict[str, bytes]]:
     """读出一次成功运行的产物，返回 ({格式: 字节}, {视角: PNG 字节})。
 
     只读 script_runner 写出的固定文件名，路径由 data_root 和校验过的 document 拼出，不使用结果里的任何路径。
     导出失败的格式（result['exports'][fmt]['ok'] 不为真）和不存在的文件跳过。单个文件超过 max_bytes 也跳过。
+    with_models 为 False 时只读预览图，不读模型文件（每个文件最大可达几十 MB，每次 SSH 读取只有 30 秒）。
     """
     if not DOCUMENT_PATTERN.fullmatch(document):
         raise ValueError("版本目录名格式不对")
@@ -224,7 +226,7 @@ async def fetch_script_files(
     exports = result.get("exports") or {}
     models: dict[str, bytes] = {}
     for fmt, name in SCRIPT_MODEL_FILES.items():
-        if not (exports.get(fmt) or {}).get("ok"):
+        if not with_models or not (exports.get(fmt) or {}).get("ok"):
             continue
         data = await _read_optional(client, posixpath.join(base, name))
         if data is not None and len(data) <= max_bytes:

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +31,20 @@ MODEL_TIMEOUT_S = 300.0
 MAX_OUTPUT_TOKENS = 12000
 NODE_FAILED_MESSAGE = "建模节点暂时不可用，请稍后重试"
 STORE_FAILED_MESSAGE = "保存模型文件失败，请稍后重试"
+
+logger = logging.getLogger(__name__)
+
+
+def _log_node_error(stage: str, session_id: str, turn_id: str, exc: BaseException) -> None:
+    """记录节点通信失败的原因。向上抛 ModelCodeFailed 时原始异常被丢掉，日志是唯一的线索。
+
+    SandboxError 的消息不含密钥，可以记；OSError 的消息可能带路径，只记类型。
+    """
+    detail = str(exc) if isinstance(exc, SandboxError) else ""
+    logger.warning(
+        "%s失败 session=%s turn=%s 异常=%s kind=%s %s",
+        stage, session_id, turn_id, type(exc).__name__, getattr(exc, "kind", None), detail,
+    )
 
 
 def document_name(session_id: str, version_hint: str) -> str:
@@ -56,10 +71,12 @@ class NodeBackend:
             result = await node_jobs.run_script(self.client, self.data_root, code, doc, ref_mask_png_b64=self.ref_mask_b64)
             if not result.get("ok"):
                 return RunOutcome(result, {})
-            _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result)
+            # 这里只要预览图给模型看；模型文件留到 save_version 再读，避免大文件在失败的轮次里白读一遍
+            _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result, with_models=False)
         except node_jobs.ScriptRunFailed as exc:
             raise ModelCodeFailed(str(exc)) from None
-        except (SandboxError, OSError):
+        except (SandboxError, OSError) as exc:
+            _log_node_error("运行建模代码", self.session_id, self.turn_id, exc)
             raise ModelCodeFailed(NODE_FAILED_MESSAGE) from None
         result["_document"] = doc
         return RunOutcome(result, previews)
@@ -79,7 +96,8 @@ class NodeBackend:
                     raise ModelCodeFailed(STORE_FAILED_MESSAGE)
             files, shots = await store_version_files(self.storage, self.session_id, row["version"], models, outcome.previews)
             await self.versions.set_files(self.session_id, row["version"], files, shots)
-        except (SandboxError, OSError):
+        except (SandboxError, OSError) as exc:
+            _log_node_error("保存版本", self.session_id, self.turn_id, exc)
             raise ModelCodeFailed(NODE_FAILED_MESSAGE) from None
         except Exception as exc:
             if isinstance(exc, asyncio.CancelledError):

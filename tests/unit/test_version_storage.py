@@ -362,6 +362,26 @@ def test_fetch_script_files_过大文件跳过():
     assert models == {}
 
 
+def test_fetch_script_files_只读预览时不读模型文件():
+    class RecordingNode(FakeNode):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.reads: list[str] = []
+
+        async def read(self, ref, path):
+            self.reads.append(path)
+            return await super().read(ref, path)
+
+    node = RecordingNode(files=files_for("v1", **{"model.step": b"S", "model.glb": b"G", "preview_front.png": PNG, "preview_iso.png": PNG}))
+    result = {"exports": {"STEP": {"ok": True}, "GLB": {"ok": True}}}
+    models, previews = run(node_jobs.fetch_script_files(node, ROOT, "v1", result, with_models=False))
+    assert models == {} and set(previews) == {"front", "iso"}
+    assert all("/preview_" in p for p in node.reads), node.reads  # 一个模型文件都没读
+    # 默认行为不变：模型文件照常读回
+    models, _ = run(node_jobs.fetch_script_files(node, ROOT, "v1", result))
+    assert models == {"STEP": b"S", "GLB": b"G"}
+
+
 def test_store_version_files_按布局上传():
     from tests.unit.test_storage import FakeCos
     fake = FakeCos()
