@@ -305,6 +305,7 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 ## 6. 配置与部署
 
 - 新增环境变量：`AICAD_SCRIPT_TIMEOUT`（`cad_run_script` 超时，默认 120）。其余沿用。
+- 新增环境变量：`AICAD_MEASURE_IMAGE`（设为 `enabled` 时第一轮先量图，见 7.1，默认关闭）。它依赖节点上的 `cad_measure_image`：**先部署节点代码，再打开开关**。节点没更新时，量图任务会以“未知的工具”失败，web 侧把它当作没有量图，这一轮照常进行，日志里有一条 warning。
 - `numpy`、`PIL`、`scipy`、`matplotlib` 在 FreeCAD 自带 Python 里已有（实测 numpy 1.26、PIL 12、scipy 1.16、matplotlib 3.10），节点上执行的代码不需要新依赖。**web 应用自己的 venv 没有 numpy 和 PIL**，所以任何图像处理（剪影、叠图）都放在节点侧的 `script_runner.py` 里，不放进 web 应用。
 - 节点代码由 `.github/workflows/deploy.yml` 的 `deploy-node` 自动更新，会重启 `freecad-node`，**中断正在跑的建模**。按 DEPLOY.md 第九节的要求，选空闲时间推送，并先确认 `jobs/queue` 和 `running` 为空。
 - 本项目约定：提交和推送都在 `deploy/combined` 分支，推送即部署。**开发请在功能分支上做，合入前不要推到 `deploy/combined`。**
@@ -314,6 +315,13 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 ### 7.1 外形贴合度不够
 
 实验最好的 IoU 是 0.53，多数 0.2 到 0.45，肉眼看是"大致像"。已知的系统性偏差：耳挂偏窄偏矮，出音嘴偏小。**这是本期要尽量改善但不保证解决的问题**，见 8 的"外形提升"任务。验收不以 IoU 为准，以人眼对比为准（9.2）。
+
+**量图（2026-12-09 接入，默认关闭）**：`AICAD_MEASURE_IMAGE=enabled` 时，第一轮对话先让节点执行 `cad_measure_image`（`runtime/freecad/image_measure.py`），从线稿原图量出每只耳机在 13 个高度上的 x 区间，由 `app/agent/measure.py` 拼成文字，附在发给模型的第一条用户消息后面。库里的用户消息仍是用户原话，数字只给模型。
+- **单位是相对单位**：整体高度 = 100。图上没有标尺，真实高度量不出来，所以不假设；提示词要求模型先按产品常识估整体高度 H（mm），再乘 H / 100。
+- **自动提取剪影**：灰度低于 160 的像素当线条，3 像素以内的断口先接上，再从画布边缘泛洪，没被灌到的区域就是主体。在耳机线稿上与手工剪影的 IoU 为 0.98。
+- **前提不满足就不量**（返回原因，web 侧记 info 日志，这一轮照常进行）：中间调占比超过 0.15（不是线稿）、没有线条、剪影面积不到线条的 3 倍（轮廓没闭合）、主体不是左右两个、左右面积比低于 0.8。最后两条依赖左右对称，只对成对产品有效。长边超过 1800 像素的图先缩小；超过 1200 万像素或 2 MB 的图不量。
+- **没有验证过的事**：量图是否提高线上建模质量。T7 里 IoU 从 0.39 升到 0.84 的结果用的是旧版量图（手工剪影、整体高度假设 75 mm），而且运行失败率从 6/29 升到 15/30。新版的单位和提示词都变了，**打开开关前要先用 `scripts/eval_codegen.py --measure` 在至少两张图上、每组 5 次重新对比，同时看建模成功率和运行失败率**，不只看 IoU。
+- 只在这一张线稿上标定过阈值（160、0.15、3 像素、0.8）。笔画更细或带灰色阴影线的图可能被判成"不是线稿"而跳过，这是预期的保守行为。
 
 ### 7.2 追问的保护靠工具层，不靠模型
 
@@ -368,7 +376,7 @@ S = { sessionId, messages[], versions[], viewingVersion, turn: null | {id, event
 - T7：部分完成。
   - 已合入：`sweep` 路径弯得比截面急时自动缩小截面（最多 25%），并通过 `notices` 告诉模型（`8ec18fc`）。
   - 实验中查出并修复了两处 FreeCAD 段错误：受限环境拒绝 `PartEnums` 导入导致 `Part.makeCompound` 崩溃（`9eeb2f1`）；`makeFillet` 在边数很多、边很短的形体上崩溃，现在调用前拦截，进程崩溃和超时作为结构化错误交还模型，不再结束整轮（`b19561e`）。
-  - 未合入：先从原图剪影量出布局数字、附在第一条消息里。耳机图一张、每组 5 次的结果：基线 IoU 均值 0.392（建模 5/5 成功，29 次运行失败 6 次）；附测量数字 0.843（5/5，30 次运行失败 15 次）。合入 `sweep` 缩小和提示词后 0.702（4/5）；再修了两处崩溃并加追问后 0.86（4 次有值，建模 3/5，追问 2/3）。IoU 明显提高，但运行失败率和耗时也上升。没合入的原因：量图和打分用的是同一张手工剪影，IoU 偏乐观；只测了一张图；整体高度 75 mm 是假设；还没有从任意用户图提取剪影的办法。量图脚本只在 `scratch/t7/measure.py`，`--measure` 只在评估脚本里。
+  - 量图：2026-12-09 接入线上，默认关闭，见 7.1。原先的三个阻碍：手工剪影（已改为自动提取）、整体高度假设 75 mm（已改为相对单位，由模型估）、没有从任意图提取剪影的办法（线稿已解决，照片没有）。**没解决的：新版量图的收益没有重新测过，失败率偏高的原因（我的推测是模型照数字建出更复杂的形体）没有验证。**旧版结果：耳机图一张、每组 5 次，基线 IoU 均值 0.392（建模 5/5，29 次运行失败 6 次）；附测量数字 0.843（5/5，30 次运行失败 15 次）；合入 `sweep` 缩小和提示词后 0.702（4/5）；再修了两处崩溃并加追问后 0.86（建模 3/5，追问 2/3）。
   - 还没处理的失败类型：全角括号等语法错误（可在 `check_source` 里转成明确的中文提示）、`Cannot normalize null vector`、几何无效（占比最大）、`Geom_TrimmedCurve` 参与 `fuse`、OCC `BRep_API: command not done`。
 - T8：已完成（`6ffcd19`）。删了 4 个旧路由（15 个接口）、`app/contracts/`、`llm/agents.py`、`llm/extract.py`、13 个旧服务、`db/jobs.py`、`db/tasks.py`、`sandbox/store.py`、`prompts/estimate.md`、3 个配置项和只测旧链路的测试。保留：`prompts/` 里另外 4 个（Node 侧 `lib/analysis.js` 在读）、`sandbox/e2b.py`、`schema.sql` 里的旧表、`keys.py` 里旧的 `jobs/` 键布局。
 - T8 带来的变化：跨会话并发准入随 `build_admission.py` 删除，现在只有同会话互斥（4.2.4）；旧链路上报的 CLS 事件 `kimi_call`、`kimi_raw_output` 没了，对话链路还没有接入上报，目前只剩 `service_start`。

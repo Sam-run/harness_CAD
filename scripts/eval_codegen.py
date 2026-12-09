@@ -34,6 +34,7 @@ for _line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
         os.environ.setdefault(_k, _v.strip())
 
 from app.agent import prompt as prompt_module
+from app.agent.measure import measurement_text
 from app.agent.runner import build_agent, run_turn
 from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
 from app.config import Settings
@@ -44,7 +45,7 @@ from app.services import node_jobs
 IMAGE = ROOT / "scratch/codegen_spike/ref/ref.png"
 MASK = ROOT / "scratch/codegen_spike/ref/ref_mask.png"
 FIRST = "根据这张图片，帮我生成一个 CAD 内容"
-MEASURE_SCRIPT = ROOT / "scratch/t7/measure.py"
+MEASURE_SCRIPT = ROOT / "runtime/freecad/image_measure.py"
 FREECAD_PY = "/Applications/FreeCAD.app/Contents/Resources/bin/python"
 FOLLOWUP = "耳挂再细一点，出音嘴做得圆润一些，像原图里的耳塞套。"
 
@@ -97,23 +98,21 @@ class EvalBackend:
         return SavedVersion(n, {}, {})
 
 
-def measure_text(height_mm: float) -> str:
-    """T7 试验：从原图剪影量出布局数字，作为文字补充给模型（本机用 FreeCAD 自带 Python，它带 numpy/PIL/scipy）。"""
+def measure_text() -> str:
+    """T7 试验：从原图量出布局数字，作为文字补充给模型。和线上用同一份节点代码、同一段文字（app/agent/measure.py）。
+
+    本机用 FreeCAD 自带 Python 直接跑节点侧的 image_measure（它带 numpy/PIL/scipy，评估脚本自己的环境没有）。
+    不用手工剪影 ref_mask.png（它只用来算 IoU）。图不满足量图前提时返回空串，这一轮退回不附数字。
+    """
     import subprocess
 
-    raw = subprocess.run([FREECAD_PY, str(MEASURE_SCRIPT), str(MASK), str(height_mm)], capture_output=True, text=True, check=True, timeout=60).stdout
-    data = json.loads(raw)
-    bodies = []
-    for b in data["bodies"]:
-        rows = "\n".join(
-            f"    z={r['z_mm']:>5}: " + "、".join(f"x∈[{a},{c}]" for a, c in r["segments_x_mm"]) for r in b["profile"]
-        )
-        bodies.append(f"{b['side']}侧耳机：x 从 {b['x_mm'][0]} 到 {b['x_mm'][1]}，z 从 {b['z_mm'][0]} 到 {b['z_mm'][1]}。每个高度上轮廓占据的 x 区间（可以直接用来定竖杆宽度、弧线位置、尾尖位置、耳塞位置）：\n{rows}")
-    return (
-        f"\n\n下面是我用程序从这张图的轮廓里量出来的数字（按整体高度 {data['overall']['height_mm']} mm 换算，"
-        f"整体宽 {data['overall']['width_mm']} mm；x 以整体水平中心为 0 向右为正，z 以最低点为 0 向上为正）。"
-        "建模时请以这些数字为准定位和定粗细，不要凭感觉估。左右两只关于 x=0 镜像：\n\n" + "\n\n".join(bodies)
-    )
+    proc = subprocess.run([FREECAD_PY, str(MEASURE_SCRIPT), str(IMAGE)], check=False, capture_output=True, text=True, timeout=60)
+    proc.check_returncode()
+    reply = json.loads(proc.stdout)
+    if not reply["ok"]:
+        print(f"量图跳过：{reply['reason']}", file=sys.stderr)
+        return ""
+    return measurement_text(reply["measurement"])
 
 
 def change_counts(changes: dict[str, Any]) -> dict[str, Any]:
@@ -152,7 +151,7 @@ async def one_run(index: int, args: argparse.Namespace, out_root: Path, settings
     mask_b64 = base64.b64encode(MASK.read_bytes()).decode() if MASK.exists() and not args.no_mask else None
     backend = EvalBackend(out, os.environ["AICAD_NODE_DATA_DIR"], mask_b64)
     summary: dict[str, Any] = {"index": index}
-    first = FIRST + (measure_text(args.height_mm) if args.measure else "")
+    first = FIRST + (measure_text() if args.measure else "")
     build = await one_turn(backend, settings, first, [(IMAGE.read_bytes(), "image/png")], "[]", {}, args.thinking)
     history = build.pop("history_json")
     summary["build"] = build
@@ -212,8 +211,7 @@ async def main() -> None:
     ap.add_argument("--followup", action="store_true", help="建模后再发一次固定追问")
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--no-mask", action="store_true", help="不传原图剪影（不算 IoU）")
-    ap.add_argument("--measure", action="store_true", help="T7 试验：把从原图剪影量出的布局数字附在第一条消息里")
-    ap.add_argument("--height-mm", type=float, default=75.0, help="--measure 用的整体高度（原图没有标尺，取同类产品的常见值）")
+    ap.add_argument("--measure", action="store_true", help="T7 试验：把从原图量出的布局数字（相对单位）附在第一条消息里，与线上 AICAD_MEASURE_IMAGE 相同")
     ap.add_argument("--tag", default="")
     ap.add_argument("--prompt-file", help="用这个文件的内容整体替换系统提示词（A/B 试验用，需含 {max_runs} 占位）")
     args = ap.parse_args()
