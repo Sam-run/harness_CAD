@@ -742,3 +742,103 @@ def test_会话详情在轮次进行中给出_active_turn(h):
     gate.set()
     t.join(10)
     assert h.client.get(f"/api/sessions/{sid}").json()["active_turn"] is None
+
+
+# ---------------------------------------------------------------- 量图接入（AICAD_MEASURE_IMAGE）
+
+
+MEASURED = {
+    "ok": True,
+    "measurement": {
+        "units_per_px": 0.13, "overall": {"width": 150.5, "height": 100.0},
+        "bodies": [{"side": "左", "x": [-75.2, -1.5], "z": [0.0, 100.0], "profile": [{"z": 50.0, "segments_x": [[-63.0, -39.0]]}]}],
+    },
+}
+
+
+def capture_model(seen: list[str]) -> FunctionModel:
+    """记录模型每次请求里所有用户文字，然后直接回复。"""
+
+    async def stream(messages, info):
+        for m in messages:
+            for p in getattr(m, "parts", []):
+                if type(p).__name__ == "UserPromptPart":
+                    content = p.content if isinstance(p.content, list) else [p.content]
+                    seen.extend(c for c in content if isinstance(c, str))
+        yield "好的"
+
+    return FunctionModel(stream_function=stream)
+
+
+def enable_measure(h: Harness, monkeypatch, reply: Any = MEASURED) -> list[bytes]:
+    """打开量图开关，并让节点客户端的 measure_image 返回 reply（异常则抛出）。返回收到的图片字节。"""
+    h.app.state.settings = h.app.state.settings.model_copy(update={"aicad_measure_image": "enabled"})
+    images: list[bytes] = []
+
+    async def fake_measure(client, data_root, image, **kw):
+        images.append(image)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(node_jobs, "measure_image", fake_measure)
+    return images
+
+
+def test_量图开启_第一轮模型收到数字_库里的用户消息不含数字(h, monkeypatch):
+    images = enable_measure(h, monkeypatch)
+    seen: list[str] = []
+    h.model = capture_model(seen)
+    sid = h.session()
+    aid = h.upload(sid)
+    r = send(h, sid, "根据这张图生成 CAD", [aid])
+    assert [i["event"] for i in parse_sse(r.text)][-1] == "done"
+    assert images == [PNG]
+    assert any("程序自动量图" in t and t.startswith("根据这张图生成 CAD") for t in seen)
+    assert h.db.messages[0]["content"] == "根据这张图生成 CAD"  # 用户原话入库，不带数字
+
+
+def test_量图开关默认关闭_不调用节点(h, monkeypatch):
+    called: list[bytes] = []
+
+    async def fake_measure(client, data_root, image, **kw):
+        called.append(image)
+        return MEASURED
+
+    monkeypatch.setattr(node_jobs, "measure_image", fake_measure)
+    seen: list[str] = []
+    h.model = capture_model(seen)
+    sid = h.session()
+    send(h, sid, "hi", [h.upload(sid)])
+    assert called == [] and not any("程序自动量图" in t for t in seen)
+
+
+def test_第二轮不再量图(h, monkeypatch):
+    images = enable_measure(h, monkeypatch)
+    seen: list[str] = []
+    h.model = capture_model(seen)
+    sid = h.session()
+    aid = h.upload(sid)
+    send(h, sid, "第一轮", [aid])
+    send(h, sid, "第二轮追问", [aid])  # 追问里再带图也不重复量
+    assert len(images) == 1
+
+
+def test_没有图片时不量图(h, monkeypatch):
+    images = enable_measure(h, monkeypatch)
+    h.model = capture_model([])
+    sid = h.session()
+    send(h, sid, "做一个盒子")
+    assert images == []
+
+
+@pytest.mark.parametrize("failure", [node_jobs.ScriptRunFailed("未知的工具：cad_measure_image"), SandboxError("连不上节点"), {"ok": False, "reason": "不是线稿"}])
+def test_量图失败时这一轮照常完成(h, monkeypatch, failure):
+    enable_measure(h, monkeypatch, failure)
+    seen: list[str] = []
+    h.model = capture_model(seen)
+    sid = h.session()
+    r = send(h, sid, "生成", [h.upload(sid)])
+    items = parse_sse(r.text)
+    assert items[-1]["event"] == "done" and not any(i["event"] == "error" for i in items)
+    assert not any("程序自动量图" in t for t in seen)

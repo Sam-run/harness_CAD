@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import posixpath
 import re
@@ -38,6 +39,10 @@ SCRIPT_POLL_INTERVAL_S = 2.0
 SCRIPT_RUN_LIMIT_S = 120.0
 SCRIPT_MAX_QUEUE_WAIT_S = 600.0
 SCRIPT_MAX_TRANSIENT_FAILURES = 5
+# cad_measure_image：节点上约 1 秒。量图只是补充信息，排队超过这个时间就放弃，不让用户为它等。
+MEASURE_POLL_INTERVAL_S = 1.0
+MEASURE_MAX_WAIT_S = 60.0
+MEASURE_MAX_IMAGE_BYTES = 2_000_000  # 与节点侧 image_measure.MAX_IMAGE_BYTES 一致
 # 版本目录下要读回的文件。名字固定，与 script_runner 写出的一致。
 SCRIPT_MODEL_FILES = {"FCStd": "model.FCStd", "STEP": "model.step", "STL": "model.stl", "GLB": "model.glb"}
 SCRIPT_PREVIEW_FILES = {"front": "preview_front.png", "iso": "preview_iso.png", "side": "preview_side.png", "top": "preview_top.png"}
@@ -168,7 +173,40 @@ async def run_script(
     arguments: dict[str, Any] = {"code": code, "document": document, "views": list(views)}
     if ref_mask_png_b64:
         arguments["ref_mask_png"] = ref_mask_png_b64
-    _, jobs = await submit_steps(client, data_root, [("cad_run_script", arguments)])
+    return await _run_job(client, data_root, "cad_run_script", arguments, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s, on_queue=on_queue)
+
+
+async def measure_image(
+    client: SshSandboxClient,
+    data_root: str,
+    image: bytes,
+    *,
+    poll_interval_s: float = MEASURE_POLL_INTERVAL_S,
+    max_wait_s: float = MEASURE_MAX_WAIT_S,
+) -> dict[str, Any]:
+    """提交一个 cad_measure_image 任务，返回 {"ok": True, "measurement": {...}}，或图不满足量图前提时 {"ok": False, "reason": "..."}。
+
+    图太大时不发送，直接返回 ok 为 False。节点任务本身失败（超时、被取消、未知工具、进程崩溃）抛 ScriptRunFailed，
+    节点连不上抛 SandboxError。量图只是给模型的补充信息，调用方应当把这些失败当作"没有量图"，不要让一轮对话因此结束。
+    """
+    if len(image) > MEASURE_MAX_IMAGE_BYTES:
+        return {"ok": False, "reason": f"图片超过 {MEASURE_MAX_IMAGE_BYTES // 1_000_000} MB，不量图"}
+    arguments = {"image": base64.b64encode(image).decode("ascii")}
+    return await _run_job(client, data_root, "cad_measure_image", arguments, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s, on_queue=None)
+
+
+async def _run_job(
+    client: SshSandboxClient,
+    data_root: str,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    poll_interval_s: float,
+    max_wait_s: float,
+    on_queue: Any,
+) -> dict[str, Any]:
+    """提交单个任务并轮询到终态，返回任务结果字典。失败的含义见 run_script。"""
+    _, jobs = await submit_steps(client, data_root, [(tool, arguments)])
     job_id = jobs[0]["job_id"]
     deadline = time.monotonic() + max_wait_s
     failures = 0

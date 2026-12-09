@@ -105,6 +105,14 @@ class Settings(BaseSettings):
     # Raw value of ai_cad_thinking. Only "enabled" turns thinking on (see thinking_enabled).
     ai_cad_thinking: str = ""
 
+    # Raw value of aicad_measure_image. Only "enabled" turns it on (see measure_image_enabled).
+    aicad_measure_image: str = ""
+
+    @property
+    def measure_image_enabled(self) -> bool:
+        """True when aicad_measure_image is "enabled". Off by default: the first turn then has no measured numbers."""
+        return self.aicad_measure_image.strip().lower() == "enabled"
+
     @property
     def thinking_enabled(self) -> bool:
         """True when ai_cad_thinking is "enabled" (case-insensitive, surrounding spaces ignored)."""

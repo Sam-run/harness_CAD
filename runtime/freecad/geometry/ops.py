@@ -1255,6 +1255,19 @@ def run_script(workdir: Path, a: dict) -> dict:
         raise CadError(str(exc)) from exc
 
 
+def measure_image(workdir: Path, a: dict) -> dict:
+    """cad_measure_image：从线稿原图量出布局数字。image_measure 在上一级目录，按需加载，原因同 run_script。"""
+    parent = str(Path(__file__).resolve().parents[1])
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    import image_measure  # noqa: PLC0415
+
+    try:
+        return image_measure.run(a)
+    except ValueError as exc:
+        raise CadError(str(exc)) from exc
+
+
 HANDLERS = {
     "cad_create_document": create_document,
     "cad_create_primitive": create_primitive,
@@ -1270,4 +1283,5 @@ HANDLERS = {
     "cad_export": export,
     "cad_render_preview": render_preview,
     "cad_run_script": run_script,
+    "cad_measure_image": measure_image,
 }

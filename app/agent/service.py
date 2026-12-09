@@ -14,6 +14,7 @@ from typing import Any
 from fastapi.concurrency import run_in_threadpool
 
 from app.agent import events
+from app.agent.measure import measurement_text
 from app.agent.runner import TurnResult, run_turn
 from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
 from app.config import Settings
@@ -27,6 +28,7 @@ from app.services.version_files import store_version_files
 from app.storage.attachments import attachment_id, sniff_media_type
 from app.storage.keys import session_attachment_key
 
+EMPTY_HISTORY = ChatState().history_json
 MODEL_TIMEOUT_S = 300.0
 MAX_OUTPUT_TOKENS = 12000
 NODE_FAILED_MESSAGE = "建模节点暂时不可用，请稍后重试"
@@ -127,6 +129,22 @@ async def original_images(session_repo: Any, storage: Any, session_id: str) -> l
     return []
 
 
+async def measure_note(backend: NodeBackend, image: bytes, *, session_id: str, turn_id: str) -> str:
+    """让节点从原图量出布局数字，返回追加到第一条消息后面的文字。任何失败都返回空串：量图只是补充，不能让这一轮失败。
+
+    取消（CancelledError）不吞，向上传递。
+    """
+    try:
+        reply = await node_jobs.measure_image(backend.client, backend.data_root, image)
+        if not reply.get("ok"):
+            logger.info("量图跳过：session=%s turn=%s reason=%s", session_id, turn_id, str(reply.get("reason"))[:200])
+            return ""
+        return measurement_text(reply["measurement"])
+    except (node_jobs.ScriptRunFailed, SandboxError, OSError, KeyError, TypeError, ValueError, IndexError) as exc:
+        _log_node_error("量图", session_id, turn_id, exc)
+        return ""
+
+
 async def execute_turn(
     *,
     settings: Settings,
@@ -145,6 +163,10 @@ async def execute_turn(
     await session_repo.append_message(session_id, role="user", content=text, attachment_ids=attachment_ids)
     state = await chat_repo.load(session_id)
     current = await versions.current(session_id)
+    # 量图数字只加给模型看的这一份文字，库里的用户消息（上面）保持用户原话。第一轮之后的历史里已经带着它
+    model_text = text
+    if settings.measure_image_enabled and images and state.history_json == EMPTY_HISTORY:
+        model_text += await measure_note(backend, images[0][0], session_id=session_id, turn_id=backend.turn_id)
     secrets = (settings.llm_base_url.strip(), settings.llm_api_key.get_secret_value())
     factory = model_factory or kimi_model
     async with factory(timeout_s=MODEL_TIMEOUT_S, settings=settings) as model:
@@ -153,7 +175,7 @@ async def execute_turn(
             model_settings=model_settings(max_tokens=MAX_OUTPUT_TOKENS, temperature=None, thinking=settings.thinking_enabled),
             backend=backend,
             emit=emit,
-            text=text,
+            text=model_text,
             images=images,
             history_json=state.history_json,
             current_version=current["version"] if current else None,

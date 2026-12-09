@@ -55,6 +55,7 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
    | `llm_model` | 是 | 模型名 |
    | `llm_key` | 是 | 密钥，只从环境变量读取，不要写进配置文件 |
    | `ai_cad_thinking` | 否 | 设为 `enabled` 开启深度思考，默认关闭，开启后明显更慢 |
+   | `aicad_measure_image` | 否 | 设为 `enabled` 时，第一轮先从线稿原图量出布局数字附给模型，默认关闭。依赖节点上的 `cad_measure_image`，节点代码要先部署 |
    | `AICAD_FREECADCMD` | 否 | `freecadcmd` 路径，默认 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd` |
    | `AICAD_DATA_DIR` | 否 | FreeCAD 任务和模型文件的目录，默认 `data/freecad` |
    | `AICAD_JOB_TIMEOUT` | 否 | 单个 FreeCAD 任务的超时秒数，默认 600 |

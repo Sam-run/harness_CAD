@@ -398,3 +398,35 @@ def test_store_version_files_版本号不合法时抛异常():
     storage = CosStorage(client=FakeCos(), bucket="b-1250000000")
     with pytest.raises(InvalidStorageInput):
         run(store_version_files(storage, SESSION, 0, {"STEP": b"S"}, {}))
+
+
+# ---------------------------------------------------------------- 节点客户端 measure_image
+
+
+def test_measure_image_提交任务并返回结果():
+    node = FakeNode(result=completed({"ok": True, "measurement": {"overall": {"height": 100.0}}}))
+    out = run(node_jobs.measure_image(node, ROOT, b"PNGDATA", poll_interval_s=0.001))
+    assert out["ok"] is True
+    path, job = node.written[0]
+    assert path.startswith(f"{ROOT}/jobs/queue/fc-") and job["tool"] == "cad_measure_image"
+    assert job["arguments"] == {"image": "UE5HREFUQQ=="}  # base64("PNGDATA")
+
+
+def test_measure_image_图太大不提交():
+    node = FakeNode(result=completed({"ok": True}))
+    out = run(node_jobs.measure_image(node, ROOT, b"x" * (node_jobs.MEASURE_MAX_IMAGE_BYTES + 1), poll_interval_s=0.001))
+    assert out["ok"] is False and "不量图" in out["reason"]
+    assert node.written == []
+
+
+def test_measure_image_节点不认识这个工具时抛_ScriptRunFailed():
+    # 节点代码还没更新时，runner 会把 cad_measure_image 当未知工具，任务失败
+    node = FakeNode(result={"state": "FAILED", "error": "未知的工具：cad_measure_image", "result": None})
+    with pytest.raises(node_jobs.ScriptRunFailed, match="未知的工具"):
+        run(node_jobs.measure_image(node, ROOT, b"x", poll_interval_s=0.001))
+
+
+def test_measure_image_排队超时抛_ScriptRunFailed():
+    node = FakeNode(result=None)  # 一直读不到结果
+    with pytest.raises(node_jobs.ScriptRunFailed, match="超时"):
+        run(node_jobs.measure_image(node, ROOT, b"x", poll_interval_s=0.001, max_wait_s=0.02))
