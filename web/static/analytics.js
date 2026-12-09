@@ -6,6 +6,9 @@
 (function () {
   var RUM_ID = 'LlrK1ijxoow4POG70G';
 
+  // 先放一个空函数,下面任何一步提前 return(本地开发、RUM_ID 为空、SDK 加载失败),调用方也能直接调用
+  window.trackEvent = function () {};
+
   if (!RUM_ID) return;
 
   // 本地开发(127.0.0.1、localhost、局域网、file://)不上报,避免污染线上数据
@@ -24,12 +27,17 @@
     s.src = new URL('vendor/aegis/aegis.min.js', me.src).href;
     s.onload = function () {
       try {
-        new window.Aegis({
+        var aegis = new window.Aegis({
           id: RUM_ID,
           // 页面一次要加载几十个资源文件,逐个测速会让上报量成倍增加,这里显式关掉,防止升级后默认值变化
           reportApiSpeed: false,
           reportAssetSpeed: false,
         });
+        // 自定义事件上报:window.trackEvent(事件名, 附带内容)。附带内容进 RUM 的 ext1 字段(最长 1024)
+        // SDK 加载完成后才会替换掉开头的空函数,加载完成前的调用不会上报
+        window.trackEvent = function (name, ext1) {
+          try { aegis.reportEvent({ name: name, ext1: String(ext1 || '') }); } catch (e) { /* 静默 */ }
+        };
       } catch (e) { /* 静默 */ }
     };
     document.head.appendChild(s);

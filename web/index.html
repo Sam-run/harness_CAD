@@ -978,6 +978,8 @@
         const created = await api('POST', '/api/sessions', { title: title.length > 24 ? `${title.slice(0, 24)}…` : title });
         if (epoch !== S.epoch) return;
         S.sessionId = created.id;
+        // 会话量统计:RUM 自定义事件,会话 id 放在 ext1
+        window.trackEvent?.('session_create', created.id);
       }
       const sid = S.sessionId;
       if (images.length && !(await uploadAll(sid, images, epoch))) return;
