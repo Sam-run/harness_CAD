@@ -111,6 +111,10 @@ def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) 
         "changes": describe(changes),
         "stdout": result.get("stdout", ""),
     }
+    if conn.get("unchecked"):
+        # 连通性检查超出时间预算时，这些零件和别的零件是否相接没有算完。不说明的话，模型会把它们当成悬空去改代码
+        payload["unchecked_parts"] = conn["unchecked"]
+        payload["unchecked_note"] = "零件太多或太复杂，这些零件的连接没有检查完，不代表悬空，不需要为此改代码。"
     if result.get("notices"):
         payload["notices"] = result["notices"]  # 运行时自动调整过的地方（比如扫掠截面被缩小），模型要知道，才不会误以为尺寸原样生效
     if result.get("preview_error"):

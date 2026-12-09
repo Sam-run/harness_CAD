@@ -304,6 +304,24 @@ def test_工具返回给模型的内容_有预览图和变化清单_没有剪影
     assert images_in(second).count(PNG) == 2  # front + iso
 
 
+def test_连通性没检查完时_告诉模型哪些零件未检查_不当作悬空():
+    result = good_result()
+    result["connectivity"] = {"groups": [["Body"]], "isolated": [], "unchecked": ["Body"]}
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    turn(model, FakeBackend([RunOutcome(result, {"front": PNG})]))
+    tool_return = next(p for m in seen[1]["messages"] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart))
+    payload = json.loads(tool_return.content)
+    assert payload["unchecked_parts"] == ["Body"] and "不代表悬空" in payload["unchecked_note"]
+    assert payload["isolated_parts"] == []
+
+
+def test_连通性检查完整时_不带未检查字段():
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG})]))
+    tool_return = next(p for m in seen[1]["messages"] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart))
+    assert "unchecked_parts" not in json.loads(tool_return.content)
+
+
 def test_模型代码报错_返回给模型继续修_不产出版本():
     err = {"type": "ValueError", "message": "boom", "where": {"line": 2, "source": "x"}}
     model, seen = scripted_model([("tool", "bad"), ("tool", "good"), "好了"])

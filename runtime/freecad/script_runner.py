@@ -117,9 +117,64 @@ def _oriented_size(shape):
         return None
 
 
-def _connectivity(H) -> dict:
-    """零件之间的连接事实：实体最短距离不超过 0.5 mm 算连在一起。返回连通组和悬空零件。只陈述，不判断对错。"""
+CONTACT_MM = 0.5  # 实体最短距离不超过它算连在一起
+# 连通性检查的总时间预算。超过后剩下的零件对不再算，相关零件标为"未检查"，不报悬空。
+# 单次 distToShape 不能中途打断，所以实际用时可能超出一次调用的时间。
+CONNECTIVITY_BUDGET_S = 60.0
+VERTEX_SAMPLE = 64  # 快速判定时，每个零件最多取多少个顶点去试
+INSIDE_TOL_MM = 0.01  # 快速判定里"顶点在零件表面上"的容差，远小于 CONTACT_MM，判为相接时距离一定在 CONTACT_MM 以内
+
+
+def _boxes_near(ba, bb, gap: float) -> bool:
+    """两个包围盒外扩 gap 后是否相交。不相交时两个零件的距离一定大于 gap。"""
+    return not (ba.XMax + gap < bb.XMin or bb.XMax + gap < ba.XMin or ba.YMax + gap < bb.YMin or bb.YMax + gap < ba.YMin
+                or ba.ZMax + gap < bb.ZMin or bb.ZMax + gap < ba.ZMin)
+
+
+def _sample(items: list, limit: int) -> list:
+    if len(items) <= limit:
+        return items
+    step = len(items) / limit
+    return [items[int(i * step)] for i in range(limit)]
+
+
+def _in_box(p, bb, tol: float) -> bool:
+    return bb.XMin - tol <= p.x <= bb.XMax + tol and bb.YMin - tol <= p.y <= bb.YMax + tol and bb.ZMin - tol <= p.z <= bb.ZMax + tol
+
+
+def _touch_by_vertex(a, b) -> bool:
+    """快速判定相接：一个零件的某个顶点落在另一个零件里面或表面上。
+
+    只用来提前确认相接。判不出来不代表不相接（例如两根十字交叉的杆，顶点都不在对方里面），由调用方再算精确距离。
+    放在地板上的分缝条、贴在墙上的踢脚线这类零件，顶点就在对方表面上，这一步就能判出来，
+    省掉 distToShape（面多的零件之间一次要几十秒）。
+    """
+    # 先拿面多的零件的顶点去试面少的零件：点在实体内的判定，开销随被试零件的面数增长
+    few, many = sorted((a, b), key=lambda s: len(s.Faces))
+    for points, container in ((many.Vertexes, few), (few.Vertexes, many)):
+        for solid in container.Solids:
+            bb = solid.BoundBox
+            for v in _sample(points, VERTEX_SAMPLE):
+                p = v.Point
+                # 包围盒之外的点一定不在实体里，先用包围盒筛掉，少调 isInside
+                if _in_box(p, bb, INSIDE_TOL_MM) and solid.isInside(p, INSIDE_TOL_MM, True):
+                    return True
+    return False
+
+
+def _connectivity(H, *, budget_s: float = CONNECTIVITY_BUDGET_S, clock=time.monotonic) -> dict:
+    """零件之间的连接事实：实体最短距离不超过 CONTACT_MM 算连在一起。返回连通组、悬空零件和未检查的零件。只陈述，不判断对错。
+
+    零件多、单个零件面多时，逐对算精确距离会很慢（户型模型 124 个零件曾经要 150 到 270 秒，拖到整次运行超时）。
+    这里按三步减少开销。结果与逐对精确计算相同，只有一处不同：一个零件整个嵌在多实体零件（例如 fuse 出来的整面墙）里时，
+    对复合体整体算 distToShape 得到的是表面间距（曾经把嵌在墙里的窗框算成相距 45 mm），快速判定会正确地算作相接。
+    1. 包围盒外扩后不相交的零件对直接跳过；
+    2. 剩下的零件对按开销（两个零件面数的乘积）从小到大算，两端已经连通的跳过；
+    3. 每一对先用顶点做快速判定，判不出来再算精确距离。
+    超过 budget_s 后剩下的零件对不再算，其中两端不连通的零件记入 unchecked，不算悬空。
+    """
     names = list(H.PARTS)
+    shapes = {n: H.PARTS[n][0] for n in names}
     parent = {n: n for n in names}
 
     def find(x):
@@ -128,25 +183,37 @@ def _connectivity(H) -> dict:
             x = parent[x]
         return x
 
-    boxes = {n: H.PARTS[n][0].BoundBox for n in names}
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            ba, bb = boxes[a], boxes[b]
-            # 包围盒外扩 0.5 仍不相交，距离一定大于 0.5，省掉昂贵的精确距离
-            if (ba.XMax + 0.5 < bb.XMin or bb.XMax + 0.5 < ba.XMin or ba.YMax + 0.5 < bb.YMin or bb.YMax + 0.5 < ba.YMin
-                    or ba.ZMax + 0.5 < bb.ZMin or bb.ZMax + 0.5 < ba.ZMin):
-                continue
-            try:
-                gap = H.PARTS[a][0].distToShape(H.PARTS[b][0])[0]
-            except Exception:  # noqa: BLE001  距离算不出来就当作没连上，不拿它报错
-                continue
-            if gap <= 0.5:
-                parent[find(a)] = find(b)
+    boxes = {n: shapes[n].BoundBox for n in names}
+    faces = {n: max(1, len(shapes[n].Faces)) for n in names}
+    pairs = sorted(
+        ((faces[a] * faces[b], i, j) for i, a in enumerate(names) for j, b in enumerate(names[i + 1:], i + 1) if _boxes_near(boxes[a], boxes[b], CONTACT_MM)),
+    )
+    started = clock()
+    remaining: list[tuple[int, int, int]] = []  # 超出预算时还没算的零件对
+    for index, (_, i, j) in enumerate(pairs):
+        a, b = names[i], names[j]
+        if find(a) == find(b):
+            continue
+        if clock() - started > budget_s:
+            remaining = pairs[index:]
+            break
+        try:
+            touching = _touch_by_vertex(shapes[a], shapes[b]) or shapes[a].distToShape(shapes[b])[0] <= CONTACT_MM
+        except Exception:  # noqa: BLE001  距离算不出来就当作没连上，不拿它报错
+            continue
+        if touching:
+            parent[find(a)] = find(b)
     groups: dict[str, list[str]] = {}
     for n in names:
         groups.setdefault(find(n), []).append(n)
     ordered = sorted(groups.values(), key=lambda g: -len(g))
-    return {"groups": ordered, "isolated": [g[0] for g in ordered if len(g) == 1]}
+    # 没来得及算的零件对里，两端已经经别的零件连通的不算未检查
+    unchecked = {names[k] for _, i, j in remaining if find(names[i]) != find(names[j]) for k in (i, j)}
+    return {
+        "groups": ordered,
+        "isolated": [g[0] for g in ordered if len(g) == 1 and g[0] not in unchecked],
+        "unchecked": [n for n in names if n in unchecked],
+    }
 
 
 def _explain_occ(exc: BaseException, source: str) -> str | None:
