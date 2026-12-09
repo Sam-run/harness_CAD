@@ -115,8 +115,14 @@ jobs:
         env:
           NODE_USER: ${{ secrets.NODE_USER }}
         run: |
-          scp -i ~/.ssh/node_key -o BatchMode=yes "$NODE_PKG" "$NODE_USER@$NODE_HOST:/tmp/$(basename "$NODE_PKG")"
-          ssh -i ~/.ssh/node_key -o BatchMode=yes "$NODE_USER@$NODE_HOST" \
+          # 节点的 sshd 在被公网扫描占满 MaxStartups 时，会接受 TCP 连接但不回应（不发版本横幅），
+          # 没有超时的 scp/ssh 会一直挂着，占住 deploy-freecad-node 并发组（曾挂到 15 分钟）。
+          # ConnectTimeout 管 TCP 连接和版本横幅，20 秒；ServerAlive 管横幅之后的卡住，15 秒探测、连续 3 次无回应约 45 秒退出。
+          # 两个都要：只有 ConnectTimeout 时，横幅发出后卡在密钥交换的连接仍会一直挂着。
+          # 部署脚本本身可能要等重启，ServerAlive 只在连接无任何响应时才触发，不会打断正常执行。
+          SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+          scp -i ~/.ssh/node_key "${SSH_OPTS[@]}" "$NODE_PKG" "$NODE_USER@$NODE_HOST:/tmp/$(basename "$NODE_PKG")"
+          ssh -i ~/.ssh/node_key "${SSH_OPTS[@]}" "$NODE_USER@$NODE_HOST" \
             "sudo -n /usr/local/sbin/freecad-node-deploy /tmp/$(basename "$NODE_PKG")"
 
       - name: 清理私钥
