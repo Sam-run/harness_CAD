@@ -32,7 +32,7 @@ from app.llm.client import to_llm_error
 from app.llm.errors import LLMError
 
 # N 次运行至少要 N+1 次模型请求（每次运行一次调用，最后一次收尾）。多出来的是余量：
-# 工具参数不合格时的重试、次数用完后模型又去调用工具被拒绝，这些都占请求但不占运行次数。跟着运行次数走，免得只改一边。
+# 工具参数不合格时的重试、次数用完后模型又去调用工具被拒绝、静态拒绝（最多 MAX_FREE_REJECTIONS 次不计运行次数），这些都占请求但不占运行次数。跟着运行次数走，免得只改一边。
 REQUEST_LIMIT = MAX_RUNS_PER_TURN * 3
 MAX_TOKENS = 12000
 

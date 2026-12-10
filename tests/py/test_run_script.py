@@ -127,6 +127,36 @@ def test_makeCompound在受限环境里不崩溃(fc):
     assert result["parts"]["Pair"]["solids"] == 2
 
 
+def test_被拒绝时报错附带执行环境说明(fc):
+    """模型被拒绝后要知道环境里有什么，才不会从 Draft 猜到 FreeCADGui。说明从真正注入的名字生成。"""
+    result = fc.ok("cad_run_script", code="import Draft\nimport FreeCADGui\npart('A', box(1, 1, 1))", document="rej")
+    error = result["error"]
+    assert error["type"] == "ScriptRejected"
+    assert "import Draft" in error["message"] and "import FreeCADGui" in error["message"]
+    hint = error["hint"]
+    for name in ("box(", "cylinder(", "sweep(", "part(", "Vector", "Part", "FreeCAD", "math"):
+        assert name in hint, name
+    assert "没有 doc" in hint and "FreeCADGui" in hint
+
+
+def test_语法错误的报错不带环境说明(fc):
+    result = fc.ok("cad_run_script", code="x = (\n", document="syntax")
+    assert result["error"]["type"] == "ScriptRejected" and "hint" not in result["error"]
+
+
+def test_用了不存在的名字时也附带环境说明(fc):
+    """截图里的 doc.addObject：doc 不在环境里，运行时报 NameError。"""
+    result = fc.ok("cad_run_script", code="o = doc.addObject('Part::Feature', 'x')\npart('A', box(1, 1, 1))", document="noname")
+    error = result["error"]
+    assert error["type"] == "NameError" and error["where"]["line"] == 1
+    assert "box(" in error["hint"] and "part(" in error["hint"]
+
+
+def test_其他运行错误不带环境说明(fc):
+    result = fc.ok("cad_run_script", code="raise ValueError('boom')\n", document="other")
+    assert result["error"]["type"] == "ValueError" and "hint" not in result["error"]
+
+
 def test_放行内部模块不等于放行用户自己的_import(fc):
     for code in ("import PartEnums\npart('A', box(1, 1, 1))", "import os\npart('A', box(1, 1, 1))"):
         result = fc.ok("cad_run_script", code=code, document="imp")

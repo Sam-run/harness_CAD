@@ -19,6 +19,11 @@ from app.agent.changes import compute_changes, describe
 from app.agent.history import PREVIEW_MARK
 from app.agent.prompt import MAX_RUNS_PER_TURN
 
+# 被静态检查拒绝（代码一行都没运行）的调用，本轮前几次不占运行次数。超过这个数之后照常计数，模型反复写同样的违规代码时不会无限免费重试
+MAX_FREE_REJECTIONS = 3
+REJECTED_NOTE = "这次代码被静态检查拒绝，一行都没有运行，不计入运行次数。按 error 里列出的问题和可用名字改好后再提交。"
+REJECTED_COUNTED_NOTE = f"这次代码被静态检查拒绝，没有运行。本轮已有 {MAX_FREE_REJECTIONS} 次这样的拒绝不计次数，这次起照常计入运行次数，请对照 error 里的可用名字一次改对。"
+
 # 返回给模型的预览视角顺序
 VIEW_ORDER = ("front", "iso")
 VIEW_LABELS = {"front": "正视图（front）", "iso": "斜视图（iso）"}
@@ -59,7 +64,9 @@ class TurnDeps:
     emit: Any  # 同步回调 (event dict) -> None
     previous_parts: dict[str, Any] | None = None  # 当前版本的零件，用来算第一次运行的变化清单
     max_runs: int = MAX_RUNS_PER_TURN
-    runs: int = 0
+    runs: int = 0  # 计入次数的运行。静态拒绝在上限内不计入
+    attempts: int = 0  # 调用后端的总次数，含不计入的静态拒绝。节点目录名用它，免得不计次的几次和后面的运行写进同一个目录
+    free_rejections: int = 0
     versions: list[int] = field(default_factory=list)
     last_parts: dict[str, Any] | None = None
 
@@ -127,24 +134,38 @@ def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) 
 async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
     """运行一份完整的 FreeCAD 建模代码。返回每个零件的实测尺寸、零件连接情况、导出结果和与上一版的变化清单，成功时附预览图。"""
     deps = ctx.deps
-    call_id = ctx.tool_call_id or f"call-{deps.runs + 1}"
+    call_id = ctx.tool_call_id or f"call-{deps.attempts + 1}"
     if deps.runs >= deps.max_runs:
         # 不计入运行次数，也不发页面事件：没有真的运行
         return ToolReturn(return_value=json.dumps({"ok": False, "error": _refusal(deps), "runs_left": 0}, ensure_ascii=False))
     deps.runs += 1
-    deps.emit(events.tool_start(call_id, code, deps.runs))
+    deps.attempts += 1
+    deps.emit(events.tool_start(call_id, code, deps.runs))  # 先按计入处理；若是不计次的静态拒绝，结果事件里会标出，页面不显示这个编号
     started = time.monotonic()
     try:
-        outcome = await deps.backend.run(code, deps.runs)
+        outcome = await deps.backend.run(code, deps.attempts)
     except ModelCodeFailed as exc:
         deps.emit(events.tool_result(call_id, ok=False, error={"type": "NodeError", "message": str(exc)}, elapsed_s=round(time.monotonic() - started, 1)))
         raise
     result = outcome.result
     if not result.get("ok"):
         err = result.get("error") or {}
-        deps.emit(events.tool_result(call_id, ok=False, error=err, elapsed_s=round(time.monotonic() - started, 1)))
-        payload = with_runs_left(_error_payload(err, result.get("stdout", "")), deps)
-        return ToolReturn(return_value=json.dumps(payload, ensure_ascii=False))
+        note = None
+        not_counted = False
+        if err.get("type") == "ScriptRejected":
+            if deps.free_rejections < MAX_FREE_REJECTIONS:
+                deps.free_rejections += 1
+                deps.runs -= 1  # 代码没有运行，把上面预先加的一次还回去
+                not_counted = True
+                note = REJECTED_NOTE
+            else:
+                note = REJECTED_COUNTED_NOTE
+        summary = {"not_counted": True} if not_counted else None
+        deps.emit(events.tool_result(call_id, ok=False, summary=summary, error=err, elapsed_s=round(time.monotonic() - started, 1)))
+        payload = _error_payload(err, result.get("stdout", ""))
+        if note:
+            payload["note"] = note
+        return ToolReturn(return_value=json.dumps(with_runs_left(payload, deps), ensure_ascii=False))
 
     # 给模型看的是相对上一次运行的变化，便于判断刚才这次改动的效果；落库和给页面的是相对本轮开始时当前版本的变化，
     # 因为一轮只留最后一次成功的结果作为一个版本，用户关心的是这一版相对他之前看到的那一版改了什么。

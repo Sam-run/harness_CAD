@@ -82,3 +82,61 @@ def test_运行时放行FreeCAD内部模块_但代码里写import仍被拒绝():
     for source in ("import PartEnums", "from PartEnums import x"):
         with pytest.raises(ScriptRejected):
             check_source(source)
+
+
+# ---------------------------------------------------------------- 一次报全部问题
+
+
+def test_多处违规一次全部报出():
+    """截图里的情形：先 import Draft 被拒，改成 FreeCADGui 又被拒。两处应该在同一次报错里出现。"""
+    source = "import Draft\nimport FreeCADGui\nimport math\nx = open('a')\n"
+    with pytest.raises(ScriptRejected) as exc:
+        check_source(source)
+    message = str(exc.value)
+    assert "第 1 行：不允许 import Draft" in message
+    assert "第 2 行：不允许 import FreeCADGui" in message
+    assert "第 4 行：不允许使用 open" in message
+    assert exc.value.line == 1  # line 仍是第一处
+    assert [line for _, line in exc.value.problems] == [1, 2, 4]
+
+
+def test_import_的允许范围只在末尾说一次():
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("import Draft\nimport FreeCADGui\n")
+    assert str(exc.value).count("import 只能用于 FreeCAD、Part、math") == 1
+
+
+def test_单处违规的报错保持简短():
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("import Draft\n")
+    assert str(exc.value) == "不允许 import Draft。import 只能用于 FreeCAD、Part、math"
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("open('x')\n")
+    assert str(exc.value) == "不允许使用 open"  # 和 import 无关的问题不带 import 的说明
+
+
+def test_同一个违规重复出现只报一次_按行号排序():
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("a = open('x')\nb = open('y')\nimport os\n")
+    assert [text for text, _ in exc.value.problems] == ["不允许使用 open", "不允许 import os"]
+    assert exc.value.line == 1
+
+
+def test_报告数量有上限():
+    from script_guard import MAX_PROBLEMS
+
+    source = "\n".join(f"import mod{i}" for i in range(MAX_PROBLEMS + 3))
+    with pytest.raises(ScriptRejected) as exc:
+        check_source(source)
+    assert "另有 3 处问题未列出" in str(exc.value)
+    assert str(exc.value).count("不允许 import") == MAX_PROBLEMS
+
+
+def test_语法错误不带环境说明():
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("x = (")
+    assert exc.value.explain_environment is False
+    with pytest.raises(ScriptRejected) as exc:
+        check_source("import os")
+    assert exc.value.explain_environment is True
+

@@ -230,6 +230,42 @@ def _explain_occ(exc: BaseException, source: str) -> str | None:
     return None
 
 
+def _attach_environment_hint(error: dict) -> None:
+    """给错误加上环境说明。说明本身出任何问题都不能盖住原来的错误。"""
+    try:
+        import fc_helpers as H
+
+        hint = _environment_hint(H)
+    except Exception:  # noqa: BLE001
+        return
+    error["hint"] = f"{error['hint']}\n{hint}" if error.get("hint") else hint
+
+
+def _namespace(H) -> dict:
+    """模型代码的全局名字：fc_helpers 的公开函数，加上 FreeCAD 的几个基本类。执行和"环境说明"都从这里取，两边不会脱节。"""
+    import FreeCAD
+    import Part
+    from FreeCAD import Matrix, Placement, Rotation, Vector
+
+    namespace = {n: getattr(H, n) for n in H.PUBLIC}
+    namespace.update(FreeCAD=FreeCAD, Part=Part, Vector=Vector, Matrix=Matrix, Placement=Placement, Rotation=Rotation, math=math)
+    return namespace
+
+
+def _environment_hint(H) -> str:
+    """告诉模型执行环境里有什么、没有什么。代码被拒绝或用到不存在的名字时附在报错里，让模型一次改对，不用靠猜。"""
+    import inspect
+
+    functions = "、".join(f"{n}{inspect.signature(getattr(H, n))}" for n in H.PUBLIC)
+    others = "、".join(n for n in _namespace(H) if n not in H.PUBLIC)
+    return (
+        f"执行环境里直接可用的函数：{functions}。另有 {others}。"
+        "除此之外的名字都不存在：不能 import 其他模块（FreeCADGui、Draft、Mesh 等都不行），"
+        "没有 doc 或 ActiveDocument 之类的文档对象，也不用设置颜色和显示属性。"
+        "每个零件都是一个 Part.Shape，用 part(name, shape) 登记，只有登记过的才会出现在结果里。"
+    )
+
+
 def _part_report(shape, tight_bbox) -> dict:
     bb = tight_bbox(shape)
     cylinders: dict[float, list] = {}
@@ -459,18 +495,12 @@ def run_script(workdir: Path, a: dict) -> dict:
     progress = _Progress(out)
     try:
         check_source(source)
-        import FreeCAD
-        import Part
         import fc_helpers as H
-        from FreeCAD import Matrix, Placement, Rotation, Vector
 
         H.PARTS.clear()
         H.NOTICES.clear()
-        namespace = {n: getattr(H, n) for n in H.PUBLIC}
-        namespace.update(
-            FreeCAD=FreeCAD, Part=Part, Vector=Vector, Matrix=Matrix, Placement=Placement, Rotation=Rotation, math=math,
-            __name__="model_code", __builtins__=safe_builtins(),
-        )
+        namespace = _namespace(H)
+        namespace.update(__name__="model_code", __builtins__=safe_builtins())
         progress.begin("运行代码")
         with contextlib.redirect_stdout(buf):
             exec(compile(source, "model.py", "exec"), namespace)  # noqa: S102  已过 AST 检查，环境受限，见 script_guard
@@ -509,11 +539,15 @@ def run_script(workdir: Path, a: dict) -> dict:
         progress.begin("完成")
     except ScriptRejected as exc:
         result["error"] = {"type": "ScriptRejected", "message": str(exc), "where": {"line": exc.line, "source": (source.splitlines()[exc.line - 1].strip() if exc.line and exc.line <= len(source.splitlines()) else "")} if exc.line else None}
+        if exc.explain_environment:
+            _attach_environment_hint(result["error"])
     except BaseException as exc:  # noqa: BLE001  包括 SystemExit，任何失败都要变成结构化结果
         result["stdout"] = buf.getvalue()[-STDOUT_LIMIT:]
         result["error"] = _model_error(exc, source)
         if result["error"]["where"] is None:
             result["error"]["trace_tail"] = traceback.format_exc()[-800:]
+        if isinstance(exc, NameError):
+            _attach_environment_hint(result["error"])  # 多半是用了环境里没有的名字（doc、App 等）
     result["elapsed_s"] = round(time.time() - started, 2)
     result["document"] = document
     _write(out, result)

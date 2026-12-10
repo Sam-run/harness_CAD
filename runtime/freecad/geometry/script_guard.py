@@ -32,43 +32,85 @@ ALLOWED_MODULES = frozenset({"math", "FreeCAD", "Part"})
 FREECAD_INTERNAL_MODULES = frozenset({"PartEnums"})
 
 
-class ScriptRejected(Exception):
-    """代码被静态检查拒绝。line 是出问题的行号（从 1 开始），可能为 None。"""
+MAX_PROBLEMS = 8  # 一次最多报告几处，再多说明整份代码思路就不对，列长了只会淹没重点
+IMPORT_TRAILER = "import 只能用于 FreeCAD、Part、math"
 
-    def __init__(self, message: str, line: int | None = None):
+
+class ScriptRejected(Exception):
+    """代码被静态检查拒绝。line 是第一处问题的行号（从 1 开始），可能为 None。
+
+    problems 是全部问题 [(说明, 行号)]，按行号排序，已去重。explain_environment 为真时，调用方应在报错里附上"执行环境里有什么"
+    （语法错误不需要，那是写法问题，和环境无关）。
+    """
+
+    def __init__(self, message: str, line: int | None = None, problems: list[tuple[str, int | None]] | None = None, explain_environment: bool = True):
         super().__init__(message)
         self.line = line
+        self.problems = problems if problems is not None else [(message, line)]
+        self.explain_environment = explain_environment
+
+
+def _reject(problems: list[tuple[str, int | None]]) -> ScriptRejected:
+    """把收集到的问题合成一个异常：按行号排序，同一句话只留最早一处（同一个被禁名字用了十次不必报十行）。"""
+    ordered = sorted(problems, key=lambda p: (p[1] is None, p[1] or 0))
+    unique: list[tuple[str, int | None]] = []
+    seen: set[str] = set()
+    for text, line in ordered:
+        if text not in seen:
+            seen.add(text)
+            unique.append((text, line))
+    shown = unique[:MAX_PROBLEMS]
+    # import 的问题只在末尾说一次允许什么，不在每条里重复
+    trailer = IMPORT_TRAILER if any(t.startswith(("不允许 import ", "不允许 from ")) for t, _ in shown) else ""
+    if len(shown) == 1 and len(unique) == 1:
+        text = shown[0][0] + (f"。{trailer}" if trailer else "")
+    else:
+        lines = [f"第 {line} 行：{t}" if line else t for t, line in shown]
+        if len(unique) > len(shown):
+            lines.append(f"另有 {len(unique) - len(shown)} 处问题未列出")
+        if trailer:
+            lines.append(f"{trailer}。")
+        text = "\n".join(lines)
+    return ScriptRejected(text, unique[0][1], unique)
 
 
 def check_source(source: str) -> ast.Module:
-    """解析并检查代码，通过时返回 AST，否则抛 ScriptRejected。"""
+    """解析并检查代码，通过时返回 AST，否则抛 ScriptRejected。
+
+    一次把所有问题都找出来再报：只报第一处的话，模型每次只能改一个，改一处撞下一处，白白用掉运行次数。语法错误是例外，
+    解析不出来就没有后面的检查可做。
+    """
     try:
         tree = ast.parse(source, filename="model.py")
     except SyntaxError as exc:
-        raise ScriptRejected(f"语法错误：{exc.msg}", exc.lineno) from exc
+        message = f"语法错误：{exc.msg}"
+        raise ScriptRejected(message, exc.lineno, [(message, exc.lineno)], explain_environment=False) from exc
+    problems: list[tuple[str, int | None]] = []
     for node in ast.walk(tree):
         line = getattr(node, "lineno", None)
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name not in ALLOWED_MODULES:
-                    raise ScriptRejected(f"不允许 import {alias.name}。只能 import {'、'.join(sorted(ALLOWED_MODULES))}，其余能力已经直接可用", line)
+                    problems.append((f"不允许 import {alias.name}", line))
         if isinstance(node, ast.ImportFrom):
             if node.level or node.module not in ALLOWED_MODULES:
-                raise ScriptRejected(f"不允许 from {'.' * node.level}{node.module or ''} import。只能从 {'、'.join(sorted(ALLOWED_MODULES))} 导入", line)
-            if any(a.name == "*" or a.name.startswith("__") for a in node.names):
-                raise ScriptRejected("不允许 import * 或双下划线名字", line)
+                problems.append((f"不允许 from {'.' * node.level}{node.module or ''} import", line))
+            elif any(a.name == "*" or a.name.startswith("__") for a in node.names):
+                problems.append(("不允许 import * 或双下划线名字", line))
         if isinstance(node, ast.ClassDef):
-            raise ScriptRejected("不允许定义类，用函数和字典组织代码", line)
+            problems.append(("不允许定义类，用函数和字典组织代码", line))
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise ScriptRejected(f"不允许访问双下划线属性 {node.attr}", line)
+            problems.append((f"不允许访问双下划线属性 {node.attr}", line))
         if isinstance(node, ast.Name):
             if node.id in FORBIDDEN_NAMES:
-                raise ScriptRejected(f"不允许使用 {node.id}", line)
-            if node.id.startswith("__"):
-                raise ScriptRejected(f"不允许使用双下划线名字 {node.id}", line)
+                problems.append((f"不允许使用 {node.id}", line))
+            elif node.id.startswith("__"):
+                problems.append((f"不允许使用双下划线名字 {node.id}", line))
         # str.format 可以通过字符串里的 {0.__class__} 绕过属性检查，所以含双下划线的字符串一律拒绝
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and "__" in node.value:
-            raise ScriptRejected("字符串里不能包含双下划线", line)
+            problems.append(("字符串里不能包含双下划线", line))
+    if problems:
+        raise _reject(problems)
     return tree
 
 

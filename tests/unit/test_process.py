@@ -83,3 +83,15 @@ def test_同一轮_call_id_重复时按顺序对应():
 def test_轮次正常结束却缺结果的运行_不显示为运行中():
     [turn] = fold_turns(rows("turn-a", [start("c1", 1, "a"), {"type": "done", "message_id": 2}]))
     assert turn["items"][0]["state"] == "fail"
+
+
+def test_不计次的静态拒绝_折叠后仍带标记_页面据此不显示编号():
+    events = [
+        start("c1", 1, "import Draft"), result("c1", False, summary={"not_counted": True}, error={"type": "ScriptRejected", "message": "不允许 import Draft"}, elapsed_s=0.2),
+        start("c2", 1, "code-2"), result("c2", True, summary={"parts": 3}, elapsed_s=8.5),
+        text("建好了"), DONE,
+    ]
+    [turn] = fold_turns(rows("turn-a", events))
+    first, second = [i for i in turn["items"] if i["kind"] == "tool"]
+    assert first["summary"] == {"not_counted": True} and first["state"] == "fail"
+    assert second["summary"] == {"parts": 3} and second["n"] == 1

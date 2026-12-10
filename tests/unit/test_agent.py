@@ -227,10 +227,12 @@ class FakeBackend:
     def __init__(self, outcomes: list[Any]):
         self.outcomes = list(outcomes)
         self.codes: list[str] = []
+        self.indexes: list[int] = []
         self.saved: list[dict[str, Any]] = []
 
     async def run(self, code: str, run_index: int) -> RunOutcome:
         self.codes.append(code)
+        self.indexes.append(run_index)
         item = self.outcomes.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -506,3 +508,81 @@ def test_模型请求超过上限_给出中文说明_不说成服务失败():
     assert f"请求次数达到上限（{REQUEST_LIMIT} 次）" in result.error and "v1" in result.error
     assert emitted[-1] == events.error(result.error)
     assert "本轮已用完" not in result.text  # 出错时不追加收尾说明
+
+
+# ---------------------------------------------------------------- 静态拒绝不计入运行次数
+
+
+def rejected(message: str = "不允许 import Draft。import 只能用于 FreeCAD、Part、math") -> RunOutcome:
+    err = {"type": "ScriptRejected", "message": message, "where": {"line": 1, "source": "import Draft"}, "hint": "执行环境里直接可用的函数：box(...)"}
+    return RunOutcome({"ok": False, "error": err, "stdout": ""})
+
+
+def test_静态拒绝不占运行次数_模型有机会改对():
+    """max_runs=2 时，两次静态拒绝之后仍有 2 次真正运行的机会，而不是被拒绝吃光。"""
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), ("tool", "c"), "好了"])
+    backend = FakeBackend([rejected(), rejected(), RunOutcome(good_result(), {})])
+    result, _ = turn(model, backend, max_runs=2)
+    assert result.runs == 1 and result.versions == [1] and result.error is None
+    first, second, third = tool_returns(seen)
+    assert first["runs_left"] == 2 and "不计入运行次数" in first["note"]
+    assert second["runs_left"] == 2 and third["runs_left"] == 1
+    assert "note" not in third and "runs_hint" in third
+
+
+def test_静态拒绝不占页面编号_节点目录名不重复():
+    """页面上的“第 N 次”不能超过本轮上限，所以不计次的拒绝在结果里带标记，页面据此不显示编号。节点目录名用另一套计数，不能重复。"""
+    model, _ = scripted_model([("tool", "a"), ("tool", "b"), ("tool", "c"), "好了"])
+    backend = FakeBackend([rejected(), rejected(), RunOutcome(good_result(), {})])
+    _, emitted = turn(model, backend, max_runs=2)
+    results = [e for e in emitted if e["type"] == "tool_result"]
+    assert [r["summary"].get("not_counted", False) for r in results] == [True, True, False]
+    # 计入的运行编号从 1 起、不超过上限；不计次的那几次同样带着当时的编号，页面不显示它
+    shown = [e["n"] for e, r in zip([e for e in emitted if e["type"] == "tool_start"], results, strict=True) if not r["summary"].get("not_counted")]
+    assert shown == [1] and max(shown) <= 2
+    assert backend.indexes == [1, 2, 3]  # 同名目录会让节点互相覆盖产物
+
+
+def test_超过免费次数的静态拒绝按计入处理_页面显示编号():
+    from app.agent.tools import MAX_FREE_REJECTIONS
+
+    total = MAX_FREE_REJECTIONS + 1
+    model, _ = scripted_model([("tool", f"c{i}") for i in range(total)] + ["放弃"])
+    _, emitted = turn(model, FakeBackend([rejected() for _ in range(total)]), max_runs=5)
+    results = [e for e in emitted if e["type"] == "tool_result"]
+    assert [r["summary"].get("not_counted", False) for r in results] == [True] * MAX_FREE_REJECTIONS + [False]
+
+
+def test_静态拒绝的免费次数有上限_之后照常计入():
+    from app.agent.tools import MAX_FREE_REJECTIONS
+
+    total = MAX_FREE_REJECTIONS + 2
+    model, seen = scripted_model([("tool", f"c{i}") for i in range(total)] + ["放弃"])
+    backend = FakeBackend([rejected() for _ in range(total)])
+    result, _ = turn(model, backend, max_runs=2)
+    # 前 MAX_FREE_REJECTIONS 次免费，之后两次各占一次，共执行 total 次、计入 2 次
+    assert result.runs == 2 and len(backend.codes) == total
+    returns = tool_returns(seen)
+    assert "不计入运行次数" in returns[0]["note"]
+    assert "照常计入" in returns[MAX_FREE_REJECTIONS]["note"]
+    assert returns[MAX_FREE_REJECTIONS]["runs_left"] == 1 and returns[-1]["runs_left"] == 0
+
+
+def test_只有静态拒绝才免费_代码运行出错照常计数():
+    err = {"type": "NameError", "message": "name 'doc' is not defined"}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    backend = FakeBackend([RunOutcome({"ok": False, "error": err, "stdout": ""}), RunOutcome(good_result(), {})])
+    result, _ = turn(model, backend, max_runs=2)
+    assert result.runs == 2
+    first, _ = tool_returns(seen)
+    assert first["runs_left"] == 1 and "note" not in first
+
+
+def test_次数用完判断只看计入的运行():
+    """用完 max_runs 次真正的运行后追加的固定说明，不受之前的静态拒绝影响。"""
+    model, _ = scripted_model([("tool", "a"), ("tool", "b"), "收尾"])
+    backend = FakeBackend([rejected(), RunOutcome(good_result(), {})])
+    result, _ = turn(model, backend, max_runs=1)
+    assert result.runs == 1 and result.versions == [1]
+    assert "本轮已用完 1 次运行" in result.text
+

@@ -512,8 +512,11 @@
     const state = item.state;
     const icon = state === 'running' ? 'circle-notch' : state === 'ok' ? 'check-circle-fill' : 'warning-circle-fill';
     const key = `t-${item.callId}`;
-    let sum = `建模 · 第 ${item.n} 次`;
-    if (state === 'running') sum += ' · 运行中…';
+    // 被静态检查拒绝、不计入运行次数的调用没有编号：代码一行都没运行，用编号会让页面上的次数超过本轮上限
+    const notRun = state === 'fail' && item.summary && item.summary.not_counted;
+    let sum = notRun ? '代码检查未通过 · 未运行' : `建模 · 第 ${item.n} 次`;
+    if (notRun) sum += Number.isFinite(item.elapsed) && item.elapsed >= 1 ? ` · ${item.elapsed} 秒` : '';
+    else if (state === 'running') sum += ' · 运行中…';
     else if (state === 'ok') {
       const s = item.summary || {};
       sum += ` · 成功${Number.isFinite(item.elapsed) ? ` · ${item.elapsed} 秒` : ''}${Number.isFinite(s.parts) ? ` · ${s.parts} 个零件` : ''}`;
