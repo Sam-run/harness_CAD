@@ -23,7 +23,7 @@ SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 # 不允许点号，文件名无法带上额外后缀，也无法构造“..”。
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
-# 模型文件扩展名，与文档 6.6 的写法一致。大小写必须完全一致。
+# 模型文件扩展名。大小写必须完全一致。
 MODEL_EXTENSIONS: tuple[str, ...] = ("FCStd", "STEP", "STL", "GLB")
 
 # 预览图的视角，与 contracts/cad-tools.json 中 cad_render_preview 的 views 枚举一致。
@@ -122,7 +122,7 @@ _KEY_RE = re.compile(
 
 
 def validate_key(key: object) -> str:
-    """确认键属于存储布局（6.6 节的四种加版本的两种）之一，返回原值。不符合则抛出 InvalidStorageInput。"""
+    """确认键属于存储布局之一，返回原值。不符合则抛出 InvalidStorageInput。"""
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
         raise InvalidStorageInput("对象键不符合存储布局")
     return key

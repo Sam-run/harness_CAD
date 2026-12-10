@@ -50,7 +50,7 @@ class MessageOut(BaseModel):
 
 
 class SessionDetail(SessionOut):
-    """会话详情，包含全部对话记录，以及对话式建模的版本和进行中的轮次（docs/agent-chat-redesign.md 4.5）。
+    """会话详情，包含全部对话记录，以及对话式建模的版本和进行中的轮次。
 
     versions 不含代码；current_version 没有版本时为 None；active_turn 是仍在进行（没有终态事件）的轮次 ID，页面刷新后
     用它接上事件流。没有进行中的轮次或者数据库里还没有这些表时为 None。

@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS chat_states (
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
 
--- 对话式建模（docs/agent-chat-redesign.md 4.4）。以下两张表只追加，不改旧表。
+-- 对话式建模。以下两张表只追加，不改旧表。
 
 -- 一个会话里的 CAD 版本。每次 run_freecad 成功产出一个版本，version 在会话内从 1 递增。
 CREATE TABLE IF NOT EXISTS cad_versions (

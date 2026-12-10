@@ -1,4 +1,4 @@
-"""对话式建模接口（docs/agent-chat-redesign.md 4.5）。
+"""对话式建模接口。
 
 POST /api/sessions/{id}/messages                       发消息，响应是 SSE 事件流
 GET  /api/sessions/{id}/turns/{turn_id}/stream         重连：从 Last-Event-ID 之后继续推（SSE）

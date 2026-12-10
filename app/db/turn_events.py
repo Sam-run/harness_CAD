@@ -1,4 +1,4 @@
-"""一轮对话的事件流仓库（表 turn_events，docs/agent-chat-redesign.md 4.4）。
+"""一轮对话的事件流仓库（表 turn_events）。
 
 每个事件有 (turn_id, seq)，seq 从 1 开始。页面刷新后按 seq 重放，SSE 断线重连用 Last-Event-ID 续传。
 终态事件是 done 或 error：一个会话最近一轮没有终态事件，说明它还在跑，或者服务重启时被中断了。

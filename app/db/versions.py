@@ -1,4 +1,4 @@
-"""CAD 版本的 PostgreSQL 仓库（表 cad_versions，docs/agent-chat-redesign.md 4.4）。
+"""CAD 版本的 PostgreSQL 仓库（表 cad_versions）。
 
 一个会话的版本号从 1 递增，同一时刻只有一个当前版本（部分唯一索引保证）。
 分配版本号和切换当前版本都在一个事务里先锁住会话行，所以并发时不会拿到相同版本号，也不会出现两个当前版本。
