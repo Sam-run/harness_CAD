@@ -33,6 +33,24 @@ for _line in (ROOT / ".env").read_text(encoding="utf-8").splitlines():
     if _k in ("KIMI_BASE_URL", "KIMI_MODEL", "KIMI_API_KEY", "LLM_PROVIDER"):
         os.environ.setdefault(_k, _v.strip())
 
+# 本地调试：存在本地模型配置时覆盖上面的 KIMI_*，与 scripts/local-app.sh 的做法一致。
+# 配置文件在仓库之外；不想用时删除或改名它。只按行解析，不 source，密钥不打印。
+_LOCAL_LLM_ENV = Path.home() / ".config/harness_cad/local-llm.env"
+if _LOCAL_LLM_ENV.is_file():
+    _local: dict[str, str] = {}
+    for _line in _LOCAL_LLM_ENV.read_text(encoding="utf-8").splitlines():
+        _k, _, _v = _line.partition("=")
+        _local[_k.strip()] = _v.strip()
+    for _src, _dst in (
+        ("LOCAL_LLM_BASE_URL", "KIMI_BASE_URL"),
+        ("LOCAL_LLM_MODEL", "KIMI_MODEL"),
+        ("LOCAL_LLM_API_KEY", "KIMI_API_KEY"),
+    ):
+        if not _local.get(_src):
+            raise SystemExit(f"{_LOCAL_LLM_ENV} 缺少 {_src}")
+        os.environ[_dst] = _local[_src]
+    print(f"本地调试：模型走本地服务 {os.environ['KIMI_BASE_URL']}，模型 {os.environ['KIMI_MODEL']}", file=sys.stderr)
+
 from app.agent import prompt as prompt_module
 from app.agent.measure import measurement_text
 from app.agent.runner import build_agent, run_turn
