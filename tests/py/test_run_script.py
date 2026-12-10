@@ -21,6 +21,12 @@ def test_已验证的代码跑通并导出四种格式(fc, path):
     for name in ("model.FCStd", "model.step", "model.stl", "model.glb", "preview_front.png", "preview_iso.png", "result.json"):
         assert (out / name).stat().st_size > 0, name
     assert zipfile.is_zipfile(out / "model.FCStd")
+    # GUI 打开时靠 GuiDocument.xml 里的相机框住模型，缺了会停在几毫米的默认视野，整屏空白
+    assert result["exports"]["FCStd"]["camera"] is True, result["exports"]["FCStd"]
+    with zipfile.ZipFile(out / "model.FCStd") as z:
+        assert z.testzip() is None
+        gui = z.read("GuiDocument.xml").decode("utf-8")
+    assert "OrthographicCamera" in gui and "height " in gui
     assert json.loads((out / "result.json").read_text(encoding="utf-8"))["ok"] is True
     # 没有给原图剪影时，重合度跳过且不进入对外字段
     assert "iou" not in result.get("silhouette", {})

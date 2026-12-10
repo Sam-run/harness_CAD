@@ -291,6 +291,66 @@ def _part_report(shape, tight_bbox) -> dict:
 
 
 
+# FreeCAD 标准等轴测视图的相机朝向（x, y, z, w），取自 View3DInventorViewer::viewIsometric
+ISO_ORIENTATION = (0.424253, 0.17592, 0.339851, 0.820473)
+
+
+def _gui_document_xml(H) -> str | None:
+    """生成 GuiDocument.xml：只带一个把所有零件框进视口的等轴测相机，没有零件时返回 None。
+
+    脚本在无界面的 freecadcmd 里导出，saveAs 写不出 GuiDocument.xml。GUI 打开没有相机的文件时视野停在默认的几毫米，
+    户型这种十几米的模型会整屏空白。这里手工补一份，视图提供者（颜色、显隐）不写，让 GUI 按默认值创建。
+    """
+    import FreeCAD
+    import Part
+
+    shapes = [shape for shape, _ in H.PARTS.values()]
+    if not shapes:
+        return None
+    box = Part.makeCompound(shapes).BoundBox
+    # 正交相机的 height 取包围盒对角线再放大一点：任何朝向、任何窗口宽高比下整个模型都放得进去
+    diagonal = max(box.DiagonalLength, 1.0)
+    rotation = FreeCAD.Rotation(*ISO_ORIENTATION)
+    back = rotation.multVec(FreeCAD.Vector(0, 0, 1))  # 相机沿自身 -Z 看，后方向就是 +Z 在世界里的方向
+    center = box.Center
+    position = center + back * diagonal
+    settings = (
+        "OrthographicCamera {\n"
+        "  viewportMapping ADJUST_CAMERA\n"
+        f"  position {position.x:.6g} {position.y:.6g} {position.z:.6g}\n"
+        f"  orientation {ISO_ORIENTATION[0]:.8g} {ISO_ORIENTATION[1]:.8g} {ISO_ORIENTATION[2]:.8g}  {ISO_ORIENTATION[3]:.8g}\n"
+        f"  nearDistance {-diagonal:.6g}\n"
+        f"  farDistance {2 * diagonal:.6g}\n"
+        "  aspectRatio 1\n"
+        f"  focalDistance {diagonal:.6g}\n"
+        f"  height {diagonal * 1.1:.6g}\n"
+        "\n}\n"
+    )
+    escaped = settings.replace("\n", "&#10;")
+    return (
+        "<?xml version='1.0' encoding='utf-8'?>\n"
+        '<Document SchemaVersion="1">\n'
+        '    <ViewProviderData Count="0">\n'
+        "    </ViewProviderData>\n"
+        f'    <Camera settings="{escaped}"/>\n'
+        "</Document>\n"
+    )
+
+
+def _add_gui_document(path: Path, H) -> bool:
+    """往已保存的 FCStd（zip）里追加 GuiDocument.xml。返回是否写入。"""
+    import zipfile
+
+    xml = _gui_document_xml(H)
+    if xml is None:
+        return False
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+        if "GuiDocument.xml" in z.namelist():
+            return False
+        z.writestr("GuiDocument.xml", xml)
+    return True
+
+
 def _export_all(H, out: Path, result: dict) -> None:
     """导出 FCStd、STEP、STL、GLB 四种格式，并各自读回核对。单个格式失败只记录，不影响其他格式和建模结果。"""
     import FreeCAD
@@ -326,7 +386,15 @@ def _export_all(H, out: Path, result: dict) -> None:
             names = z.namelist()
             xml = z.read("Document.xml").decode("utf-8", "replace") if "Document.xml" in names else ""
         found = sum(1 for n in H.PARTS if f'name="{n}"' in xml)
-        return {"ok": found == len(H.PARTS), "bytes": path.stat().st_size, "objects": found}
+        info = {"ok": found == len(H.PARTS), "bytes": 0, "objects": found}
+        # 补相机：失败只记录，不让整个 FCStd 导出算失败，文件本身仍然完整可用
+        try:
+            info["camera"] = _add_gui_document(path, H)
+        except Exception as exc:  # noqa: BLE001
+            info["camera"] = False
+            info["camera_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        info["bytes"] = path.stat().st_size
+        return info
 
     def do_step():
         path = out / "model.step"
