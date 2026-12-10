@@ -1,4 +1,4 @@
-"""系统提示词。来源是 scratch/codegen_spike/spike_agent.py 的 SYSTEM，已在耳机线稿上验证。"""
+"""系统提示词。已在耳机线稿上验证。"""
 
 from __future__ import annotations
 
