@@ -1,20 +1,21 @@
-"""对话历史的图片处理（文档 4.1、4.4）。
+"""对话历史的图片处理。
 
 工具返回里的预览图每次约几十 KB，多轮后会撑爆输入，也会让落库的历史越来越大。两处处理：
-* ProcessHistory 处理器：每次请求模型前，只保留最近一次工具返回里的预览图，更早的换成占位文字；
-* 落库前：历史里所有预览图都换成占位，只保留用户上传的原图（后续追问还要参照它）。
+* ProcessHistory 处理器：每次请求模型前，只保留最近一次工具返回里的预览图，更早的换成占位文字（只作用于本轮内）；
+* 落库前：丢掉所有 run_freecad 的调用、返回和预览图，只留用户消息（含上传的原图，后续追问还要参照它）和模型说过的话。
 """
 
 from __future__ import annotations
 
 import dataclasses
-import json
 from typing import Any
 
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -22,7 +23,6 @@ from pydantic_ai.messages import (
 
 PREVIEW_MARK = "预览图"
 PLACEHOLDER = "（较早一次运行的预览图已省略）"
-CODE_PLACEHOLDER = "（这一版的代码已省略，当前版本的完整代码见系统提示）"
 TOOL_NAME = "run_freecad"
 
 
@@ -33,6 +33,11 @@ def _is_preview_part(part: Any) -> bool:
         and isinstance(part.content, list)
         and any(isinstance(x, str) and x.startswith(PREVIEW_MARK) for x in part.content)
     )
+
+
+def _is_blanked_preview(part: Any) -> bool:
+    """已经被 keep_latest_preview 换成占位文字的预览。run.all_messages() 里的旧预览就是这个样子。"""
+    return isinstance(part, UserPromptPart) and part.content == [PLACEHOLDER]
 
 
 def _blank(part: Any) -> Any:
@@ -54,40 +59,50 @@ def keep_latest_preview(messages: list[ModelMessage]) -> list[ModelMessage]:
     return out
 
 
-def _blank_code(part: Any) -> Any:
-    """run_freecad 调用里的 code 参数换成占位。参数可能是 JSON 字符串或字典。"""
-    if not (isinstance(part, ToolCallPart) and part.tool_name == TOOL_NAME):
-        return part
-    args = part.args
-    if isinstance(args, str):
-        try:
-            decoded = json.loads(args)
-        except ValueError:
-            return part
-        if isinstance(decoded, dict) and "code" in decoded:
-            return dataclasses.replace(part, args=json.dumps({**decoded, "code": CODE_PLACEHOLDER}, ensure_ascii=False))
-        return part
-    if isinstance(args, dict) and "code" in args:
-        return dataclasses.replace(part, args={**args, "code": CODE_PLACEHOLDER})
-    return part
+def _drop_run_freecad(message: ModelMessage, call_ids: set[str]) -> ModelMessage | None:
+    """去掉一条消息里属于 run_freecad 的部分（调用、返回、重试提示、预览图）。去完没有内容就返回 None。
+
+    调用和它的返回必须一起走：只剩调用没有返回，或只剩返回没有调用，接口都会拒绝。
+    """
+    if isinstance(message, ModelRequest):
+        kept = [
+            p
+            for p in message.parts
+            if not (
+                _is_preview_part(p)
+                or _is_blanked_preview(p)
+                or (isinstance(p, (ToolReturnPart, RetryPromptPart)) and (p.tool_name == TOOL_NAME or p.tool_call_id in call_ids))
+            )
+        ]
+        return dataclasses.replace(message, parts=kept) if kept else None  # type: ignore[type-var]
+    if isinstance(message, ModelResponse):
+        kept = [p for p in message.parts if not (isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME)]
+        # 只剩思考内容的回复没有可留的东西
+        return dataclasses.replace(message, parts=kept) if any(not isinstance(p, ThinkingPart) for p in kept) else None  # type: ignore[type-var]
+    return message
 
 
 def strip_for_storage(messages: list[ModelMessage]) -> list[ModelMessage]:
     """落库用，三件事：
 
-    * 所有预览图换成占位（用户上传的原图不动）；
+    * 丢掉所有 run_freecad 的调用、返回和预览图，只留用户消息（含用户上传的原图）和模型说过的话。
+      留着旧调用有两个坏处：模型会照抄历史里自己的调用参数（连被省略的代码占位符也抄，提交一份空代码白白浪费一次运行），
+      也会沿用历史里最近的一份代码，而不是系统提示里注入的当前版本代码，用户把版本回退后追问就不会基于旧版。
+      当前版本的代码、零件和变化清单由系统提示提供，不依赖历史；
     * 清掉每条请求上携带的 instructions：它含当前版本的完整代码，pydantic-ai 会写进每条 ModelRequest，不清的话每次请求都存一份；
-    * run_freecad 调用里的 code 参数换成占位。否则下一轮历史里留着模型以前提交过的各版代码，
-      模型会沿用历史里最近的一份，而不是系统提示里注入的当前版本代码，用户把版本回退到旧版后追问就不会基于旧版（实测过）。
-      本轮内模型自己刚提交的代码在落库之前不受影响，只影响下一轮开始时读到的历史。
+    * 丢掉调用后，相邻的几条模型回复合成一条，免得出现连续的助手消息。
+    本轮内模型自己刚做的调用在落库之前不受影响，只影响下一轮开始时读到的历史。幂等：对已经处理过的历史再处理一次结果不变。
     """
+    call_ids = {p.tool_call_id for m in messages if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME}
     out: list[ModelMessage] = []
     for m in messages:
+        m = _drop_run_freecad(m, call_ids)  # type: ignore[assignment]
+        if m is None:
+            continue
         if isinstance(m, ModelRequest):
-            parts = [_blank(p) for p in m.parts] if _has_preview(m) else m.parts
-            m = dataclasses.replace(m, parts=parts, instructions=None)  # type: ignore[type-var]
-        elif isinstance(m, ModelResponse) and any(isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME for p in m.parts):
-            m = dataclasses.replace(m, parts=[_blank_code(p) for p in m.parts])  # type: ignore[type-var]
+            m = dataclasses.replace(m, instructions=None)  # type: ignore[type-var]
+        if out and isinstance(m, ModelResponse) and isinstance(out[-1], ModelResponse):
+            m = dataclasses.replace(m, parts=[*out.pop().parts, *m.parts])  # type: ignore[attr-defined]
         out.append(m)
     return out
 

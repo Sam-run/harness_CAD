@@ -1,6 +1,6 @@
-"""一轮对话（文档 4.1）：加载历史、注入当前版本代码、运行 agent、把 pydantic-ai 事件转成页面事件、返回新历史。
+"""一轮对话：加载历史、注入当前版本代码、运行 agent、把 pydantic-ai 事件转成页面事件、返回新历史。
 
-不碰数据库和节点：历史、当前版本、Backend 都由调用方（T4 的接口层）传入。
+不碰数据库和节点：历史、当前版本、Backend 都由调用方（接口层）传入。
 """
 
 from __future__ import annotations
@@ -31,7 +31,9 @@ from app.agent.tools import Backend, ModelCodeFailed, TurnDeps, run_freecad
 from app.llm.client import to_llm_error
 from app.llm.errors import LLMError
 
-REQUEST_LIMIT = 20
+# N 次运行至少要 N+1 次模型请求（每次运行一次调用，最后一次收尾）。多出来的是余量：
+# 工具参数不合格时的重试、次数用完后模型又去调用工具被拒绝，这些都占请求但不占运行次数。跟着运行次数走，免得只改一边。
+REQUEST_LIMIT = MAX_RUNS_PER_TURN * 3
 MAX_TOKENS = 12000
 
 
@@ -42,12 +44,13 @@ def build_agent() -> Agent[TurnDeps, str]:
 
 
 def history_to_json(messages: list[ModelMessage]) -> str:
-    """落库用：预览图换成占位，只留用户上传的原图（文档 4.4）。"""
+    """落库用：丢掉 run_freecad 的调用、返回和预览图，只留用户消息（含上传的原图）和模型说过的话。"""
     return ModelMessagesTypeAdapter.dump_json(strip_for_storage(messages)).decode("utf-8")
 
 
 def history_from_json(text: str) -> list[ModelMessage]:
-    return ModelMessagesTypeAdapter.validate_json(text)
+    # 再清一遍：库里早先保存的会话还带着旧的 run_freecad 调用和返回，读出来也要去掉。对新格式的历史是空操作
+    return strip_for_storage(ModelMessagesTypeAdapter.validate_json(text))
 
 
 @dataclass
