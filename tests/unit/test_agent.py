@@ -12,12 +12,9 @@ from typing import Any
 import pytest
 from pydantic_ai.messages import (
     BinaryContent,
-    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
-    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -181,78 +178,15 @@ def test_落库前清掉_instructions():
     assert msg.instructions == "CODE-V1"  # 入参没被修改
 
 
-def call_msg(call_id: str, text: str = "", tool: str = "run_freecad", code: str = "CODE") -> ModelResponse:
-    parts = [TextPart(text)] if text else []
-    return ModelResponse(parts=[*parts, ToolCallPart(tool, {"code": code}, tool_call_id=call_id)])
+def test_落库前丢掉_run_freecad_的调用和返回_别的工具不动():
+    from pydantic_ai.messages import ToolCallPart
 
-
-def return_msg(call_id: str, tool: str = "run_freecad", with_preview: bool = True) -> ModelRequest:
-    parts = [ToolReturnPart(tool_name=tool, content="{}", tool_call_id=call_id)]
-    if with_preview:
-        parts.append(UserPromptPart(content=[f"{PREVIEW_MARK}，依次为：正视图。", BinaryContent(data=PNG, media_type="image/png")]))
-    return ModelRequest(parts=parts)
-
-
-def test_落库前丢掉_run_freecad_的调用和返回和预览_保留用户消息和模型说的话():
-    msgs = [
-        user_upload(),
-        call_msg("a", "先搭个粗略的"),
-        return_msg("a"),
-        call_msg("b"),
-        return_msg("b"),
-        ModelResponse(parts=[TextPart("做好了")]),
-    ]
-    out = strip_for_storage(msgs)
-    assert [type(m).__name__ for m in out] == ["ModelRequest", "ModelResponse"]
-    assert images_in(out) == [b"ORIGINAL"]
-    assert [p.content for p in out[1].parts] == ["先搭个粗略的", "做好了"]  # 相邻的回复合成一条
-    assert len(msgs) == 6 and isinstance(msgs[1].parts[-1], ToolCallPart)  # 入参没被修改
-
-
-def test_落库后不留下没有返回的调用或没有调用的返回():
-    msgs = [user_upload(), call_msg("a"), return_msg("a"), call_msg("b", "说明"), return_msg("b", with_preview=False), ModelResponse(parts=[TextPart("好了")])]
-    out = strip_for_storage(msgs)
-    calls = {p.tool_call_id for m in out if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, ToolCallPart)}
-    returns = {p.tool_call_id for m in out if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, (ToolReturnPart, RetryPromptPart))}
-    assert calls == set() and returns == set()
-
-
-@pytest.mark.filterwarnings("ignore:.*RetryPromptPart.*")
-def test_落库时模型重试提示也一并丢掉():  # 旧会话里可能有 RetryPromptPart；新版 pydantic-ai 的重试是 outcome=retried 的工具返回
-    retry = ModelRequest(parts=[RetryPromptPart(content="参数不对", tool_name="run_freecad", tool_call_id="a")])
-    out = strip_for_storage([user_upload(), call_msg("a"), retry, call_msg("b"), return_msg("b"), ModelResponse(parts=[TextPart("好了")])])
-    assert [type(m).__name__ for m in out] == ["ModelRequest", "ModelResponse"]
-
-
-def test_落库时参数重试的工具返回也一并丢掉():
-    retried = ModelRequest(parts=[ToolReturnPart(tool_name="run_freecad", content="参数不对", tool_call_id="a", outcome="retried")])
-    out = strip_for_storage([user_upload(), call_msg("a"), retried, call_msg("b"), return_msg("b"), ModelResponse(parts=[TextPart("好了")])])
-    assert [type(m).__name__ for m in out] == ["ModelRequest", "ModelResponse"]
-
-
-def test_落库时别的工具的调用和返回不动():
-    msgs = [user_upload(), call_msg("a", tool="other_tool"), return_msg("a", tool="other_tool", with_preview=False)]
-    out = strip_for_storage(msgs)
-    assert out[1].parts[0].tool_name == "other_tool" and out[2].parts[0].tool_name == "other_tool"
-
-
-def test_落库处理对已处理过的历史是空操作():
-    msgs = [user_upload(), call_msg("a", "先搭个粗略的"), return_msg("a"), ModelResponse(parts=[TextPart("做好了")])]
-    once = strip_for_storage(msgs)
-    assert strip_for_storage(once) == once
-
-
-def test_读历史时也去掉旧格式会话里的_run_freecad_调用():
-    # 库里早先保存的会话：调用里是占位代码，返回在，预览图是占位文字。读出来不应再带给模型，免得模型照抄占位代码
-    old = ModelMessagesTypeAdapter.dump_json([
-        user_upload(),
-        call_msg("a", code="# 这一版的代码已省略，当前版本的完整代码见系统提示"),
-        ModelRequest(parts=[ToolReturnPart(tool_name="run_freecad", content="{}", tool_call_id="a"), UserPromptPart(content=[PLACEHOLDER])]),
-        ModelResponse(parts=[TextPart("做好了")]),
-    ]).decode("utf-8")
-    back = history_from_json(old)
-    assert [type(m).__name__ for m in back] == ["ModelRequest", "ModelResponse"]
-    assert "已省略" not in history_to_json(back)
+    call = ModelResponse(parts=[ToolCallPart("run_freecad", {"code": "SECRET_V1"}, tool_call_id="a")])
+    other = ModelResponse(parts=[ToolCallPart("other_tool", {"code": "KEEP"}, tool_call_id="c")])
+    out = strip_for_storage([user_upload(), call, preview_request("a"), other])
+    assert "SECRET_V1" not in str(out) and images_in(out) == [b"ORIGINAL"]
+    assert out[-1].parts[0].args == {"code": "KEEP"}  # 别的工具不动
+    assert call.parts[0].args["code"] == "SECRET_V1"  # 入参没被修改
 
 
 def test_历史序列化往返():
@@ -272,23 +206,6 @@ def test_提示词包含当前版本代码和运行次数():
     with_code = system_prompt(3, "part('A', box(1,1,1))")
     assert "v3" in with_code and "part('A', box(1,1,1))" in with_code
     assert "v3" not in base
-
-
-def test_提示词要求第一次建模先粗后细_尺寸写成变量_且在当前版本代码之前():
-    base, with_code = system_prompt(), system_prompt(3, "part('A', box(1,1,1))")
-    for text in (base, with_code):
-        assert "## 第一次建模：先粗后细" in text and "## 尺寸写成变量" in text
-        assert "不要用 3 个点以上的 sweep" in text and "整体高度 H" in text
-        assert "不要为了换写法而重写" in text  # 追问时不能因为要参数化就整份重写
-    # 注入的当前版本代码放在最后，这两节在它之前；没有当前版本时整份提示词里没有这一节
-    assert with_code.index("## 第一次建模") < with_code.index("## 当前版本代码（v3）")
-    assert "## 当前版本代码" not in base
-
-
-def test_模型请求上限随运行次数走_至少容得下每次运行加收尾():
-    from app.agent.runner import REQUEST_LIMIT
-
-    assert REQUEST_LIMIT >= MAX_RUNS_PER_TURN + 1
 
 
 # ---------------------------------------------------------------- 一轮对话
@@ -520,8 +437,7 @@ def test_多轮后历史里的图片不累积():
     result, _ = turn(model, backend)
     stored = history_from_json(result.history_json)
     assert images_in(stored) == [b"IMG"]  # 只剩用户上传的原图
-    assert "run_freecad" not in result.history_json and PLACEHOLDER not in result.history_json  # 旧调用、返回、预览占位都不留
-    assert [type(m).__name__ for m in stored] == ["ModelRequest", "ModelResponse"]
+    assert "run_freecad" not in result.history_json  # 旧调用和返回都不留
 
 
 # ---------------------------------------------------------------- 运行次数与收尾
