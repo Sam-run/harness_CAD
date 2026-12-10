@@ -14,6 +14,8 @@ HTTPException 时不会带上它，而第一次请求（列表或新建会话）
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -22,7 +24,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
 
 from app.config import Settings, get_settings
-from app.db.sessions import SessionRepository
+from app.db.sessions import ReadAnySessionRepository, SessionRepository
 from app.sandbox.ssh import NodeTarget
 
 # 会话 ID 与 app/db/sessions.py 的 new_session_id() 格式一致。pydantic 使用 Rust 正则，$ 只匹配串尾。
@@ -36,6 +38,13 @@ MAX_IMAGES = 6
 OWNER_COOKIE = "aicad_owner"
 OWNER_ID_PATTERN = re.compile(r"own-[0-9a-f]{32}")
 OWNER_COOKIE_MAX_AGE_S = 365 * 24 * 3600
+
+# 历史记录页（/?history）登录后写入的 cookie。值由口令派生（history_token），不是口令本身。
+HISTORY_COOKIE = "aicad_history"
+HISTORY_COOKIE_MAX_AGE_S = 7 * 24 * 3600
+_HISTORY_TOKEN_SALT = b"aicad-history-v1"
+# 历史记录查看者只在这些请求方法下绕过 owner 过滤，写操作仍然只能作用于自己的会话。
+_READ_METHODS = frozenset({"GET", "HEAD"})
 
 SessionId = Annotated[
     str,
@@ -106,11 +115,37 @@ def get_owner_id(request: Request, response: Response) -> str:
     return owner_id
 
 
+def history_passcode(settings: Settings) -> str:
+    """历史记录页的口令（环境变量 HISTORY_PASSCODE），去掉首尾空白。为空表示这个功能关闭。"""
+    return settings.history_passcode.get_secret_value().strip()
+
+
+def history_token(passcode: str) -> str:
+    """登录成功后写进 cookie 的值。由口令派生，cookie 里不出现口令；改口令后旧 cookie 自动失效。"""
+    return hmac.new(passcode.encode(), _HISTORY_TOKEN_SALT, hashlib.sha256).hexdigest()
+
+
+def is_history_viewer(request: Request) -> bool:
+    """请求带着有效的历史记录 cookie。口令没有配置时一律为 False。"""
+    passcode = history_passcode(resolve_settings(request.app))
+    if not passcode:
+        return False
+    given = request.cookies.get(HISTORY_COOKIE, "")
+    return hmac.compare_digest(given.encode(), history_token(passcode).encode())
+
+
 def get_sessions(
+    request: Request,
     pool: Annotated[Any, Depends(require_pool)],
     owner_id: Annotated[str, Depends(get_owner_id)],
 ) -> SessionRepository:
-    """当前使用者的会话仓库，建立在连接池上。测试可以用 dependency_overrides 替换。"""
+    """当前使用者的会话仓库，建立在连接池上。测试可以用 dependency_overrides 替换。
+
+    历史记录查看者发出的 GET/HEAD 请求换成 ReadAnySessionRepository：能读任何人的会话，包括已删除的，
+    用于只读查看。其他请求方法仍按 owner 过滤，所以查看者不能给别人的会话发消息、删除或切换版本。
+    """
+    if request.method in _READ_METHODS and is_history_viewer(request):
+        return ReadAnySessionRepository(pool, owner_id)
     return SessionRepository(pool, owner_id)
 
 # 路由参数用的依赖别名。写成 Annotated 而不是默认值，符合 FastAPI 的写法，也避开 B008。
@@ -139,8 +174,12 @@ def node_data_root() -> str:
 
 
 async def require_active_session(repo: SessionRepository, session_id: str) -> dict[str, Any]:
-    """返回未删除的会话。不存在或已软删除时返回 404。"""
+    """返回未删除的会话。不存在或已软删除时返回 404。
+
+    仓库的 include_deleted 为 True 时（历史记录只读查看），已删除的会话也返回。
+    """
     session = await repo.get(session_id)
-    if session is None or session.get("deleted_at") is not None:
+    deleted_hidden = session is not None and session.get("deleted_at") is not None and not getattr(repo, "include_deleted", False)
+    if session is None or deleted_hidden:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND_MESSAGE)
     return session

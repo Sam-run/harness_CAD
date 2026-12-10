@@ -46,4 +46,6 @@ def test_only_agreed_routes_are_registered() -> None:
         ("GET", "/api/sessions/{session_id}/versions/{version}"),
         ("POST", "/api/sessions/{session_id}/versions/{version}/restore"),
         ("GET", "/api/sessions/{session_id}/versions/{version}/files/{fmt}"),
+        ("POST", "/api/history/login"),
+        ("GET", "/api/history/sessions"),
     }

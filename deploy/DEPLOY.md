@@ -36,6 +36,15 @@ chown harnesscad:harnesscad /etc/harness_cad/app.env
 # 编辑 app.env，填入真实值。PG 密码从本机 cloud.env 复制，不要写进 Git。
 ```
 
+历史记录页 `/?history` 用 `HISTORY_PASSCODE` 校验口令。自动部署不会改 app.env，要开启这个页面，需要在服务器上手动加一行再重启：
+
+```sh
+sudo sh -c 'echo "HISTORY_PASSCODE=<口令>" >> /etc/harness_cad/app.env'
+sudo systemctl restart cad-agent2agent
+```
+
+不设置时页面返回 404。登录失败次数有限制（同一 IP 10 分钟 5 次，全站 24 小时 50 次），计数在进程内存里，重启服务后清零。
+
 ## 四、启动应用
 
 ```sh

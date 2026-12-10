@@ -26,6 +26,8 @@ RETURNING {_SESSION_COLUMNS}
 """
 
 _GET_SQL = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE id = $1 AND owner_id = $2"
+# 历史记录只读查看：不按 owner 过滤
+_GET_ANY_SQL = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE id = $1"
 
 _LIST_SQL = f"""
 SELECT {_SESSION_COLUMNS} FROM sessions
@@ -79,6 +81,9 @@ def _message(row: Any) -> dict[str, Any]:
 
 class SessionRepository:
     """会话仓库。db 是 asyncpg 连接池或连接，owner_id 是当前使用者的 ID。"""
+
+    # 为 True 时 require_active_session 放行已软删除的会话（见 ReadAnySessionRepository）
+    include_deleted = False
 
     def __init__(self, db: Database, owner_id: str) -> None:
         self._db = db
@@ -139,3 +144,50 @@ class SessionRepository:
         """返回会话的全部对话记录，按写入顺序排列。"""
         rows = await self._db.fetch(_LIST_MESSAGES_SQL, session_id)
         return [_message(row) for row in rows]
+
+
+_READ_ONLY_MESSAGE = "历史记录查看是只读的"
+
+
+class ReadOnlySessionError(PermissionError):
+    """历史记录只读查看时调用了写方法。正常路由不会走到这里，出现说明有 GET 路由在写数据。"""
+
+
+class ReadAnySessionRepository(SessionRepository):
+    """历史记录只读查看用的仓库（app/api/deps.py 的 get_sessions 只在 GET/HEAD 请求里给出它）。
+
+    get 不按 owner 过滤，已软删除的会话也返回（include_deleted）。list_sessions 仍是当前 owner 自己的会话，
+    页面顶部的会话下拉用它。写方法一律拒绝。
+    """
+
+    include_deleted = True
+
+    async def get(self, session_id: str) -> dict[str, Any] | None:
+        row = await self._db.fetchrow(_GET_ANY_SQL, session_id)
+        return None if row is None else _session(row)
+
+    async def create(self, *, title: str = "", sandbox_tool: str | None = None) -> dict[str, Any]:
+        raise ReadOnlySessionError(_READ_ONLY_MESSAGE)
+
+    async def mark_deleted(self, session_id: str) -> bool:
+        raise ReadOnlySessionError(_READ_ONLY_MESSAGE)
+
+    async def update_sandbox(
+        self,
+        session_id: str,
+        *,
+        sandbox_id: str | None,
+        sandbox_state: str | None,
+    ) -> dict[str, Any] | None:
+        raise ReadOnlySessionError(_READ_ONLY_MESSAGE)
+
+    async def append_message(
+        self,
+        session_id: str,
+        *,
+        role: str,
+        content: str,
+        tool_calls: list[Any] | None = None,
+        attachment_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        raise ReadOnlySessionError(_READ_ONLY_MESSAGE)

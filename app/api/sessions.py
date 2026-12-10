@@ -57,6 +57,8 @@ class SessionDetail(SessionOut):
     """
 
     messages: list[MessageOut]
+    # 只有历史记录只读查看能读到已删除的会话，此时为删除时间；其他情况为 None
+    deleted_at: datetime | None = None
     versions: list[dict[str, Any]] = []
     current_version: int | None = None
     active_turn: str | None = None
@@ -87,7 +89,10 @@ async def get_session(
     repo: SessionRepo,
     pool: PoolDep,
 ) -> dict[str, Any]:
-    """返回会话和全部对话记录。会话不存在或已删除时返回 404。"""
+    """返回会话和全部对话记录。会话不存在或已删除时返回 404。
+
+    历史记录查看者（见 app/api/history.py）可以读任何人的会话，包括已删除的，此时 deleted_at 是删除时间。
+    """
     session = await require_active_session(repo, session_id)
     messages = await repo.list_messages(session_id)
     versions = await VersionRepository(pool).list(session_id)

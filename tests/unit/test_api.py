@@ -328,6 +328,8 @@ def test_startup_registers_only_the_agreed_routes(harness: Harness) -> None:
         ("GET", "/api/sessions/{session_id}/versions/{version}"),
         ("POST", "/api/sessions/{session_id}/versions/{version}/restore"),
         ("GET", "/api/sessions/{session_id}/versions/{version}/files/{fmt}"),
+        ("POST", "/api/history/login"),
+        ("GET", "/api/history/sessions"),
     }
 
 

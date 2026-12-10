@@ -36,6 +36,7 @@ SECRET_FIELDS: tuple[str, ...] = (
     "cos_secret_key",
     "cls_secret_id",
     "cls_secret_key",
+    "history_passcode",
 )
 
 # Environment variable that sets each required field whose name is not the field name in upper case.
@@ -101,6 +102,10 @@ class Settings(BaseSettings):
     cls_topic_id: str = ""
     cls_secret_id: SecretStr = SecretStr("")
     cls_secret_key: SecretStr = SecretStr("")
+
+    # 历史记录页（/?history）的口令，例如 0047。为空时历史记录页和 /api/history 接口都返回 404。
+    # 口令只在登录接口里比对，不写日志（见 app/api/history.py）。
+    history_passcode: SecretStr = SecretStr("")
 
     # Raw value of ai_cad_thinking. Only "enabled" turns thinking on (see thinking_enabled).
     ai_cad_thinking: str = ""

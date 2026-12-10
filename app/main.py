@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent_chat, attachments, sessions
+from app.api import agent_chat, attachments, history, sessions
 from app.api.deps import (
     DB_CONNECT_FAILED_MESSAGE,
     DB_NOT_CONFIGURED_MESSAGE,
@@ -28,6 +28,7 @@ from app.api.deps import (
     DB_UNAVAILABLE_MESSAGE,
     STORAGE_NOT_CONFIGURED_MESSAGE,
     STORAGE_REQUEST_FAILED_MESSAGE,
+    history_passcode,
     resolve_settings,
 )
 from app.config import Settings
@@ -44,6 +45,9 @@ logger = logging.getLogger(__name__)
 # 单页前端，位于仓库的 web/ 目录。部署包会一起上传。
 _INDEX_HTML = Path(__file__).resolve().parent.parent / "web" / "index.html"
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "static"
+# 历史记录页（/?history），见 app/api/history.py
+_HISTORY_HTML = Path(__file__).resolve().parent.parent / "web" / "history.html"
+_NOT_FOUND_HTML = '<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><title>404</title><p>页面不存在</p></html>'
 
 LLM_FAILED_MESSAGE = "模型调用失败，请稍后重试"
 
@@ -183,8 +187,15 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def index() -> HTMLResponse:
-        """单页前端：上传图片、对话建模、版本和下载，调用本应用的 /api 接口。"""
+    def index(request: Request) -> HTMLResponse:
+        """单页前端：上传图片、对话建模、版本和下载，调用本应用的 /api 接口。
+
+        带 ?history 时返回历史记录页（web/history.html）。没有配置 HISTORY_PASSCODE 时这个页面返回 404。
+        """
+        if "history" in request.query_params:
+            if not history_passcode(resolve_settings(app)):
+                return HTMLResponse(_NOT_FOUND_HTML, status_code=404)
+            return HTMLResponse(_HISTORY_HTML.read_text(encoding="utf-8"))
         return HTMLResponse(_INDEX_HTML.read_text(encoding="utf-8"))
 
     # 3D 查看器的打包文件（web/static/viewer.js，由 web/src/viewer-entry.js 构建）。
@@ -192,5 +203,6 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(attachments.router)
     app.include_router(agent_chat.router)
+    app.include_router(history.router)
     _register_error_handlers(app)
     return app

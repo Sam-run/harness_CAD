@@ -140,6 +140,12 @@
   .composer-row { display: flex; align-items: flex-end; gap: 8px; }
   .composer textarea { flex: 1; min-width: 0; max-height: 140px; padding: 8px 0; border: 0; outline: 0; resize: none; background: transparent; line-height: 1.5; }
   .composer textarea::placeholder { color: #9aa2b2; }
+  /* 只读查看（从历史记录页打开）时代替输入框 */
+  .ro-bar { display: flex; align-items: center; gap: 10px; margin: 12px 16px 16px; padding: 10px 12px; border: 1px dashed #d5dae4; border-radius: 12px; background: var(--stage); color: var(--ink-2); font-size: 13px; }
+  .ro-tag { flex: none; padding: 1px 9px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); font-size: 12px; font-weight: 600; }
+  .ro-tag.del { background: var(--bad-soft); color: var(--bad); }
+  .ro-text { flex: 1; min-width: 0; }
+  .ro-bar .btn { flex: none; text-decoration: none; }
   .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: var(--ink-3); font-size: 20px; }
   .icon-btn:hover:not(:disabled) { background: var(--line-soft); color: var(--ink); }
   .icon-btn:disabled { opacity: .4; }
@@ -302,6 +308,11 @@
         <button type="submit" class="send" id="btnSend" aria-label="发送" disabled><svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-arrow-up"></use></svg></button>
       </div>
     </form>
+    <div class="ro-bar" id="roBar" hidden>
+      <span class="ro-tag" id="roTag">只读查看</span>
+      <span class="ro-text" id="roText"></span>
+      <a class="btn small" href="/?history">返回历史记录</a>
+    </div>
   </section>
 
   <section class="right" aria-label="结果">
@@ -385,6 +396,9 @@
     turn: null, localUser: null, notices: [], activity: null,
     // 已结束各轮的过程（说明文字、每次建模的代码和结果），键是这一轮最终回复的消息 ID
     process: new Map(),
+    // 从历史记录页打开（/?session=<id>&readonly=1）时为 true：不能发消息、删除或切换当前版本。
+    // title、deletedAt 取自会话详情，别人的会话不在自己的会话列表里。
+    readonly: false, title: '', deletedAt: null,
     attach: [], expanded: new Set(), refOpen: false,
     viewer: null, modelState: '', loadToken: 0, stickBottom: false, followThread: false, retryUpload: null,
   };
@@ -547,7 +561,9 @@
     for (const n of S.notices) {
       html.push(`<article class="entry ${n.kind === 'error' ? 'error' : 'note'}">${n.kind === 'error' ? `<span class="eicon">${ic('warning-circle-fill')}</span>` : ''}<div><p>${esc(n.text)}</p></div></article>`);
     }
-    if (!html.length) {
+    if (!html.length && S.readonly) {
+      html.push(`<div class="thread-empty">${ic('sparkle')}<b>${S.sessionId ? '这个会话还没有消息' : '正在读取会话…'}</b></div>`);
+    } else if (!html.length) {
       html.push(`<div class="thread-empty">${ic('sparkle')}<b>上传一张图，我来建模</b>` +
         '也可以直接描述要建的零件。建好之后可以接着说想改哪里，每次修改都会保存成一个版本。</div>');
     }
@@ -627,9 +643,11 @@
     const chips = S.versions.map((v) => `<button type="button" class="vchip" data-version="${v.version}" aria-pressed="${v.version === S.viewing}">v${v.version}${v.is_current ? '<i title="当前版本"></i>' : ''}</button>`).join('');
     const viewing = versionOf(S.viewing);
     let tail = '';
-    if (viewing && !viewing.is_current) {
+    if (viewing && !viewing.is_current && S.readonly) {
+      tail = '<span class="vbar-note">正在查看旧版本</span>';
+    } else if (viewing && !viewing.is_current) {
       tail = `<span class="vbar-note">正在查看旧版本</span><button type="button" class="btn small" data-restore="${viewing.version}" ${running() ? 'disabled' : ''}>设为当前</button>`;
-    } else if (viewing) tail = '<span class="vbar-note">当前版本，追问会基于它修改</span>';
+    } else if (viewing) tail = `<span class="vbar-note">${S.readonly ? '当前版本' : '当前版本，追问会基于它修改'}</span>`;
     bar.innerHTML = chips + tail;
   }
 
@@ -646,7 +664,7 @@
   function renderRight() {
     const version = versionOf(S.viewing);
     const current = S.sessions.find((s) => s.id === S.sessionId);
-    $('rTitle').textContent = (current && current.title) || '新会话';
+    $('rTitle').textContent = (current && current.title) || S.title || '新会话';
     $('rDesc').textContent = version ? `v${version.version} · ${Object.keys(version.parts || {}).length} 个零件` : '';
     const status = $('rStatus');
     status.hidden = !running();
@@ -654,7 +672,7 @@
 
     const ready = S.modelState === 'ready';
     $('stageEmpty').hidden = ready;
-    let hint = '上传一张图，我来建模';
+    let hint = S.readonly ? '这个会话没有生成模型。' : '上传一张图，我来建模';
     if (version) hint = S.modelState === 'failed' ? '这个版本没有可预览的模型。' : '正在加载模型…';
     else if (running()) hint = '正在建模，第一个版本生成后会显示在这里。';
     $('stageEmptyText').textContent = hint;
@@ -694,7 +712,7 @@
 
   function renderSessions() {
     const current = S.sessions.find((s) => s.id === S.sessionId);
-    $('sessTitle').textContent = (current && current.title) || '新会话';
+    $('sessTitle').textContent = (current && current.title) || S.title || '新会话';
     const items = S.sessions.map((s) => `<div class="pop-row"><button type="button" class="pop-item" data-session="${esc(s.id)}" aria-current="${s.id === S.sessionId}">` +
       `<b>${esc(s.title || '未命名会话')}</b><small>${esc(fmtTime(toTime(s.created_at)))}</small><small class="tail" title="${esc(s.id)}">…${esc(String(s.id).slice(-4))}</small></button>` +
       `<button type="button" class="pop-del" data-del="${esc(s.id)}" title="删除会话" aria-label="删除会话">${ic('trash')}</button></div>`);
@@ -724,12 +742,27 @@
     if (slot) slot.textContent = message;
   }
 
+  // 只读查看：输入框换成提示条，顶部会话下拉不可用（里面有新建和删除）
+  function renderReadonly() {
+    $('composer').hidden = S.readonly;
+    $('roBar').hidden = !S.readonly;
+    $('btnSessions').disabled = S.readonly;
+    if (!S.readonly) return;
+    const tag = $('roTag');
+    tag.textContent = S.deletedAt ? '已删除' : '只读查看';
+    tag.classList.toggle('del', !!S.deletedAt);
+    $('roText').textContent = S.deletedAt
+      ? `这个会话已被删除（${fmtTime(toTime(S.deletedAt))}），只能查看。`
+      : '从历史记录打开的会话，只能查看，不能发消息或修改。';
+  }
+
   function renderAll() {
     renderSessions();
     renderIds();
     renderThread();
     renderRight();
     renderComposer();
+    renderReadonly();
   }
 
   // ───────────── 会话 ─────────────
@@ -740,6 +773,8 @@
   async function loadDetail() {
     const detail = await api('GET', `/api/sessions/${S.sessionId}`);
     S.messages = detail.messages;
+    S.title = detail.title || '';
+    S.deletedAt = detail.deleted_at || null;
     S.versions = detail.versions || [];
     S.currentVersion = detail.current_version;
     await loadProcess();
@@ -768,6 +803,7 @@
     Object.assign(S, {
       sessionId: null, messages: [], versions: [], currentVersion: null, viewing: null, turn: null, localUser: null,
       process: new Map(), notices: [], activity: null, attach: [], expanded: new Set(), refOpen: false, modelState: '',
+      title: '', deletedAt: null,
     });
     disposeViewer();
     $('text').value = '';
@@ -779,7 +815,10 @@
     const epoch = S.epoch;
     S.sessionId = id;
     let activeTurn = null;
-    try { activeTurn = (await loadDetail()).active_turn; } catch (error) { S.notices.push({ kind: 'error', text: `读取会话失败：${error.message}` }); }
+    try { activeTurn = (await loadDetail()).active_turn; } catch (error) {
+      const hint = S.readonly ? '。只读查看需要先在历史记录页输入口令' : '';
+      S.notices.push({ kind: 'error', text: `读取会话失败：${error.message}${hint}` });
+    }
     if (epoch !== S.epoch) return;
     S.viewing = S.currentVersion ?? (S.versions.length ? S.versions[S.versions.length - 1].version : null);
     S.stickBottom = true;
@@ -1294,6 +1333,7 @@
   });
   $('composer').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (S.readonly) return;
     if (running()) { stopTurn(); return; }
     const text = textBox.value.trim();
     if (!text && !S.attach.length) return;
@@ -1350,6 +1390,15 @@
   scheduleMeteor(true);
 
   async function init() {
+    // 历史记录页的“查看”：/?session=<id>&readonly=1。读接口靠历史记录 cookie 放行，写操作在页面上全部关掉。
+    const params = new URLSearchParams(location.search);
+    const shared = params.get('session') || '';
+    if (params.get('readonly') === '1' && /^sess-[0-9a-f]{16}$/.test(shared)) {
+      S.readonly = true;
+      renderAll();
+      await openSession(shared);
+      return;
+    }
     renderAll();
     try {
       await loadSessions();
