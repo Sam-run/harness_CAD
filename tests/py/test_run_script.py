@@ -355,3 +355,31 @@ def test_重复使用同一目录时不读到上一次的进度(fc):
     result = fc.ok("cad_run_script", code="raise ValueError('boom')", document="reuse")
     assert result["ok"] is False
     assert json.loads((out / "progress.json").read_text(encoding="utf-8"))["stage"] == "运行代码"
+
+
+# ---------------------------------------------------------------- 模型正视轮廓（给 web 侧和原图对照用）
+
+
+def test_带_profile_参数时结果里有模型的逐行轮廓(fc):
+    # 一块宽 40、高 20 的板：每一行的轮廓都是同一段 x 区间，整体宽高比 2:1
+    result = fc.ok("cad_run_script", code="part('A', box(40, 5, 20))", document="prof", profile=True)
+    assert result["ok"], result["error"]
+    prof = result["profile"]
+    assert len(prof["rows"]) == 25 and prof["overall"]["height"] == 100.0
+    assert prof["overall"]["width"] == pytest.approx(200.0, abs=2.0)  # 宽 40 / 高 20，整体高度归一化为 100，所以宽是 200
+    first, last = prof["rows"][0], prof["rows"][-1]
+    assert first["z"] > last["z"]  # 从上到下
+    assert len(first["segments_x"]) == 1 and first["segments_x"][0][0] == pytest.approx(-100.0, abs=2.0)
+    assert "profile_error" not in result
+
+
+def test_不带_profile_参数时结果里没有轮廓(fc):
+    result = fc.ok("cad_run_script", code="part('A', box(40, 5, 20))", document="noprof")
+    assert result["ok"] and "profile" not in result and "profile_error" not in result
+
+
+def test_两块分开的零件在轮廓里是两段区间(fc):
+    code = "part('L', box(10, 5, 20, center=(-30, 0, 0)))\npart('R', box(10, 5, 20, center=(30, 0, 0)))"
+    result = fc.ok("cad_run_script", code=code, document="two", profile=True)
+    mid = result["profile"]["rows"][12]["segments_x"]
+    assert len(mid) == 2 and mid[0][1] < 0 < mid[1][0]

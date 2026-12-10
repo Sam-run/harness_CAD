@@ -1,6 +1,6 @@
 """在 FreeCAD 进程里执行一份模型写的建模代码，把零件表、导出文件和预览图写到 <workdir>/<document>/。
 
-由 ops.HANDLERS 里的 cad_run_script 调用，任务参数：code、document、views、ref_mask_png（可选，base64）。
+由 ops.HANDLERS 里的 cad_run_script 调用，任务参数：code、document、views、ref_mask_png（可选，base64）、profile（可选，真则结果里带模型正视剪影的逐行轮廓 profile）。
 模型代码的失败不算任务失败：返回 ok=False 的结果字典，由 Web 端把错误交还给模型。
 """
 
@@ -338,7 +338,7 @@ def _export_all(H, out: Path, result: dict) -> None:
 
 # 和原图对齐的视角：相机在 -Y 一侧看向 +Y，屏幕向右是 +X，向上是 +Z。原图是正视线稿，所以和 front 一致。
 # 其余视角沿用线上的定义。
-def _previews(H, out: Path, views, result: dict, ref_mask: Path | None = None) -> None:
+def _previews(H, out: Path, views, result: dict, ref_mask: Path | None = None, want_profile: bool = False) -> None:
     import Part
     import ops
 
@@ -350,6 +350,15 @@ def _previews(H, out: Path, views, result: dict, ref_mask: Path | None = None) -
         vertices, facets = ops._preview_mesh(compound)
         triangles = vertices[facets]
         out.mkdir(parents=True, exist_ok=True)
+        if want_profile:
+            # 模型正视剪影的逐行轮廓，交给 web 侧和原图的轮廓比较。放在出图之前：出图失败不该让它丢掉。
+            # 单独 try：量不出来只是少一份反馈，不算预览失败
+            try:
+                import image_measure
+
+                result["profile"] = image_measure.profile_of(_model_mask(triangles))
+            except Exception as exc:  # noqa: BLE001
+                result["profile_error"] = f"{type(exc).__name__}: {exc}"
         for view in views:
             ops._render_view(triangles, ops._shade(triangles, view, False), view, out / f"preview_{view}.png", False)
         result["silhouette"] = _silhouette_match(triangles, out, ref_mask)
@@ -496,7 +505,7 @@ def run_script(workdir: Path, a: dict) -> dict:
         progress.begin("导出四种格式")
         _export_all(H, out, result)
         progress.begin("渲染预览")
-        _previews(H, out, views, result, ref_mask)
+        _previews(H, out, views, result, ref_mask, bool(a.get("profile")))
         progress.begin("完成")
     except ScriptRejected as exc:
         result["error"] = {"type": "ScriptRejected", "message": str(exc), "where": {"line": exc.line, "source": (source.splitlines()[exc.line - 1].strip() if exc.line and exc.line <= len(source.splitlines()) else "")} if exc.line else None}

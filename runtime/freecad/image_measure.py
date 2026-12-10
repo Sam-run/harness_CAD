@@ -1,4 +1,4 @@
-"""cad_measure_image：从线稿原图量出布局数字，作为文字补充给建模模型（文档 7.1、T7）。
+"""cad_measure_image：从线稿原图量出布局数字，作为文字补充给建模模型。
 
 在节点的 FreeCAD 自带 Python 里运行（有 numpy、Pillow、scipy；web 应用自己的 venv 没有，所以图像处理放在这里）。
 
@@ -9,7 +9,7 @@
 主体数不是左右两只）返回 ok 为 False 和原因，调用方据此退回到不附数字的做法，不硬量。
 
 本机试用：freecadcmd 自带的 python 运行  python image_measure.py <原图> [--mask]
---mask 表示输入已经是剪影（白色为主体）。
+--mask 表示输入已经是剪影（白色为主体）。--profile 表示量整体轮廓的逐行区间（profile_of），不要求主体是左右两只。
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ except ImportError as exc:  # 节点的 FreeCAD Python 缺库时，量图跳过�
     MISSING_LIB = f"节点的 FreeCAD Python 缺少 {exc.name}，不量图"
 
 UNIT_HEIGHT = 100.0  # 整体高度对应的单位数
+PROFILE_ROWS = 25  # 整体轮廓逐行取样的行数（把整体高度分成这么多等份，每份取中线）。web 侧 app/agent/deviation.py 的 EXPECTED_ROWS 与它一致
 MAX_IMAGE_BYTES = 2_000_000  # 与 web 侧 node_jobs.MEASURE_MAX_IMAGE_BYTES 一致；线稿 PNG 通常只有几百 KB
 MAX_PIXELS = 12_000_000  # 超过的图不解码（节点内存只有 940 MB）
 MAX_SIDE = 1800  # 解码后长边缩到这么多像素再处理，阈值是在 1728 宽的原图上标定的
@@ -137,10 +138,34 @@ def measure_mask(m: np.ndarray) -> dict[str, Any]:
     return {"units_per_px": round(float(scale), 4), "overall": {"width": round((x1 - x0 + 1) * scale, 1), "height": UNIT_HEIGHT}, "bodies": bodies}
 
 
+def profile_of(m: np.ndarray) -> dict[str, Any]:
+    """整体剪影（不分左右主体）的逐行轮廓：把整体高度分成 PROFILE_ROWS 等份，每份取中线那一行，量出这一行上各段的 x 区间。
+
+    单位和 measure_mask 一致：整体高度 100，x 以整体水平中心为 0 向右为正。z 是这一行的名义高度（最低点为 0，最高点为 100），
+    原图和模型各算一份，按行号一一对应比较，所以 z 取名义值，不取像素行实际对应的高度。
+    原图的剪影来自 extract_mask，模型的剪影来自 script_runner._model_mask，两边走同一个函数，归一化方式才一致。
+    """
+    ys, xs = np.where(m)
+    if len(ys) == 0:
+        raise NotMeasurable("剪影是空的")
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    height_px = y1 - y0 + 1
+    scale = UNIT_HEIGHT / height_px
+    cx0 = (x0 + x1) / 2
+    rows = []
+    for r in range(PROFILE_ROWS):
+        frac = (r + 0.5) / PROFILE_ROWS
+        y = min(int(y0 + height_px * frac), y1)
+        segs = [[round(float((s - cx0) * scale), 1), round(float((e + 1 - cx0) * scale), 1)] for s, e in _segments(m[y])]
+        rows.append({"z": round(UNIT_HEIGHT * (1 - frac), 1), "segments_x": segs})
+    return {"overall": {"width": round((x1 - x0 + 1) * scale, 1), "height": UNIT_HEIGHT}, "rows": rows}
+
+
 def run(a: dict[str, Any]) -> dict[str, Any]:
     """cad_measure_image 的入口。参数 image 是原图字节的 base64。
 
     返回 {"ok": True, "measurement": {...}}，或图不满足前提时 {"ok": False, "reason": "..."}。参数本身不合法抛 ValueError。
+    参数 profile 为真时改量整体轮廓的逐行区间：返回 {"ok": True, "profile": {...}}。它不要求主体是左右两只，只要求能提取出剪影。
     """
     if MISSING_LIB:
         return {"ok": False, "reason": MISSING_LIB}
@@ -154,17 +179,21 @@ def run(a: dict[str, Any]) -> dict[str, Any]:
     if len(raw) > MAX_IMAGE_BYTES:
         return {"ok": False, "reason": f"图片超过 {MAX_IMAGE_BYTES // 1_000_000} MB，不量图"}
     try:
-        return {"ok": True, "measurement": measure_mask(extract_mask(load_gray(raw)))}
+        mask = extract_mask(load_gray(raw))
+        if a.get("profile"):
+            return {"ok": True, "profile": profile_of(mask)}
+        return {"ok": True, "measurement": measure_mask(mask)}
     except NotMeasurable as exc:
         return {"ok": False, "reason": str(exc)}
 
 
 if __name__ == "__main__":
-    args = [x for x in sys.argv[1:] if x != "--mask"]
+    args = [x for x in sys.argv[1:] if x not in ("--mask", "--profile")]
     with open(args[0], "rb") as fh:
         data = fh.read()
     if "--mask" in sys.argv:
-        out = measure_mask(load_gray(data) > 127)
+        gray_mask = load_gray(data) > 127
+        out = profile_of(gray_mask) if "--profile" in sys.argv else measure_mask(gray_mask)
     else:
-        out = run({"image": base64.b64encode(data).decode("ascii")})
+        out = run({"image": base64.b64encode(data).decode("ascii"), "profile": "--profile" in sys.argv})
     print(json.dumps(out, ensure_ascii=False, indent=1))

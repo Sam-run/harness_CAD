@@ -1,4 +1,4 @@
-"""把 agent 一轮对话接到真实的节点、数据库和 COS（docs/agent-chat-redesign.md 4.1、4.5）。
+"""把 agent 一轮对话接到真实的节点、数据库和 COS。
 
 接口层只做校验和启动，这里负责一轮的完整流程：读历史和当前版本、读图、运行 agent、落版本、落历史、落消息。
 """
@@ -14,6 +14,7 @@ from typing import Any
 from fastapi.concurrency import run_in_threadpool
 
 from app.agent import events
+from app.agent.deviation import attach_deviation, check_profile
 from app.agent.measure import measurement_text
 from app.agent.runner import TurnResult, run_turn
 from app.agent.tools import ModelCodeFailed, RunOutcome, SavedVersion
@@ -66,13 +67,19 @@ class NodeBackend:
     turn_id: str
     ref_mask_b64: str | None = None
     message_id: int | None = None
+    # 原图的整体轮廓（节点量出的 profile）。有值时，每次成功运行让节点也量模型的轮廓，在这里比较后写进 result["deviation"]。
+    # 由 execute_turn 在第一轮设置，其余情况为 None（不对照）。
+    ref_profile: dict[str, Any] | None = None
 
     async def run(self, code: str, run_index: int) -> RunOutcome:
         doc = document_name(self.session_id, f"{self.turn_id[-8:]}-{run_index}")
         try:
-            result = await node_jobs.run_script(self.client, self.data_root, code, doc, ref_mask_png_b64=self.ref_mask_b64)
+            result = await node_jobs.run_script(
+                self.client, self.data_root, code, doc, ref_mask_png_b64=self.ref_mask_b64, profile=self.ref_profile is not None
+            )
             if not result.get("ok"):
                 return RunOutcome(result, {})
+            attach_deviation(result, self.ref_profile)
             # 这里只要预览图给模型看；模型文件留到 save_version 再读，避免大文件在失败的轮次里白读一遍
             _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result, with_models=False)
         except node_jobs.ScriptRunFailed as exc:
@@ -145,6 +152,28 @@ async def measure_note(backend: NodeBackend, image: bytes, *, session_id: str, t
         return ""
 
 
+async def reference_profile(backend: NodeBackend, image: bytes, *, session_id: str, turn_id: str) -> dict[str, Any] | None:
+    """让节点量出原图的整体轮廓，供之后每次运行和模型的轮廓比较。任何失败都返回 None：对照只是补充，不能让这一轮失败。
+
+    节点代码还没更新时，measure_image 忽略 profile 参数，返回的是 measurement 而不是 profile，这里同样按"没有对照"处理。
+    取消（CancelledError）不吞，向上传递。
+    """
+    try:
+        reply = await node_jobs.measure_image(backend.client, backend.data_root, image, profile=True)
+        if not reply.get("ok"):
+            logger.info("轮廓对照跳过：session=%s turn=%s reason=%s", session_id, turn_id, str(reply.get("reason"))[:200])
+            return None
+        profile = reply.get("profile")
+        if profile is None:
+            logger.warning("轮廓对照跳过：节点返回里没有 profile，节点代码可能还没更新 session=%s turn=%s", session_id, turn_id)
+            return None
+        check_profile(profile, "原图")
+        return profile
+    except (node_jobs.ScriptRunFailed, SandboxError, OSError, KeyError, TypeError, ValueError, IndexError) as exc:
+        _log_node_error("量原图轮廓", session_id, turn_id, exc)
+        return None
+
+
 async def execute_turn(
     *,
     settings: Settings,
@@ -167,6 +196,9 @@ async def execute_turn(
     model_text = text
     if settings.measure_image_enabled and images and state.history_json == EMPTY_HISTORY:
         model_text += await measure_note(backend, images[0][0], session_id=session_id, turn_id=backend.turn_id)
+    # 只在第一轮对照原图：追问时用户要改的往往就是原图没有的东西（"耳挂再细一点"），再拿原图比会和用户的要求打架
+    if settings.deviation_feedback_enabled and images and state.history_json == EMPTY_HISTORY:
+        backend.ref_profile = await reference_profile(backend, images[0][0], session_id=session_id, turn_id=backend.turn_id)
     secrets = (settings.llm_base_url.strip(), settings.llm_api_key.get_secret_value())
     factory = model_factory or kimi_model
     async with factory(timeout_s=MODEL_TIMEOUT_S, settings=settings) as model:

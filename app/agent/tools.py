@@ -1,4 +1,4 @@
-"""run_freecad 工具（文档 4.1、3.3）。
+"""run_freecad 工具。
 
 工具本身只做编排：执行代码、落版本、算变化清单、整理给模型的返回。具体的执行和存储通过 Backend 注入，
 所以 agent 层测试不需要节点、数据库和 COS。
@@ -99,7 +99,7 @@ def _refusal(deps: TurnDeps) -> str:
 
 
 def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) -> dict[str, Any]:
-    """成功运行返回给模型的事实。不含剪影重合度（只供评估，文档 4.2.3）。"""
+    """成功运行返回给模型的事实。不含剪影重合度（只供评估）。"""
     conn = result["connectivity"]
     payload: dict[str, Any] = {
         "ok": True,
@@ -119,6 +119,8 @@ def tool_payload(result: dict[str, Any], changes: dict[str, Any], version: int) 
         payload["notices"] = result["notices"]  # 运行时自动调整过的地方（比如扫掠截面被缩小），模型要知道，才不会误以为尺寸原样生效
     if result.get("preview_error"):
         payload["preview_error"] = result["preview_error"]
+    if result.get("deviation"):
+        payload["compare_with_original"] = result["deviation"]  # 模型这次的正视轮廓和原图逐高度的对照，只在第一轮、开关打开时有
     return payload
 
 

@@ -158,11 +158,15 @@ async def run_script(
     views: Sequence[str] = ("front", "iso"),
     *,
     ref_mask_png_b64: str | None = None,
+    profile: bool = False,
     poll_interval_s: float = SCRIPT_POLL_INTERVAL_S,
     max_wait_s: float = SCRIPT_RUN_LIMIT_S + SCRIPT_MAX_QUEUE_WAIT_S,
     on_queue: Any = None,
 ) -> dict[str, Any]:
     """提交一个 cad_run_script 任务并轮询到终态，返回脚本结果字典（含 ok、parts、exports 等）。
+
+    profile 为真时，成功的结果里多一项 profile：模型正视轮廓的逐行区间，交给 app.agent.deviation 和原图比较。
+    节点代码还没更新时它被忽略，结果里没有 profile。
 
     模型代码出错时 ok 为 False，结果里有 error，调用方把它交还给模型。节点任务本身失败
     （超时、取消、进程崩溃、读不到结果）抛 ScriptRunFailed。节点连不上抛 SandboxError。
@@ -174,6 +178,8 @@ async def run_script(
     arguments: dict[str, Any] = {"code": code, "document": document, "views": list(views)}
     if ref_mask_png_b64:
         arguments["ref_mask_png"] = ref_mask_png_b64
+    if profile:
+        arguments["profile"] = True
     return await _run_job(client, data_root, "cad_run_script", arguments, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s, on_queue=on_queue)
 
 
@@ -182,17 +188,23 @@ async def measure_image(
     data_root: str,
     image: bytes,
     *,
+    profile: bool = False,
     poll_interval_s: float = MEASURE_POLL_INTERVAL_S,
     max_wait_s: float = MEASURE_MAX_WAIT_S,
 ) -> dict[str, Any]:
     """提交一个 cad_measure_image 任务，返回 {"ok": True, "measurement": {...}}，或图不满足量图前提时 {"ok": False, "reason": "..."}。
+
+    profile 为真时改量整体轮廓的逐行区间，成功时返回 {"ok": True, "profile": {...}}，不要求主体是左右两只。
+    节点代码还没更新时 profile 被忽略，返回的仍是 measurement（没有 profile 键），调用方按"没有对照"处理。
 
     图太大时不发送，直接返回 ok 为 False。节点任务本身失败（超时、被取消、未知工具、进程崩溃）抛 ScriptRunFailed，
     节点连不上抛 SandboxError。量图只是给模型的补充信息，调用方应当把这些失败当作"没有量图"，不要让一轮对话因此结束。
     """
     if len(image) > MEASURE_MAX_IMAGE_BYTES:
         return {"ok": False, "reason": f"图片超过 {MEASURE_MAX_IMAGE_BYTES // 1_000_000} MB，不量图"}
-    arguments = {"image": base64.b64encode(image).decode("ascii")}
+    arguments: dict[str, Any] = {"image": base64.b64encode(image).decode("ascii")}
+    if profile:
+        arguments["profile"] = True
     return await _run_job(client, data_root, "cad_measure_image", arguments, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s, on_queue=None)
 
 

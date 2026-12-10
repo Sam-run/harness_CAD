@@ -113,3 +113,23 @@ def test_大图先缩小再量(fc):
     assert result["ok"], result
     overall = result["measurement"]["overall"]
     assert abs(overall["width"] / overall["height"] - 360 / 260) < 0.05
+
+
+def test_profile_量整体轮廓_不要求左右两只(fc):
+    # 单个方框：measure 模式会因为"主体不是左右两只"放弃，profile 模式照常量出
+    rows = blank(400, 300)
+    box_outline(rows, 60, 30, 340, 270)
+    image = b64(png([bytes(r) for r in rows], 400))
+    assert fc.ok("cad_measure_image", image=image)["ok"] is False
+    result = fc.ok("cad_measure_image", image=image, profile=True)
+    assert result["ok"], result
+    prof = result["profile"]
+    assert len(prof["rows"]) == 25 and prof["overall"]["height"] == 100.0
+    mid = prof["rows"][12]["segments_x"]
+    assert len(mid) == 1 and mid[0][0] < 0 < mid[0][1]  # 整体水平中心为 0，轮廓横跨它
+
+
+def test_profile_与_measure_的整体宽度一致(fc):
+    plain = fc.ok("cad_measure_image", image=b64(FIXTURE.read_bytes()))["measurement"]["overall"]["width"]
+    prof = fc.ok("cad_measure_image", image=b64(FIXTURE.read_bytes()), profile=True)["profile"]["overall"]["width"]
+    assert prof == pytest.approx(plain, abs=0.5)

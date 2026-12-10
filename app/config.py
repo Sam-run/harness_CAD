@@ -113,6 +113,14 @@ class Settings(BaseSettings):
     # Raw value of aicad_measure_image. Only "enabled" turns it on (see measure_image_enabled).
     aicad_measure_image: str = ""
 
+    # Raw value of aicad_deviation_feedback. Only "enabled" turns it on (see deviation_feedback_enabled).
+    aicad_deviation_feedback: str = ""
+
+    @property
+    def deviation_feedback_enabled(self) -> bool:
+        """True when aicad_deviation_feedback is "enabled". Off by default: tool results then carry no comparison with the original image."""
+        return self.aicad_deviation_feedback.strip().lower() == "enabled"
+
     @property
     def measure_image_enabled(self) -> bool:
         """True when aicad_measure_image is "enabled". Off by default: the first turn then has no measured numbers."""
