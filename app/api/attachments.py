@@ -2,7 +2,8 @@
 
 POST /api/sessions/{id}/attachments 接收原始图片字节，不支持 multipart。Content-Type 只允许
 image/png、image/jpeg、image/webp，大小上限 12 MiB。内容交给 put_attachment 写入 COS，
-键为 sessions/{id}/attachments/{sha256}，然后在 attachments 表记录一行。
+键为 sessions/{id}/attachments/{sha256}，然后在 attachments 表记录一行，并在后台生成缩略图。
+GET 加 ?size=thumb 返回最长边 480px 的 WebP 缩略图，对话里的小图用它，点击放大才取原图。
 
 attachments 表的 id 是全局唯一的。同样的图片被另一个会话上传时，ON CONFLICT 保留第一次的记录。
 本会话的对象仍写在本会话的键下，读取也只按会话键。
@@ -10,9 +11,17 @@ attachments 表的 id 是全局唯一的。同样的图片被另一个会话上�
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Path, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
@@ -33,7 +42,13 @@ from app.storage.attachments import (
 )
 from app.storage.attachments import attachment_id as content_attachment_id
 from app.storage.errors import InvalidStorageInput, ObjectNotFound
-from app.storage.keys import session_attachment_key
+from app.storage.keys import session_attachment_key, session_attachment_thumb_key
+from app.storage.thumbnails import (
+    THUMB_MEDIA_TYPE,
+    ThumbnailError,
+    build_thumbnail,
+    ensure_thumbnail,
+)
 
 _INSERT_ATTACHMENT_SQL = """
 INSERT INTO attachments (id, cos_key, media_type, size)
@@ -91,6 +106,7 @@ async def upload_attachment(
     repo: SessionRepo,
     pool: PoolDep,
     storage: StorageDep,
+    background: BackgroundTasks,
 ) -> dict[str, Any]:
     """上传一张图片到会话，返回 id、media_type 和 size。
 
@@ -114,6 +130,8 @@ async def upload_attachment(
     sha = attachment_id[len(ATTACHMENT_ID_PREFIX) :]
     cos_key = session_attachment_key(session_id, sha)
     await pool.execute(_INSERT_ATTACHMENT_SQL, attachment_id, cos_key, media_type, len(data))
+    # 缩略图在响应发出后再生成，不拖慢上传。失败只记日志，读取时会再试一次。
+    background.add_task(ensure_thumbnail, storage, session_id, sha, data)
     return {"id": attachment_id, "media_type": media_type, "size": len(data)}
 
 
@@ -135,18 +153,42 @@ async def _load_image(storage: Any, session_id: str, expected_id: str) -> tuple[
     return data, media_type
 
 
+def _image_response(data: bytes, media_type: str) -> Response:
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+async def _thumbnail_response(storage: Any, session_id: str, expected_id: str) -> Response:
+    """返回缩略图。没有就读原图现场生成并写回；原图无法缩小（损坏、像素过多）时返回原图。"""
+    sha = expected_id[len(ATTACHMENT_ID_PREFIX) :]
+    try:
+        thumb = await run_in_threadpool(storage.get_bytes, session_attachment_thumb_key(session_id, sha))
+    except ObjectNotFound:
+        data, media_type = await _load_image(storage, session_id, expected_id)
+        try:
+            thumb = await run_in_threadpool(build_thumbnail, storage, session_id, sha, data)
+        except ThumbnailError:
+            return _image_response(data, media_type)
+    return _image_response(thumb, THUMB_MEDIA_TYPE)
+
+
 @router.get("/{session_id}/attachments/{attachment_id}")
 async def get_attachment(
     session_id: SessionId,
     attachment_id: Annotated[str, Path(pattern=ATTACHMENT_ID_PATTERN)],
     repo: SessionRepo,
     storage: StorageDep,
+    size: Annotated[Literal["thumb"] | None, Query()] = None,
 ) -> Response:
-    """返回本会话的一张附件图片，用于页面回显。不属于本会话或不存在时返回 422。"""
+    """返回本会话的一张附件图片，用于页面回显。不属于本会话或不存在时返回 422。
+
+    size=thumb 返回缩略图（WebP），不带参数返回原图。
+    """
     await require_active_session(repo, session_id)
+    if size == "thumb":
+        return await _thumbnail_response(storage, session_id, attachment_id)
     data, media_type = await _load_image(storage, session_id, attachment_id)
-    return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
-    )
+    return _image_response(data, media_type)

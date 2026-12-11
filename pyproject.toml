@@ -16,6 +16,7 @@ dependencies = [
     "cos-python-sdk-v5>=1.9.46",
     "tencentcloud-sdk-python-cls==3.1.207",
     "mcp>=1.2,<2",
+    "pillow>=11",
 ]
 
 [dependency-groups]

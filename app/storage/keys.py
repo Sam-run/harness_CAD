@@ -54,6 +54,15 @@ def session_attachment_key(session_id: object, sha256: object) -> str:
     )
 
 
+def session_attachment_thumb_key(session_id: object, sha256: object) -> str:
+    """会话内附件的缩略图键：sessions/{session_id}/thumbnails/{sha256}.webp。
+
+    sha256 是原图的哈希，不是缩略图自己的。缩略图按会话存放，别的会话读不到。
+    """
+    sid = _require(SESSION_ID_PATTERN, session_id, "会话 ID")
+    return f"sessions/{sid}/thumbnails/{_require(SHA256_PATTERN, sha256, '附件 sha256')}.webp"
+
+
 def model_file_key(
     session_id: object, job_id: object, name: object, ext: object
 ) -> str:
@@ -96,13 +105,14 @@ def version_preview_key(session_id: object, version: object, view: object) -> st
     return f"sessions/{sid}/versions/{n}/preview_{view}.png"
 
 
-# 合法的键必须匹配下面六种之一。底层存储接收的键都要先过这一关，
+# 合法的键必须匹配下面七种之一。底层存储接收的键都要先过这一关，
 # 所以即使调用方自己拼键，也写不出布局之外的对象。
 _KEY_RE = re.compile(
     "|".join(
         [
             rf"attachments/{SHA256_PATTERN.pattern}",
             rf"sessions/{SESSION_ID_PATTERN.pattern}/attachments/{SHA256_PATTERN.pattern}",
+            rf"sessions/{SESSION_ID_PATTERN.pattern}/thumbnails/{SHA256_PATTERN.pattern}\.webp",
             (
                 rf"sessions/{SESSION_ID_PATTERN.pattern}/jobs/{JOB_ID_PATTERN.pattern}/models/"
                 rf"{NAME_PATTERN.pattern}\.(?:{'|'.join(MODEL_EXTENSIONS)})"

@@ -484,7 +484,7 @@
   function quoteImages(images) {
     if (!images || !images.length) return '';
     const cells = images.map((img, i) => `<span class="quote-img${img.state === 'uploading' ? ' uploading' : ''}${img.state === 'failed' ? ' failed' : ''}" data-zoom="${esc(img.url)}">` +
-      `<img src="${esc(img.url)}" alt="上传的图片">` +
+      `<img src="${esc(img.thumb || img.url)}" alt="上传的图片">` +
       (img.state === 'failed' ? `<button type="button" class="retry" data-retry="${i}">重试</button>` : '') + '</span>');
     return `<div class="quote-imgs${images.length > 1 ? ' multi' : ''}">${cells.join('')}</div>`;
   }
@@ -535,7 +535,11 @@
       const at = toTime(m.created_at);
       if (m.role === 'user') {
         html.push(quoteHtml(`q${m.id}`, firstUser ? '我的需求' : '补充', m.content,
-          (m.attachment_ids || []).map((id) => ({ url: `/api/sessions/${S.sessionId}/attachments/${id}`, state: 'done' }))));
+          // 对话里显示缩略图，点击放大（data-zoom）才取原图
+          (m.attachment_ids || []).map((id) => {
+            const url = `/api/sessions/${S.sessionId}/attachments/${id}`;
+            return { url, thumb: `${url}?size=thumb`, state: 'done' };
+          })));
         firstUser = false;
       } else if (m.role === 'assistant') {
         // 最终回复之前，先把这一轮的过程原样展开：中间说明、每次建模（含失败和超时）的代码与报错
