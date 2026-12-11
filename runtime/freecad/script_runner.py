@@ -291,34 +291,90 @@ def _part_report(shape, tight_bbox) -> dict:
 
 
 
-# FreeCAD 标准等轴测视图的相机朝向（x, y, z, w），取自 View3DInventorViewer::viewIsometric
-ISO_ORIENTATION = (0.424253, 0.17592, 0.339851, 0.820473)
+# 网页查看器的配色，和 client-src/model.js 的 PALETTE 保持一致（tests/py/test_gui_document.py 会核对）。
+# 网页里每个零件各自成组，第 i 个零件取 PALETTE[i % 10]。轮廓线颜色取自 client-src/viewer.js 的 edgesFor。
+PALETTE = ("#6f95c4", "#d99a5e", "#6dbb94", "#b78ccb", "#cdb85c", "#5eb7c9", "#cc7487", "#92a56b", "#7f88d1", "#c99a76")
+EDGE_COLOR = "#0f1b2e"
+# 网页默认等轴测视角里，非同轴细长模型从目标指向相机的方向，取自 client-src/views.js 的 UPRIGHT_TOWARD.iso
+UPRIGHT_ISO_TOWARD = (1.0, -1.15, 0.62)
+
+_GUI_DOCUMENT = """<?xml version='1.0' encoding='utf-8'?>
+<Document SchemaVersion="1" HasExpansion="1">
+    <Expand />
+    <ViewProviderData Count="{count}">
+{providers}    </ViewProviderData>
+    <Camera settings="{camera}"/>
+</Document>
+"""
+
+# 一个零件的视图属性：形状颜色、轮廓线颜色、可见。其余属性不写，GUI 按默认值创建。
+_VIEW_PROVIDER = """        <ViewProvider name="{name}" expanded="0" treeRank="-1" Extensions="True">
+            <Extensions Count="1">
+                <Extension type="Gui::ViewProviderFaceTexture" name="ViewProviderFaceTexture">
+                </Extension>
+            </Extensions>
+            <Properties Count="4" TransientCount="0">
+                <Property name="LineColor" type="App::PropertyColor" status="1">
+                    <PropertyColor value="{line}"/>
+                </Property>
+                <Property name="LineMaterial" type="App::PropertyMaterial" status="1">
+                    <PropertyMaterial ambientColor="858993663" diffuseColor="{line}" specularColor="255" emissiveColor="255" shininess="1.0000000000000000" transparency="0.0000000000000000" image="" imagePath="" uuid=""/>
+                </Property>
+                <Property name="ShapeAppearance" type="App::PropertyMaterialList" status="1">
+                    <MaterialList file="{file}" version="3"/>
+                </Property>
+                <Property name="Visibility" type="App::PropertyBool" status="1">
+                    <Bool value="true"/>
+                </Property>
+            </Properties>
+        </ViewProvider>
+"""
 
 
-def _gui_document_xml(H) -> str | None:
-    """生成 GuiDocument.xml：只带一个把所有零件框进视口的等轴测相机，没有零件时返回 None。
+def _packed(color: str) -> int:
+    """'#rrggbb' 转成 FreeCAD 存颜色用的 0xRRGGBBAA。"""
+    return (int(color[1:], 16) << 8) | 0xFF
 
-    脚本在无界面的 freecadcmd 里导出，saveAs 写不出 GuiDocument.xml。GUI 打开没有相机的文件时视野停在默认的几毫米，
-    户型这种十几米的模型会整屏空白。这里手工补一份，视图提供者（颜色、显隐）不写，让 GUI 按默认值创建。
+
+def _shape_appearance(color: str) -> bytes:
+    """ShapeAppearance 属性的二进制文件：一个材质，只改漫反射色，其余沿用 FreeCAD 的默认值。布局取自 FreeCAD 1.1 自己保存的文件。"""
+    import struct
+
+    return struct.pack("<I4I", 1, 0x555555FF, _packed(color), 0x888888FF, 0x000000FF) + struct.pack("<f", 0.9) + bytes(16)
+
+
+def _iso_view(box):
+    """网页查看器默认的等轴测视角：返回（从目标指向相机的方向，屏幕朝上的方向）。同轴细长模型和其余模型的约定不同，和 client-src/views.js 一致。"""
+    import views
+
+    if views.is_axial((box.XLength, box.YLength, box.ZLength)):
+        return views.axial_toward("iso"), views.AXIAL_UP
+    return UPRIGHT_ISO_TOWARD, (0.0, 0.0, 1.0)
+
+
+def _camera_settings(box) -> str:
+    """把所有零件框进视口的正交相机，朝向和网页默认的等轴测一致，格式是 Coin 的相机文本。
+
+    Coin 的 orientation 写的是“轴 x y z 加角度”，不是四元数。相机沿自身 -Z 看、+Y 朝上、+X 朝右，所以旋转矩阵的三列依次是右、上、指向相机的方向。
     """
     import FreeCAD
-    import Part
 
-    shapes = [shape for shape, _ in H.PARTS.values()]
-    if not shapes:
-        return None
-    box = Part.makeCompound(shapes).BoundBox
-    # 正交相机的 height 取包围盒对角线再放大一点：任何朝向、任何窗口宽高比下整个模型都放得进去
+    toward_dir, up_dir = _iso_view(box)
+    toward = FreeCAD.Vector(*toward_dir)
+    toward.normalize()
+    right = FreeCAD.Vector(*toward_dir).multiply(-1).cross(FreeCAD.Vector(*up_dir))
+    right.normalize()
+    up = right.cross(FreeCAD.Vector(*toward_dir).multiply(-1))
+    rotation = FreeCAD.Rotation(FreeCAD.Matrix(right.x, up.x, toward.x, 0, right.y, up.y, toward.y, 0, right.z, up.z, toward.z, 0, 0, 0, 0, 1))
+    axis, angle = rotation.Axis, rotation.Angle
+    # 正交相机的 height 取包围盒对角线再放大一点：任何朝向下整个模型都放得进去
     diagonal = max(box.DiagonalLength, 1.0)
-    rotation = FreeCAD.Rotation(*ISO_ORIENTATION)
-    back = rotation.multVec(FreeCAD.Vector(0, 0, 1))  # 相机沿自身 -Z 看，后方向就是 +Z 在世界里的方向
-    center = box.Center
-    position = center + back * diagonal
+    position = box.Center + toward * diagonal
     settings = (
         "OrthographicCamera {\n"
         "  viewportMapping ADJUST_CAMERA\n"
         f"  position {position.x:.6g} {position.y:.6g} {position.z:.6g}\n"
-        f"  orientation {ISO_ORIENTATION[0]:.8g} {ISO_ORIENTATION[1]:.8g} {ISO_ORIENTATION[2]:.8g}  {ISO_ORIENTATION[3]:.8g}\n"
+        f"  orientation {axis.x:.8g} {axis.y:.8g} {axis.z:.8g}  {angle:.8g}\n"
         f"  nearDistance {-diagonal:.6g}\n"
         f"  farDistance {2 * diagonal:.6g}\n"
         "  aspectRatio 1\n"
@@ -326,28 +382,48 @@ def _gui_document_xml(H) -> str | None:
         f"  height {diagonal * 1.1:.6g}\n"
         "\n}\n"
     )
-    escaped = settings.replace("\n", "&#10;")
-    return (
-        "<?xml version='1.0' encoding='utf-8'?>\n"
-        '<Document SchemaVersion="1">\n'
-        '    <ViewProviderData Count="0">\n'
-        "    </ViewProviderData>\n"
-        f'    <Camera settings="{escaped}"/>\n'
-        "</Document>\n"
-    )
+    return settings.replace("\n", "&#10;")
 
 
-def _add_gui_document(path: Path, H) -> bool:
-    """往已保存的 FCStd（zip）里追加 GuiDocument.xml。返回是否写入。"""
+def _gui_document_files(H, objs) -> dict[str, str | bytes] | None:
+    """生成要追加进 FCStd 的界面文件：GuiDocument.xml（每个零件的颜色、轮廓线色、相机）和各零件的 ShapeAppearance 数据。没有零件时返回 None。
+
+    脚本在无界面的 freecadcmd 里导出，saveAs 写不出这些。缺了以后 GUI 打开时视野停在默认的几毫米，十几米的模型整屏空白，
+    零件也都是统一的灰色，和网页预览不一致。这里按网页查看器的配色和视角手工补一份，打开就是网页上看到的样子。
+    objs 是和 H.PARTS 同序的文档对象，视图属性要按对象的内部名（obj.Name）写，它可能和零件名不同。
+    """
+    import html
+
+    import Part
+
+    if not objs:
+        return None
+    files: dict[str, str | bytes] = {}
+    providers = []
+    for i, obj in enumerate(objs):
+        file = f"ShapeAppearance{i}"
+        files[file] = _shape_appearance(PALETTE[i % len(PALETTE)])
+        providers.append(_VIEW_PROVIDER.format(name=html.escape(obj.Name, quote=True), line=_packed(EDGE_COLOR), file=file))
+    box = Part.makeCompound([shape for shape, _ in H.PARTS.values()]).BoundBox
+    files["GuiDocument.xml"] = _GUI_DOCUMENT.format(count=len(providers), providers="".join(providers), camera=_camera_settings(box))
+    return files
+
+
+def _add_gui_document(path: Path, H, objs) -> bool:
+    """往已保存的 FCStd（zip）里追加界面文件。返回是否写入。"""
     import zipfile
 
-    xml = _gui_document_xml(H)
-    if xml is None:
+    files = _gui_document_files(H, objs)
+    if files is None:
         return False
     with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
         if "GuiDocument.xml" in z.namelist():
             return False
-        z.writestr("GuiDocument.xml", xml)
+        # FreeCAD 按压缩包里的顺序读条目：GuiDocument.xml 必须排在它引用的 ShapeAppearance* 之前，
+        # 否则先到的数据文件没人认领被丢掉，颜色回到默认灰（已用 GUI 版 FreeCAD 验证）
+        z.writestr("GuiDocument.xml", files.pop("GuiDocument.xml"))
+        for name, content in files.items():
+            z.writestr(name, content)
     return True
 
 
@@ -387,9 +463,9 @@ def _export_all(H, out: Path, result: dict) -> None:
             xml = z.read("Document.xml").decode("utf-8", "replace") if "Document.xml" in names else ""
         found = sum(1 for n in H.PARTS if f'name="{n}"' in xml)
         info = {"ok": found == len(H.PARTS), "bytes": 0, "objects": found}
-        # 补相机：失败只记录，不让整个 FCStd 导出算失败，文件本身仍然完整可用
+        # 补颜色和相机：失败只记录，不让整个 FCStd 导出算失败，文件本身仍然完整可用。camera 字段沿用上一版的名字
         try:
-            info["camera"] = _add_gui_document(path, H)
+            info["camera"] = _add_gui_document(path, H, objs)
         except Exception as exc:  # noqa: BLE001
             info["camera"] = False
             info["camera_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
