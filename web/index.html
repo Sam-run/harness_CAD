@@ -587,7 +587,8 @@
       html.push(`<div class="thread-empty">${ic('sparkle')}<b>${S.sessionId ? '这个会话还没有消息' : '正在读取会话…'}</b></div>`);
     } else if (!html.length) {
       html.push(`<div class="thread-empty">${ic('sparkle')}<b>上传一张图，我来建模</b>` +
-        '也可以直接描述要建的零件。建好之后可以接着说想改哪里，每次修改都会保存成一个版本。</div>');
+        '图上没有标尺，尺寸是估的；知道整体高度、间距、管径这类数字时，写在消息里，会按你给的建。' +
+        '可以多传几个角度（正面、侧面、俯视）。建好之后可以接着说想改哪里，每次修改都会保存成一个版本。</div>');
     }
     return html.join('');
   }
@@ -717,7 +718,7 @@
   function renderComposer() {
     const text = $('text');
     const run = running();
-    text.placeholder = run ? '正在处理…可以先点停止，再补充要求' : S.versions.length ? '说说想怎么改，比如“把钩子加粗一点”…' : '上传一张图，或描述要建的零件…';
+    text.placeholder = run ? '正在处理…可以先点停止，再补充要求' : S.versions.length ? '说说想怎么改，比如“把钩子加粗一点”…' : '上传图片，并写上已知的尺寸（如“高 1100 mm”），或描述要建的零件…';
     const send = $('btnSend');
     send.classList.toggle('stop', run);
     send.innerHTML = ic(run ? 'x' : 'arrow-up');

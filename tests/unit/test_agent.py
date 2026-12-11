@@ -208,6 +208,13 @@ def test_提示词包含当前版本代码和运行次数():
     assert "v3" not in base
 
 
+def test_提示词要求用户给的尺寸以用户为准_和图矛盾时按用户的建并说明():
+    text = system_prompt()
+    assert "这些数以用户为准，不要再估" in text and "按用户的数建" in text and "最后说明哪一处不一致" in text
+    # 没给尺寸时仍按常识估，不向用户追问
+    assert "不需要问用户" in text
+
+
 def test_提示词要求先列结构与比例表_板状零件用轮廓拉伸_结束前逐项核对():
     text = system_prompt()
     # 第一步的表：零件的形状类型和数量、整体高度的依据、照片透视
