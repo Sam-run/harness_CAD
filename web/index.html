@@ -221,7 +221,6 @@
   .tool-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tool-body { padding: 0 12px 10px; }
   .tool-body pre { max-height: 240px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--line-soft); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
-  .tool-body pre.err { color: var(--bad); white-space: pre-wrap; word-break: break-word; }
   .vrow { display: flex; align-items: center; gap: 8px; width: calc(100% - 40px); margin: 4px 0 10px 40px; padding: 8px 12px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; text-align: left; }
   .vrow:hover { border-color: var(--accent); }
   .vrow[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -508,6 +507,21 @@
     return `<button type="button" class="vrow" data-version="${n}" aria-current="${S.viewing === n}">${ic(VERSION_ICON)}<span>${esc(label)}</span></button>`;
   }
 
+  // 对话里只展示代码开头的尺寸参数：遇到第一行不是「变量 = 表达式」的语句（建模调用、函数定义、循环等）就截止。
+  // 只影响显示，item.code 本身不变。
+  function paramsOnly(code) {
+    const keep = [];
+    for (const line of String(code || '').split('\n')) {
+      const t = line.trim();
+      // 顶格的赋值，且右边除了 math.xxx / abs / min / max / round / int / float 之外没有函数调用
+      const isParam = /^[A-Za-z_]\w*\s*=(?!=)/.test(line)
+        && !/[A-Za-z_]\w*\s*\(/.test(line.replace(/\b(?:math\.\w+|abs|min|max|round|int|float)\s*\(/g, '('));
+      if (t && !t.startsWith('#') && !isParam) break;
+      keep.push(line);
+    }
+    return keep.join('\n').trimEnd();
+  }
+
   function toolHtml(item) {
     const state = item.state;
     const icon = state === 'running' ? 'circle-notch' : state === 'ok' ? 'check-circle-fill' : 'warning-circle-fill';
@@ -521,10 +535,11 @@
       const s = item.summary || {};
       sum += ` · 成功${Number.isFinite(item.elapsed) ? ` · ${item.elapsed} 秒` : ''}${Number.isFinite(s.parts) ? ` · ${s.parts} 个零件` : ''}`;
     } else sum += ` · 失败${Number.isFinite(item.elapsed) ? ` · ${item.elapsed} 秒` : ''}`;
-    const err = item.error ? `<pre class="err">${esc(item.error.message || item.error.type || '运行失败')}</pre>` : '';
+    // 报错不在页面展示：后端把失败原因上报到腾讯云 CLS（事件 model_run_failed），这里只看尺寸参数
+    const params = paramsOnly(item.code);
     return `<details class="tool" data-key="${key}" data-state="${state === 'running' ? 'running' : state === 'ok' ? 'ok' : 'fail'}"${S.expanded.has(key) ? ' open' : ''}>` +
       `<summary>${ic(icon, state === 'running' ? 'spin' : '')}<span class="tool-sum">${esc(sum)}</span></summary>` +
-      `<div class="tool-body">${err}<pre>${esc(item.code || '')}</pre></div></details>`;
+      `<div class="tool-body">${params ? `<pre>${esc(params)}</pre>` : ''}</div></details>`;
   }
 
   function threadHtml() {

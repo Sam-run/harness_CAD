@@ -124,7 +124,13 @@ npm test
 
 ## 日志查询（腾讯云 CLS）
 
-服务通过 `app/observability/cls.py` 把事件上报到腾讯云 CLS，目前只有启动时的 `service_start`。`kimi_call` 和 `kimi_raw_output` 是旧的分析、规划链路上报的，该链路已删除，对话式建模（`app/agent/`）还没有接入上报，历史日志里仍能查到旧事件。查询用 `tccli`。
+服务通过 `app/observability/cls.py` 把事件上报到腾讯云 CLS。目前有三类事件：
+
+- `service_start`：服务启动。
+- `model_run_failed`：建模代码运行失败。字段有 `session_id`、`turn_id`、`run_index`（本轮第几次调用）、`error_type`、`error_message`、`where`（出错行号和源码）、`hint`、`trace_tail`、`stdout` 和完整的 `code`。包含代码报错、被静态检查拒绝（`error_type` 为 `ScriptRejected`）和节点任务失败（`error_type` 为 `NodeError`，如超时）。页面上不显示这些报错，排查看这里。
+- `node_error`：与建模节点通信失败（`stage` 说明在哪一步）。
+
+`kimi_call` 和 `kimi_raw_output` 是旧的分析、规划链路上报的，该链路已删除，历史日志里仍能查到旧事件。查询用 `tccli`。
 
 | 项 | 值 |
 |---|---|
@@ -142,6 +148,10 @@ tccli cls DescribeTopics --region ap-beijing --Limit 100
 FROM=$(( $(date -j -v-30M +%s) * 1000 )); TO=$(( $(date +%s) * 1000 ))
 tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
   --From $FROM --To $TO --Query "service_start" --Limit 100
+
+# 查某个会话的建模失败
+tccli cls SearchLog --region ap-beijing --TopicId 20918012-827c-46c9-85ca-1f3f08e91158 \
+  --From $FROM --To $TO --Query 'model_run_failed AND session_id:"<会话 ID>"' --Limit 100
 ```
 
 `--Query` 支持 `OR`，例如 `"service_start OR kimi_call"`。时间参数是毫秒，按北京时间换算时要带 `+0800`。

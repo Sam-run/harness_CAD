@@ -22,6 +22,7 @@ from app.config import Settings
 from app.db.chat import ChatState, PgChatRepository
 from app.db.versions import VersionRepository
 from app.llm.client import kimi_model, model_settings
+from app.observability import cls as cls_log
 from app.sandbox.client import SandboxError
 from app.sandbox.ssh import SshSandboxClient
 from app.services import node_jobs
@@ -48,6 +49,26 @@ def _log_node_error(stage: str, session_id: str, turn_id: str, exc: BaseExceptio
         "%s失败 session=%s turn=%s 异常=%s kind=%s %s",
         stage, session_id, turn_id, type(exc).__name__, getattr(exc, "kind", None), detail,
     )
+    cls_log.emit(
+        "node_error", stage=stage, session_id=session_id, turn_id=turn_id,
+        error_type=type(exc).__name__, kind=getattr(exc, "kind", None) or "", detail=detail,
+    )
+
+
+def _report_run_failure(session_id: str, turn_id: str, run_index: int, code: str, *, error: dict[str, Any] | None = None, message: str = "", stdout: str = "") -> None:
+    """把建模运行失败上报到 CLS。页面不再显示报错，排查靠这条日志。
+
+    error 是 script_runner 的报错字典（type、message、where、hint、trace_tail）；节点任务本身失败时只有 message。
+    """
+    err = error or {}
+    fields = {
+        "session_id": session_id, "turn_id": turn_id, "run_index": run_index,
+        "error_type": err.get("type") or "NodeError",
+        "error_message": err.get("message") or message,
+        "where": err.get("where"), "hint": err.get("hint"), "trace_tail": err.get("trace_tail"),
+        "stdout": stdout, "code": code,
+    }
+    cls_log.emit("model_run_failed", **{k: v for k, v in fields.items() if v not in (None, "")})
 
 
 def document_name(session_id: str, version_hint: str) -> str:
@@ -78,11 +99,13 @@ class NodeBackend:
                 self.client, self.data_root, code, doc, ref_mask_png_b64=self.ref_mask_b64, profile=self.ref_profile is not None
             )
             if not result.get("ok"):
+                _report_run_failure(self.session_id, self.turn_id, run_index, code, error=result.get("error"), stdout=result.get("stdout", ""))
                 return RunOutcome(result, {})
             attach_deviation(result, self.ref_profile)
             # 这里只要预览图给模型看；模型文件留到 save_version 再读，避免大文件在失败的轮次里白读一遍
             _, previews = await node_jobs.fetch_script_files(self.client, self.data_root, doc, result, with_models=False)
         except node_jobs.ScriptRunFailed as exc:
+            _report_run_failure(self.session_id, self.turn_id, run_index, code, message=str(exc))
             raise ModelCodeFailed(str(exc)) from None
         except (SandboxError, OSError) as exc:
             _log_node_error("运行建模代码", self.session_id, self.turn_id, exc)
