@@ -208,6 +208,17 @@ def test_提示词包含当前版本代码和运行次数():
     assert "v3" not in base
 
 
+def test_提示词要求先列结构与比例表_板状零件用轮廓拉伸_结束前逐项核对():
+    text = system_prompt()
+    # 第一步的表：零件的形状类型和数量、整体高度的依据、照片透视
+    assert "结构与比例表" in text and "形状类型" in text and "照片有透视" in text
+    # 带轮廓的板第一次就不用 box
+    assert "按轮廓拉伸" in text and "不要用 box 代替" in text
+    # 结束条件从“像了就结束”换成逐项核对，并指回实测尺寸和 isolated_parts
+    assert "## 结束前核对" in text and "像了就结束" not in text
+    assert "isolated_parts" in text and "实测" in text
+
+
 # ---------------------------------------------------------------- 一轮对话
 
 
