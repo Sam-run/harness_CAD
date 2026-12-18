@@ -272,6 +272,38 @@ def _environment_hint(H) -> str:
     )
 
 
+SOLID_GAPS_MAX_SOLIDS = 40  # 实体块数超过它就不算块间距离（一排杆这类本来就是很多块），距离计算量与块数的平方成正比
+SOLID_GAPS_MAX_REPORTED = 3  # 最多报几块，取离最大一块最近的几块，最近的最可能是“本该连上却留了缝”
+
+
+def _solid_gaps(shape) -> list[dict] | None:
+    """一个零件由多块实体组成时，各小块到体积最大那块的最短距离。只陈述事实，不判断这样对不对。
+
+    “块数从 1 变成 2”只说明断开了，模型还得猜是哪一块、差多少。这里补上位置：每项是
+    {"volume_pct": 这块体积占零件总体积的百分比, "gap_mm": 到最大一块的最短距离, "center": [x, y, z]}。
+    gap_mm 接近 0 说明几乎贴着（留了缝或只是点接触），大得多说明是真的分开了。
+    块数太多（一排杆）、只有一块、体积为 0 或任何一步算不出来时返回 None，调用方不带这个字段。
+    """
+    try:
+        solids = shape.Solids
+        if len(solids) < 2 or len(solids) > SOLID_GAPS_MAX_SOLIDS:
+            return None
+        total = sum(s.Volume for s in solids)
+        if total <= 0:
+            return None
+        main = max(solids, key=lambda s: s.Volume)
+        rest = [s for s in solids if s is not main]
+        gaps = []
+        for s in rest:
+            distance = main.distToShape(s)[0]
+            c = s.CenterOfMass
+            gaps.append({"volume_pct": round(s.Volume / total * 100, 2), "gap_mm": round(distance, 2), "center": [round(c.x, 1), round(c.y, 1), round(c.z, 1)]})
+        gaps.sort(key=lambda g: g["gap_mm"])
+        return gaps[:SOLID_GAPS_MAX_REPORTED]
+    except Exception:  # noqa: BLE001  距离算不出来就不给，不拿它报错
+        return None
+
+
 def _part_report(shape, tight_bbox) -> dict:
     bb = tight_bbox(shape)
     cylinders: dict[float, list] = {}
@@ -283,7 +315,7 @@ def _part_report(shape, tight_bbox) -> dict:
             entry = cylinders.setdefault(round(face.Surface.Radius, 3), [0, 0.0])
             entry[0] += 1
             entry[1] += face.Area
-    return {
+    report = {
         "valid": bool(shape.isValid()),
         "solids": len(shape.Solids),
         "volume_mm3": round(shape.Volume, 3),
@@ -294,6 +326,10 @@ def _part_report(shape, tight_bbox) -> dict:
         "faces": dict(kinds),
         "cylinders": [{"radius": r, "faces": n, "area": round(a, 3)} for r, (n, a) in sorted(cylinders.items())],
     }
+    gaps = _solid_gaps(shape)
+    if gaps:
+        report["solid_gaps"] = gaps
+    return report
 
 
 

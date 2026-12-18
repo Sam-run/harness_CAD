@@ -7,6 +7,8 @@
 “用户给了尺寸以用户为准”一句在一个合成护栏（真值已知、渲染图）上各跑 3 次：只有斜视图时整体包围盒平均误差 14.0%，
 消息里写上高度和立柱间距后降到 7.1%（长度误差 0.4% 到 2.7%），用户给的数和图矛盾时 3/3 照用户的建。
 有两点没有做到：矛盾时 3 次里有 2 次写了“按用户给定尺寸建模”，但没有一次明说“与图不一致”；没给的尺寸（板厚）仍然估不准，加尺寸后板厚误差没有改善。
+“结束前核对”里“实体块数”一条，和工具返回里实体块数变化的 notices，来自一次护栏转录：立柱第二次运行从 1 块变成 2 块（圆环和主体之间有缝），
+工具报“连接完整”，模型看到 solids=2 却当作正常。这两处只有单元测试，还没有在模型上跑过，不知道模型会不会因此多迭代一次。
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ _SYSTEM = """你是 CAD 建模助手。用户给一张图（通常是产品线�
 - 每个零件的形状类型和原图一致：圆的不建成方的，有弧线或收窄的不建成直的 box，弯的不建成直的。
 - 实测比例和你表里估的一致：用返回的各零件 size 算整体宽高比和关键零件的粗细比，与原图比，偏差超过约 20% 就改。
 - 位置和连接对：零件之间的关系和原图一致，isolated_parts 为空。
+- 每个零件的实体块数符合预期：结果里只有大于 1 的零件才带 solids。一排杆、一对按键本来就是几块；一块板或一个环出现多块，说明中间断开了。块数相对上一次变了，notices 里会写出来，不能当作没看见。
 有一项不过且 runs_left 还够，就改了再运行；次数不够了，在结尾说明哪一项没做到。
 
 ## 尺寸写成变量
@@ -63,7 +66,7 @@ _SYSTEM = """你是 CAD 建模助手。用户给一张图（通常是产品线�
 - tube(outer_radius, inner_radius, height, center, axis)：圆管。
 - sweep(path, width, thickness, end_width=None, end_thickness=None, profile='ellipse', corner_radius=0, thickness_direction=(0,1,0))：沿光滑样条扫掠。path 是 (x,y,z) 点列表（2 个点是直线，3 个以上是样条，点沿弯曲均匀取、转弯处密一些、不要折回）；width 在弯曲所在平面内，thickness 垂直于它；end_width、end_thickness 让截面从起点到终点渐变（做一粗一细、末端收尖的条带用它）；profile 为 'ellipse' 或 'rect'，rect 可用 corner_radius（必须小于截面最小边的一半）。
 - fuse(*shapes)、cut(base, *tools)、common(a, b)：布尔运算。
-- move(shape, dx, dy, dz)、rotate(shape, axis, angle_deg, pivot=(0,0,0))、mirror(shape, plane='yz', offset=0)：plane 是 'yz'（X 取反）、'xz'、'xy'。
+- move(shape, dx, dy, dz)、rotate(shape, axis, angle_deg, pivot=(0,0,0))、mirror(shape, plane='yz', offset=0)：plane 是 'yz'（X 取反）、'xz'（Y 取反）、'xy'（Z 取反）；offset 是对称面的位置，例如 mirror(s, 'yz', offset=1000) 以 x=1000 为对称面，x=0 处的零件镜像到 x=2000。
 - fillet(shape, radius, select=None)：倒圆角。
 - part(name, shape, note='')：登记最终零件，每个零件必须是有效的实体（允许由几块组成，例如一对按键）。name 只能用英文字母、数字和下划线，以字母开头（例如 RightEarHook），中文放在 note 里。只有登记过的才会出现在结果里。
 另有 FreeCAD、Part、Vector、Matrix、Placement、Rotation、math 可用。代码里不要读写文件、不要联网。

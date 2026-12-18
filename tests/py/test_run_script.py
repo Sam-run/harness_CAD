@@ -462,3 +462,60 @@ def test_壳闭合但几何无效时仍然给原来的提示(fc):
     message = result["error"]["message"]
     assert "isValid 为 False" in message and "共面" in message
     assert "壳没有闭合" not in message
+
+
+# ---------------------------------------------------------------- 多块实体的零件：报告各小块离最大一块多远、在哪里
+
+
+def test_一个零件分成两块时报告小块的体积占比_距离和位置(fc):
+    # 对应护栏转录：中部圆环和立柱主体之间有缝，工具只能说“2 块”，模型要猜是哪一块
+    code = (
+        "plate = box(40, 14, 200, center=(0, 0, 100))\n"
+        "ring = cylinder(20, 14, center=(60, 0, 100), axis='y')\n"  # 圆盘左缘 x=40，板右缘 x=20，缝 20 mm
+        "part('Post', Part.makeCompound([plate, ring]))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="gap20")
+    post = result["parts"]["Post"]
+    assert post["solids"] == 2
+    (gap,) = post["solid_gaps"]
+    assert abs(gap["gap_mm"] - 20.0) < 0.1
+    assert 0 < gap["volume_pct"] < 15
+    assert [round(v) for v in gap["center"]] == [60, 0, 100]
+
+
+def test_小块贴着最大一块时距离为零(fc):
+    code = (
+        "plate = box(40, 14, 200, center=(0, 0, 100))\n"
+        "ring = cylinder(20, 14, center=(40, 0, 100), axis='y')\n"  # 圆盘中心落在板右面上，面接触但没有熔合
+        "part('Post', Part.makeCompound([plate, ring]))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="touch")
+    (gap,) = result["parts"]["Post"]["solid_gaps"]
+    assert gap["gap_mm"] <= 0.01
+
+
+def test_单块零件没有块间距离字段(fc):
+    result = fc.ok("cad_run_script", code="part('Box', box(10, 10, 10))\n", document="single")
+    assert "solid_gaps" not in result["parts"]["Box"]
+
+
+def test_一排杆块数很多时不算块间距离(fc):
+    code = (
+        "rods = [cylinder(4, 100, center=(i * 20, 0, 0)) for i in range(45)]\n"  # 超过 SOLID_GAPS_MAX_SOLIDS
+        "part('Rods', Part.makeCompound(rods))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="rods")
+    assert result["parts"]["Rods"]["solids"] == 45
+    assert "solid_gaps" not in result["parts"]["Rods"]
+
+
+def test_块间距离最多报告离最大一块最近的三块(fc):
+    code = (
+        "main = box(100, 14, 100, center=(0, 0, 0))\n"
+        "bits = [box(5, 5, 5, center=(80 + 20 * i, 0, 0)) for i in range(5)]\n"  # 依次离主体 27.5、47.5、...
+        "part('Many', Part.makeCompound([main] + bits))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="many")
+    gaps = result["parts"]["Many"]["solid_gaps"]
+    assert len(gaps) == 3
+    assert [g["gap_mm"] for g in gaps] == sorted(g["gap_mm"] for g in gaps)

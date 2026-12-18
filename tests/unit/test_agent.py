@@ -331,6 +331,104 @@ def test_连通性没检查完时_告诉模型哪些零件未检查_不当作悬
     assert payload["isolated_parts"] == []
 
 
+def with_solids(p: dict[str, Any], n: int, gaps: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    out = {**p, "solids": n}
+    if gaps is not None:
+        out["solid_gaps"] = gaps
+    return out
+
+
+def test_块数变多且有块间距离时_notice_写出是哪一块_离主体多远():
+    # 对应护栏转录：中部圆环（体积占 4.2%）和立柱主体之间有约 10 mm 的缝
+    gaps = [{"volume_pct": 4.2, "gap_mm": 10.3, "center": [90.0, 0.0, 600.0]}]
+    first = {"Post": part((0, 0, 0), (20, 10, 100), 1000.0)}
+    second = {"Post": with_solids(first["Post"], 2, gaps)}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})]))
+    payload = payload_of_last_return(seen)
+    text = payload["notices"][0]
+    assert "4.2%" in text and "10.3 mm" in text and "(90, 0, 600)" in text
+    assert payload["parts"]["Post"]["solid_gaps"] == gaps  # 原始数据也给模型，不只在 notice 里
+
+
+def test_块间距离接近零时_notice_说明是贴着或点接触():
+    gaps = [{"volume_pct": 1.0, "gap_mm": 0.0, "center": [5.0, 0.0, 5.0]}]
+    first = {"Post": part((0, 0, 0), (20, 10, 100), 1000.0)}
+    second = {"Post": with_solids(first["Post"], 2, gaps)}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})]))
+    assert "贴着" in payload_of_last_return(seen)["notices"][0]
+
+
+def test_没有块间距离字段时_notice_照旧():
+    first = {"Post": part((0, 0, 0), (20, 10, 100), 1000.0)}
+    second = {"Post": with_solids(first["Post"], 2)}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})]))
+    text = payload_of_last_return(seen)["notices"][0]
+    assert "从 1 变成 2" in text and "mm" not in text.split("，")[0]
+
+
+def payload_of_last_return(seen: list[Any]) -> dict[str, Any]:
+    returns = [p.content for m in seen[-1]["messages"] if hasattr(m, "parts") for p in m.parts if p.part_kind == "tool-return"]
+    return json.loads(returns[-1])
+
+
+def test_零件实体块数变多时_notices_提示模型():
+    # 对应护栏转录：立柱第二次运行从 1 块变成 2 块，工具只报“连接完整”
+    first = {"Post": part((0, 0, 0), (20, 10, 100), 1000.0), "Rod": part((30, 0, 0), (34, 4, 100), 50.0)}
+    second = {**first, "Post": with_solids(first["Post"], 2)}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(good_result(second), {})]))
+    payload = payload_of_last_return(seen)
+    assert len(payload["notices"]) == 1
+    assert "Post" in payload["notices"][0] and "从 1 变成 2" in payload["notices"][0]
+    assert payload["parts"]["Post"]["solids"] == 2  # 原有的 solids 字段照旧
+
+
+def test_实体块数没变时不提示_多块的零件也不每次都提示():
+    rods = with_solids(part((30, 0, 0), (34, 4, 100), 50.0), 21)  # 一排杆本来就是多块
+    parts = {"Post": part((0, 0, 0), (20, 10, 100), 1000.0), "Rods": rods}
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(parts), {}), RunOutcome(good_result(dict(parts)), {})]))
+    assert "notices" not in payload_of_last_return(seen)
+
+
+def test_第一次运行没有可比的上一版_不提示实体块数():
+    parts = {"Rods": with_solids(part((30, 0, 0), (34, 4, 100), 50.0), 21)}
+    model, seen = scripted_model([("tool", "a"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(parts), {})]))
+    assert "notices" not in payload_of_last_return(seen)
+
+
+def test_追问的第一次运行与当前版本比实体块数():
+    old = {"Ring": part((0, 0, 0), (10, 10, 10), 100.0)}
+    new = {"Ring": with_solids(old["Ring"], 2)}
+    model, seen = scripted_model([("tool", "a"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(new), {})]), current_parts=old)
+    assert "Ring" in payload_of_last_return(seen)["notices"][0]
+
+
+def test_实体块数变少也提示_并和运行时的_notices_合并():
+    first = {"Pair": with_solids(part((0, 0, 0), (10, 10, 10), 100.0), 2)}
+    second = {"Pair": part((0, 0, 0), (10, 10, 10), 100.0)}
+    result = good_result(second)
+    result["notices"] = ["扫掠截面缩小了 10%"]
+    model, seen = scripted_model([("tool", "a"), ("tool", "b"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(first), {}), RunOutcome(result, {})]))
+    notices = payload_of_last_return(seen)["notices"]
+    assert notices[0] == "扫掠截面缩小了 10%" and "从 2 变成 1" in notices[1]
+
+
+def test_提示词的结束前核对包含实体块数():
+    text = system_prompt()
+    assert "实体块数符合预期" in text and "notices" in text
+
+
+def test_提示词写明_mirror_的_offset_是对称面位置():
+    assert "offset 是对称面的位置" in system_prompt() and "x=1000 为对称面" in system_prompt()
+
+
 def test_连通性检查完整时_不带未检查字段():
     model, seen = scripted_model([("tool", "code"), "好了"])
     turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG})]))
