@@ -262,13 +262,7 @@ def make_sweep_shape(
         sections.append(_section(profile, w_i, t_i, corner_radius, center, t, b, w))
 
     try:
-        pipe = Part.BRepOffsetAPI.MakePipeShell(spine)
-        pipe.setBiNormalMode(hint)
-        for wire in sections:
-            pipe.add(wire)
-        pipe.build()
-        pipe.makeSolid()
-        shape = pipe.shape()
+        shape = _build_pipe(spine, sections, hint, frenet=False)
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"扫掠失败（{exc}）。检查路径是否过于曲折，截面是否比路径的弯曲半径大") from None
 
@@ -276,9 +270,55 @@ def make_sweep_shape(
         raise ValueError(
             "扫掠结果不是有效的单个实体，路径可能自交或弯得太急。放缓弯曲、去掉折回的点，或缩小截面"
         )
-    if abs(shape.Volume - expected_volume) > VOLUME_TOLERANCE * expected_volume:
-        raise ValueError(
-            f"扫掠体积 {shape.Volume:.1f} mm³ 与截面沿路径积分的 {expected_volume:.1f} mm³ 相差过大，"
-            "结果不可信。放缓弯曲，或缩小截面"
-        )
+    if not _volume_ok(shape, expected_volume):
+        # 固定副法线的扫掠在路径离开 thickness_direction 的垂直平面（走成三维曲线）后，截面不再垂直于路径，体积会偏小。
+        # 圆截面没有朝向，可以换成跟随路径曲率的 Frenet 模式重做一次，结果仍要过同一道体积检查。
+        retry = _retry_round_with_frenet(spine, curve, tangent_at, pts, profile, width, thickness, end_width, end_thickness, expected_volume)
+        if retry is None:
+            raise ValueError(
+                f"扫掠体积 {shape.Volume:.1f} mm³ 与截面沿路径积分的 {expected_volume:.1f} mm³ 相差过大，"
+                "结果不可信。放缓弯曲，或缩小截面"
+            )
+        shape = retry
+    return shape
+
+
+def _build_pipe(spine, sections, hint: Vector, *, frenet: bool):
+    """沿 spine 放样各截面，返回实体。frenet 为真时截面朝向跟随路径曲率，否则固定副法线为 hint。"""
+    pipe = Part.BRepOffsetAPI.MakePipeShell(spine)
+    if frenet:
+        pipe.setFrenetMode(True)
+    else:
+        pipe.setBiNormalMode(hint)
+    for wire in sections:
+        pipe.add(wire)
+    pipe.build()
+    pipe.makeSolid()
+    return pipe.shape()
+
+
+def _volume_ok(shape, expected: float) -> bool:
+    return abs(shape.Volume - expected) <= VOLUME_TOLERANCE * expected
+
+
+def _retry_round_with_frenet(spine, curve, tangent_at, pts, profile, width, thickness, end_width, end_thickness, expected_volume):
+    """圆截面的扫掠在固定副法线下体积不对时，用 Frenet 模式重做。不适用或结果仍不合格时返回 None。
+
+    只对宽等于厚的圆截面重试：截面有朝向（椭圆、矩形）时，Frenet 会让它随路径扭转，朝向不再由 thickness_direction 决定。
+    截面用 Part.makeCircle 直接生成。固定副法线用的那种截面（单位圆经非均匀缩放得到）放进 Frenet 模式，放样出来的体积是 0（实测）。
+    直线路径（curve 为 None）没有曲率，Frenet 帧没有定义，不重试。成功时在 NOTICES 里记一句，让调用方（和模型）知道放样方式换过。
+    """
+    round_section = profile == "ellipse" and math.isclose(width, thickness, rel_tol=1e-9) and math.isclose(end_width, end_thickness, rel_tol=1e-9)
+    if not round_section or curve is None:
+        return None
+    try:
+        circles = []
+        for center, tangent, diameter in ((pts[0], tangent_at(curve.FirstParameter), width), (pts[-1], tangent_at(curve.LastParameter), end_width)):
+            circles.append(Part.Wire(Part.makeCircle(diameter / 2.0, center, _unit(tangent))))
+        shape = _build_pipe(spine, circles, Vector(0, 0, 1), frenet=True)
+    except Exception:  # noqa: BLE001  重试失败就回到原来的报错
+        return None
+    if shape.isNull() or not shape.isValid() or len(shape.Solids) != 1 or not _volume_ok(shape, expected_volume):
+        return None
+    NOTICES.append("这根圆截面的扫掠路径不在 thickness_direction 的垂直平面内，已改用跟随路径的方式放样，体积和截面积乘路径长一致。圆截面没有朝向，外形不受影响")
     return shape

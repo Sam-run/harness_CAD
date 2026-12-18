@@ -394,3 +394,71 @@ def test_重复使用同一目录时不读到上一次的进度(fc):
     result = fc.ok("cad_run_script", code="raise ValueError('boom')", document="reuse")
     assert result["ok"] is False
     assert json.loads((out / "progress.json").read_text(encoding="utf-8"))["stage"] == "运行代码"
+
+
+# ---------------------------------------------------------------- 扫掠：三维路径上的圆截面改用跟随路径放样
+
+# 路径绕 Z 轴螺旋上升，X、Y 方向都有振幅，不在 thickness_direction（Y）的垂直平面里。线上的三股绳就是这种路径
+HELIX_STRAND = "[(1.5 * math.sin(2 * math.pi * z / 12), 1.5 * math.cos(2 * math.pi * z / 12), z) for z in [i * 60 / 8 for i in range(9)]]"
+
+
+def test_三维路径上的圆截面扫掠体积偏小时改用跟随路径放样(fc):
+    code = f"pts = {HELIX_STRAND}\npart('Strand', sweep(pts, 1.05, 1.05, thickness_direction=(0, 1, 0)))\n"
+    result = fc.ok("cad_run_script", code=code, document="helix")
+    assert result["ok"], result["error"]
+    assert any("跟随路径" in n for n in result["notices"]), result.get("notices")
+    # 圆截面积乘路径长约 53 mm³，重试后的体积要落在检查的容差内
+    assert 50 < result["parts"]["Strand"]["volume_mm3"] < 57, result["parts"]["Strand"]
+
+
+def test_三维路径上的非圆截面不重试仍然报体积不符(fc):
+    # 椭圆截面有朝向，Frenet 会让它随路径扭转，朝向不再由 thickness_direction 决定，所以不换模式
+    code = f"pts = {HELIX_STRAND}\npart('Strand', sweep(pts, 2.0, 1.0, thickness_direction=(0, 1, 0)))\n"
+    result = fc.ok("cad_run_script", code=code, document="helix-oval")
+    assert result["ok"] is False
+    assert "扫掠体积" in result["error"]["message"]
+
+
+def test_平面路径上的扫掠不触发重试_没有跟随路径的_notice(fc):
+    code = "part('Arc', sweep([(0, 0, 0), (15, 0, 8), (30, 0, 10), (45, 0, 8), (60, 0, 0)], 1.05, 1.05))\n"
+    result = fc.ok("cad_run_script", code=code, document="planar")
+    assert result["ok"], result["error"]
+    assert "notices" not in result
+
+
+# ---------------------------------------------------------------- 手写轮廓的报错提示
+
+def test_非平面多边形建面失败时提示拆成三角形(fc):
+    code = (
+        "pts = [Vector(0, 0, 0), Vector(10, 0, 0), Vector(10, 5, 3), Vector(0, 5, 0)]\n"
+        "part('Plate', Part.Face(Part.makePolygon(pts + [pts[0]])).extrude(Vector(0, 0, 2)))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="nonplanar")
+    assert result["ok"] is False
+    assert "Failed to create face" in result["error"]["message"]
+    assert "拆成三角形" in result["error"]["hint"]
+
+
+def test_轮廓没闭合就拉伸时提示壳没有闭合而不是布尔共面(fc):
+    code = (
+        "w = Part.makePolygon([Vector(0, 0, 0), Vector(10, 0, 0), Vector(10, 0, 10), Vector(0, 0, 10)])\n"
+        "part('Plate', Part.Face(w).extrude(Vector(0, 3, 0)))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="openwire")
+    assert result["ok"] is False
+    message = result["error"]["message"]
+    assert "壳没有闭合" in message and "轮廓没有闭合" in message
+    assert "共面" not in message
+
+
+def test_壳闭合但几何无效时仍然给原来的提示(fc):
+    # 开放壳的新提示只在壳没闭合时出现。自交的蝴蝶结轮廓拉伸出来的壳是闭合的，保持原来的排查方向
+    code = (
+        "w = Part.makePolygon([Vector(0, 0, 0), Vector(10, 0, 10), Vector(10, 0, 0), Vector(0, 0, 10), Vector(0, 0, 0)])\n"
+        "part('Bow', Part.Face(w).extrude(Vector(0, 3, 0)))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="bowtie")
+    assert result["ok"] is False
+    message = result["error"]["message"]
+    assert "isValid 为 False" in message and "共面" in message
+    assert "壳没有闭合" not in message

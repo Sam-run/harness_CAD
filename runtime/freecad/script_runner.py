@@ -223,6 +223,12 @@ def _explain_occ(exc: BaseException, source: str) -> str | None:
         return "OCC 报“Line through identical points”：几何里有两点重合。常见原因：截面圆角半径等于或超过截面最小边的一半、路径里有重复或几乎重合的点、布尔运算后留下零长度的边。"
     if "no suitable edges" in text:
         return "fillet 没有选到能倒圆角的棱：select 条件选空了，或棱太短、半径太大。减小半径，或不传 select 让所有棱都倒（形状复杂时改用更简单的形状再倒）。"
+    if "Failed to create face from wire" in text:
+        return (
+            "Part.Face 建不出面：给它的线框不是一个平面上的闭合轮廓。最常见的是多边形的点不在同一个平面里（比如各点的 z 不同又不共面），"
+            "或线框没有首尾闭合。非平面的多边形先拆成三角形，每个三角形（3 个点加回到第一个点）单独建面再拼成体；"
+            "轮廓本来就该在一个平面上时，检查每个点是不是都落在这个平面上（XZ 平面的轮廓 y 要全部相同）。"
+        )
     if "Null shape" in text:
         return "上一步布尔运算或扫掠得到了空形状：fuse/cut/common 的两个形状没有交集或一个是空的。先单独把每个输入形状 part() 登记出来看是否有效。"
     if "BRep_API" in text or "NotDone" in text or "Standard_" in text:

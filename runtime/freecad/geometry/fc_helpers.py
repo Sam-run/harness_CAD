@@ -184,6 +184,14 @@ def _refuse_fillet(message):
     raise ValueError(message)
 
 
+def _has_open_shell(solid) -> bool:
+    """实体里有没有没闭合的壳。轮廓没闭合就拉伸得到的就是这种。"""
+    try:
+        return any(not shell.isClosed() for shell in solid.Shells)
+    except Exception:  # noqa: BLE001  检查本身出错时按普通无效处理，不能盖住原来的报错
+        return False
+
+
 def part(name, shape, note=""):
     """登记一个最终零件。每个零件必须是一个有效的实体，名字以字母开头，只含字母数字和下划线。允许由几块组成。"""
     if not isinstance(name, str) or not NAME_RE.match(name):
@@ -197,6 +205,13 @@ def part(name, shape, note=""):
         raise ValueError(f"零件 {name} 里没有实体（只有面或线）。检查布尔运算的结果，或扫掠、倒角有没有真的生成实体")
     for solid in solids:
         if not solid.isValid():
+            if _has_open_shell(solid):
+                # 最常见的来源是手写轮廓拉伸时，轮廓的边没有首尾相接，拉出来的壳是开放的。按布尔运算共面去排查会白费次数
+                raise ValueError(
+                    f"零件 {name} 的几何无效：实体的壳没有闭合（体积 {solid.Volume:.1f} mm³）。"
+                    "最常见的原因是拉伸前的轮廓没有闭合：Part.Wire 里相邻两条边的终点和起点要重合，最后一条边要回到第一条边的起点。"
+                    "逐条检查相邻边的端点坐标，不要凭眼睛看"
+                )
             raise ValueError(
                 f"零件 {name} 的几何无效（isValid 为 False）。常见原因：布尔运算的两个形状刚好共面或相切（把其中一个错开 0.01 mm 再试），"
                 "或旋转、镜像后和别的形状贴在同一个面上，或扫掠路径自交"
