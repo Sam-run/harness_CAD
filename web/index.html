@@ -60,6 +60,16 @@
   .id-foot .id-msg { flex: 1; min-width: 0; color: var(--ink-3); font-size: 12px; }
   .pop-item small.tail { margin-left: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
+  /* 顶栏右侧：联系方式，默认只有一个灰色文字按钮，点开后显示小红书二维码 */
+  .contact { position: relative; grid-column: 3; justify-self: end; }
+  .contact .sess-btn { color: var(--ink-3); }
+  .contact .sess-btn:hover, .contact .sess-btn[aria-expanded="true"] { color: var(--ink); }
+  .contact-pop { left: auto; right: 0; width: 220px; padding: 16px; text-align: center; }
+  .contact-qr { display: block; width: 160px; height: 160px; margin: 0 auto; }
+  .contact-tip { margin: 8px 0 0; color: var(--ink-2); }
+  .contact-id { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--ink-3); font-size: 12px; }
+  .contact-id code { color: var(--ink-2); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; user-select: all; }
+
 
   /* 主体：左侧对话，右侧结果 */
   .split { display: grid; grid-template-columns: minmax(380px, 40%) minmax(0, 1fr); min-height: 0; }
@@ -259,7 +269,8 @@
 
   @media (max-width: 1000px) {
     body { display: block; height: auto; }
-    .top { height: 56px; padding: 0 16px; grid-template-columns: 1fr; }
+    .top { height: 56px; padding: 0 16px; grid-template-columns: minmax(0, 1fr) auto; }
+    .contact { grid-column: 2; }
     .split { display: block; }
     .left { min-height: 80vh; border-right: 0; border-bottom: 1px solid var(--line); }
     .thread { min-height: 40vh; }
@@ -290,7 +301,21 @@
       <div class="pop pop-ids" id="idsPop" hidden></div>
     </div>
   </div>
-  <div></div>
+  <div class="contact">
+    <button type="button" class="sess-btn" id="btnContact" aria-haspopup="true" aria-expanded="false">
+      <span>联系</span>
+      <svg class="ic" aria-hidden="true"><use href="/static/icons.svg#i-caret-down"></use></svg>
+    </button>
+    <div class="pop contact-pop" id="contactPop" hidden>
+      <!-- 二维码在第一次展开时才加载，不占首屏请求 -->
+      <img class="contact-qr" id="contactQr" data-src="/static/xhs-qr.png" alt="小红书二维码" width="160" height="160">
+      <p class="contact-tip">小红书扫码，反馈或交流</p>
+      <div class="contact-id">
+        <span>小红书号</span><code>736095687</code>
+        <button type="button" class="id-copy" id="contactCopy" data-copy="736095687">复制</button>
+      </div>
+    </div>
+  </div>
 </header>
 
 <div class="split">
@@ -1199,11 +1224,12 @@
   const closePop = (pop, btn) => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
   const closeIds = () => closePop($('idsPop'), $('btnIds'));
   const closeDl = () => closePop($('dlPop'), $('btnDl'));
+  const closeContact = () => closePop($('contactPop'), $('btnContact'));
 
   $('btnSessions').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('sessPop').hidden;
-    if (open) { closeIds(); closeDl(); }
+    if (open) { closeIds(); closeDl(); closeContact(); }
     $('sessPop').hidden = !open;
     $('btnSessions').setAttribute('aria-expanded', String(open));
     if (open) loadSessions().then(renderSessions).catch(() => {});
@@ -1212,10 +1238,11 @@
     if (!event.target.closest('.sess') || !event.target.closest('.sess').contains($('btnSessions'))) closePop($('sessPop'), $('btnSessions'));
     if (!event.target.closest('.sess') || !event.target.closest('.sess').contains($('btnIds'))) closeIds();
     if (!event.target.closest('.dl')) closeDl();
+    if (!event.target.closest('.contact')) closeContact();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    closePop($('sessPop'), $('btnSessions')); closeIds(); closeDl();
+    closePop($('sessPop'), $('btnSessions')); closeIds(); closeDl(); closeContact();
   });
   $('sessPop').addEventListener('click', (event) => {
     const del = event.target.closest('[data-del]');
@@ -1229,7 +1256,7 @@
   $('btnIds').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('idsPop').hidden;
-    if (open) closePop($('sessPop'), $('btnSessions'));
+    if (open) { closePop($('sessPop'), $('btnSessions')); closeContact(); }
     $('idsPop').hidden = !open;
     $('btnIds').setAttribute('aria-expanded', String(open));
     if (open) renderIds();
@@ -1242,8 +1269,25 @@
   $('btnDl').addEventListener('click', (event) => {
     event.stopPropagation();
     const open = $('dlPop').hidden;
+    if (open) closeContact();
     $('dlPop').hidden = !open;
     $('btnDl').setAttribute('aria-expanded', String(open));
+  });
+  $('btnContact').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = $('contactPop').hidden;
+    if (open) { closePop($('sessPop'), $('btnSessions')); closeIds(); closeDl(); }
+    $('contactPop').hidden = !open;
+    $('btnContact').setAttribute('aria-expanded', String(open));
+    const qr = $('contactQr');
+    if (open && !qr.getAttribute('src')) qr.src = qr.dataset.src;
+  });
+  $('contactCopy').addEventListener('click', async () => {
+    const button = $('contactCopy');
+    let label = '已复制';
+    try { await navigator.clipboard.writeText(button.dataset.copy); } catch (_) { label = '请手动复制'; }
+    button.textContent = label;
+    setTimeout(() => { button.textContent = '复制'; }, 1500);
   });
   $('btnRef').addEventListener('click', () => { S.refOpen = !S.refOpen; renderRight(); });
 
