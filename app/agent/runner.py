@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     PartDeltaEvent,
+    PartEndEvent,
     PartStartEvent,
     TextPart,
     TextPartDelta,
@@ -25,6 +26,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model
 
 from app.agent import events
+from app.agent.draft import TextGate
 from app.agent.history import keep_latest_preview, strip_for_storage
 from app.agent.prompt import MAX_RUNS_PER_TURN, system_prompt
 from app.agent.tools import Backend, ModelCodeFailed, TurnDeps, run_freecad
@@ -96,7 +98,7 @@ async def run_turn(
     history = history_from_json(history_json)
     deps = TurnDeps(backend=backend, emit=emit, previous_parts=current_parts, max_runs=max_runs)
     result = TurnResult(history_json=history_json)
-    parts: list[str] = []
+    gate = TextGate()
     try:
         async with agent.run_stream_events(
             user_prompt(text, images),
@@ -108,9 +110,8 @@ async def run_turn(
             usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
         ) as stream:
             async for event in stream:
-                delta = _text_delta(event)
+                delta = _gated_text(gate, event)
                 if delta:
-                    parts.append(delta)
                     emit(events.text(delta))
                 elif type(event).__name__ == "AgentRunResultEvent":
                     run = event.result
@@ -156,10 +157,14 @@ def runs_exhausted_note(max_runs: int, versions: list[int], current_version: int
     return f"本轮已用完 {max_runs} 次运行，都没有成功，没有生成新版本，{kept}。可以回复“继续”让我接着改，或换个说法描述要改的地方。"
 
 
-def _text_delta(event: Any) -> str:
+def _gated_text(gate: TextGate, event: Any) -> str:
+    """这个事件现在可以发给页面的文字。英文思考草稿被网关写进正文时由 TextGate 扣住，见 app/agent/draft.py。"""
     if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-        return event.part.content
+        gate.reset(event.index)
+        return gate.feed(event.index, event.part.content)
     if isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
-        return event.delta.content_delta
+        return gate.feed(event.index, event.delta.content_delta)
+    if isinstance(event, PartEndEvent) and isinstance(event.part, TextPart):
+        return gate.end(event.index, has_next=event.next_part_kind is not None)
     return ""
 

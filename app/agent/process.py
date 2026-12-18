@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from app.agent.draft import looks_like_draft
+
 
 def _items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """一轮的过程条目：{kind: text} 和 {kind: tool}。最后一次建模之后的文字是最终回复，已在助手消息里，不重复。"""
@@ -33,7 +35,8 @@ def _items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in items:
         if item["kind"] == "tool" and item["state"] == "running":
             item["state"] = "fail"  # 轮次已经正常结束却没有结果，不让页面一直转圈
-    return [item for item in items if item["kind"] == "tool" or item["text"].strip()]
+    # 英文思考草稿（见 app/agent/draft.py）：现在服务端不再发出，这里处理已经存下来的旧轮次。此时每段文字后面都还有工具，不会误伤最终回复
+    return [item for item in items if item["kind"] == "tool" or (item["text"].strip() and not looks_like_draft(item["text"]))]
 
 
 def fold_turns(rows: Iterable[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:

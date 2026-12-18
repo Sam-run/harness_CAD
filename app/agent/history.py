@@ -15,11 +15,14 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
+    TextPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
+
+from app.agent.draft import looks_like_draft
 
 PREVIEW_MARK = "预览图"
 PLACEHOLDER = "（较早一次运行的预览图已省略）"
@@ -59,6 +62,11 @@ def keep_latest_preview(messages: list[ModelMessage]) -> list[ModelMessage]:
     return out
 
 
+def _drop_drafts(parts: list[Any]) -> list[Any]:
+    """去掉被写进正文的英文思考草稿（见 app/agent/draft.py）。最后一项是给用户的回复，不动。"""
+    return [p for i, p in enumerate(parts) if i == len(parts) - 1 or not (isinstance(p, TextPart) and looks_like_draft(p.content))]
+
+
 def _drop_run_freecad(message: ModelMessage, call_ids: set[str]) -> ModelMessage | None:
     """去掉一条消息里属于 run_freecad 的部分（调用、返回、重试提示、预览图）。去完没有内容就返回 None。
 
@@ -76,7 +84,8 @@ def _drop_run_freecad(message: ModelMessage, call_ids: set[str]) -> ModelMessage
         ]
         return dataclasses.replace(message, parts=kept) if kept else None  # type: ignore[type-var]
     if isinstance(message, ModelResponse):
-        kept = [p for p in message.parts if not (isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME)]
+        # 先在原回复上去草稿：此时草稿后面还跟着工具调用，调用丢掉以后它就成了最后一项，再判断就认不出来了
+        kept = [p for p in _drop_drafts(list(message.parts)) if not (isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME)]
         # 只剩思考内容的回复没有可留的东西
         return dataclasses.replace(message, parts=kept) if any(not isinstance(p, ThinkingPart) for p in kept) else None  # type: ignore[type-var]
     return message
@@ -90,7 +99,8 @@ def strip_for_storage(messages: list[ModelMessage]) -> list[ModelMessage]:
       也会沿用历史里最近的一份代码，而不是系统提示里注入的当前版本代码，用户把版本回退后追问就不会基于旧版。
       当前版本的代码、零件和变化清单由系统提示提供，不依赖历史；
     * 清掉每条请求上携带的 instructions：它含当前版本的完整代码，pydantic-ai 会写进每条 ModelRequest，不清的话每次请求都存一份；
-    * 丢掉调用后，相邻的几条模型回复合成一条，免得出现连续的助手消息。
+    * 丢掉调用后，相邻的几条模型回复合成一条，免得出现连续的助手消息；
+    * 丢掉写进正文的英文思考草稿（线上出现过网关把思考放进 content，一轮三段共 4.5 万字符被存进历史，下一轮又发回给模型）。
     本轮内模型自己刚做的调用在落库之前不受影响，只影响下一轮开始时读到的历史。幂等：对已经处理过的历史再处理一次结果不变。
     """
     call_ids = {p.tool_call_id for m in messages if isinstance(m, ModelResponse) for p in m.parts if isinstance(p, ToolCallPart) and p.tool_name == TOOL_NAME}
@@ -102,7 +112,7 @@ def strip_for_storage(messages: list[ModelMessage]) -> list[ModelMessage]:
         if isinstance(m, ModelRequest):
             m = dataclasses.replace(m, instructions=None)  # type: ignore[type-var]
         if out and isinstance(m, ModelResponse) and isinstance(out[-1], ModelResponse):
-            m = dataclasses.replace(m, parts=[*out.pop().parts, *m.parts])  # type: ignore[attr-defined]
+            m = dataclasses.replace(m, parts=_drop_drafts([*out.pop().parts, *m.parts]))  # type: ignore[attr-defined]
         out.append(m)
     return out
 
