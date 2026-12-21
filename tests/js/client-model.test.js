@@ -1,121 +1,122 @@
 // 浏览器端的纯逻辑（client-src/model.js）和它与 Node 侧的约定：
-// Node 写出的清单、cad_job_status 的文本，必须能被浏览器端解析。两边各改各的，这里会先报出来。
+// Node 写出的清单（lib/codegen/manifest.js）、cad_job_status 的文本，必须能被浏览器端解析。两边各改各的，这里会先报出来。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  badgeOf, documentNameOf, exportOf, formatBbox, formatBytes, formatInt, formatMm, formatVolume, isResultFile, manifestText,
-  parseManifest, parseSessionFileAddress, parseStatusText, phaseOf, pollInterval, sessionFileAddress, sortViews, stepTone, stlFacets,
-  colorsByIndex, groupColor, groupParts, parseGlb, partTitle, selectionTitle, PALETTE, meshIssue,
-} from '../../client-src/model.js'
-import { makeT, DICTS } from '../../client-src/locale.js'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { createJob, loadJob, updateJob } from '../../lib/jobs.js'
-import { syncJob } from '../../lib/progress.js'
-import { resultFile } from '../../lib/result.js'
-import { makeJobStatus, statusText } from '../../lib/tools.js'
-import { GOOD_PLAN, GOOD_SCENE, FAN_REQUEST } from './helpers/fake-kimi.js'
-import { FakeFreecad } from './helpers/fake-freecad.js'
+import {
+  badgeOf, documentNameOf, elapsedSince, exportOf, formatBbox, formatBytes, formatElapsed, formatInt, formatMm, formatVolume, isResultFile, manifestText, meshOpen,
+  parseManifest, parseSessionFileAddress, parseStatusText, phaseOf, pollInterval, sessionFileAddress, sortViews, stlFacets,
+  colorsByIndex, groupColor, groupParts, parseGlb, partTitle, selectionTitle, PALETTE, SUPPORTED_SCHEMA,
+} from '../../client-src/model.js'
+import { makeT, DICTS } from '../../client-src/locale.js'
+import { buildManifest, RESULT_VERSION } from '../../lib/codegen/manifest.js'
+import { computeChanges } from '../../lib/codegen/changes.js'
 
-const DOC = 'FanRotor'
-const PLAN = {
-  ...GOOD_PLAN,
-  steps: [
-    { step_id: 's1', tool: 'cad_create_document', arguments: { document: DOC } },
-    { step_id: 's2', tool: 'cad_create_primitive', arguments: { document: DOC, component_name: 'Hub', primitive_type: 'cylinder', parameters: { radius: 250, height: 120 } }, depends_on: ['s1'] },
-    { step_id: 's3', tool: 'cad_validate', arguments: { document: DOC, expect_solids: 1, expect_bbox_diameter_mm: 500 }, depends_on: ['s2'] },
-    { step_id: 's4', tool: 'cad_export', arguments: { document: DOC, formats: ['FCStd', 'STEP', 'STL'] }, depends_on: ['s3'] },
-    { step_id: 's5', tool: 'cad_render_preview', arguments: { document: DOC }, depends_on: ['s4'] },
-  ],
+// 一份有两个版本、一次失败运行的任务记录（字段与 lib/codegen/store.js 一致）
+function sampleJob(extra = {}) {
+  const part = (lo, hi, volume, solids = 1) => ({ min: lo, max: hi, size: hi.map((h, i) => h - lo[i]), volume_mm3: volume, solids })
+  const v1 = { version: 1, turn: 1, at: '2026-01-01T00:00:00.000Z', document: 'job-0123456789ab-t1-1', parts: { Body: part([0, 0, 0], [20, 10, 10], 2000) }, changes: { first: true },
+    files: { FCStd: { name: 'model.FCStd', bytes: 10 }, STEP: { name: 'model.step', bytes: 9 }, STL: { name: 'model.stl', bytes: 800 }, GLB: { name: 'model.glb', bytes: 700 } },
+    exports: { FCStd: { ok: true, bytes: 10, objects: 1 }, STEP: { ok: true, bytes: 9, solids: 1 }, STL: { ok: true, bytes: 800, facets: 12, closed: true }, GLB: { ok: true, bytes: 700, parts: 1 } },
+    views: ['iso', 'front'], overall: { size: [20, 10, 10] }, connectivity: { groups: [['Body']], isolated: [] }, notices: [] }
+  const parts2 = { Body: part([0, 0, 0], [30, 10, 10], 3000), Lid: part([0, 0, 10], [30, 10, 12], 660) }
+  const v2 = { ...v1, version: 2, turn: 2, document: 'job-0123456789ab-t2-1', parts: parts2, changes: computeChanges(v1.parts, parts2),
+    files: { ...v1.files, GLB: { name: 'model.glb', bytes: 900 } }, overall: { size: [30, 10, 12] } }
+  return {
+    job_id: 'job-0123456789ab', state: 'DONE', updated_at: new Date().toISOString(), request: '做盒子', error: null, progress: null,
+    turns: [
+      { n: 1, request: '做盒子', process: [{ kind: 'run', n: 1, state: 'ok', elapsed_s: 3 }] },
+      { n: 2, request: '再长一点，加盖子', process: [{ kind: 'run', n: 1, state: 'fail', error: 'NameError: x', elapsed_s: 1 }, { kind: 'run', n: 2, state: 'ok', elapsed_s: 4 }] },
+    ],
+    versions: [v1, v2], ...extra,
+  }
 }
-
-async function setup() {
-  const dataDir = await mkdtemp(join(tmpdir(), 'aicad-data-'))
-  const fc = await FakeFreecad.create()
-  const job = await createJob(dataDir, { request: FAN_REQUEST })
-  await updateJob(dataDir, job.job_id, {}, { state: 'ANALYZING' })
-  await updateJob(dataDir, job.job_id, { scene: structuredClone(GOOD_SCENE) }, { state: 'PLANNING' })
-  await updateJob(dataDir, job.job_id, { plan: PLAN, plan_at: new Date(fc.clock * 1000 - 5000).toISOString() }, { state: 'MODELING' })
-  return { dataDir, fc, jobId: job.job_id, models: join(fc.root, 'models'), cleanup: () => Promise.all([rm(dataDir, { recursive: true, force: true }), fc.cleanup()]) }
-}
+const manifestOf = (job, fcDir = '/fc') => parseManifest(JSON.stringify(buildManifest(job, fcDir)))
 
 // ---------------------------------------------------------------- 与 Node 侧的约定
 
-test('约定：Node 写出的清单（建模中、完成）都能被浏览器端解析，字段对得上', async () => {
-  const t = await setup()
-  try {
-    await t.fc.doneStep(PLAN.steps[0])
-    await syncJob(t.dataDir, t.fc.root, t.jobId)
-    const file = resultFile(t.dataDir, await loadJob(t.dataDir, t.jobId))
-    let parsed = parseManifest(await readFile(file, 'utf8'))
-    assert.equal(parsed.ok, true)
-    assert.equal(parsed.data.document, DOC)
-    assert.equal(parsed.data.stepsCompleted, 1)
-    assert.equal(phaseOf(parsed.data), 'building')
-    assert.deepEqual(badgeOf(parsed.data), { key: 'running', tone: 'active' })
-
-    await t.fc.doneStep(PLAN.steps[1])
-    await t.fc.done('cad_validate', PLAN.steps[2].arguments, { passed: true, failures: [], valid: true, solids: 1, volume_mm3: 2.4e7, bbox_mm: { x: 500, y: 500, z: 120 } })
-    await t.fc.done('cad_export', PLAN.steps[3].arguments, {
-      files: [{ format: 'STL', path: join(t.models, 'exports', `${DOC}.stl`), bytes: 5000, reimport_facets: 100, reimport_closed: true }],
-    })
-    await syncJob(t.dataDir, t.fc.root, t.jobId)
-    parsed = parseManifest(await readFile(file, 'utf8'))
-    assert.equal(parsed.ok, true)
-    const d = parsed.data
-    assert.equal(phaseOf(d), 'ready')
-    assert.deepEqual(badgeOf(d), { key: 'completed', tone: 'ok' })
-    assert.equal(d.validation.solids, 1)
-    assert.equal(d.validation.bbox.x, 500)
-    assert.equal(exportOf(d, 'STL').facets, 100)
-    assert.equal(exportOf(d, 'STL').closed, true)
-    assert.match(d.exports.rev, /^fc-[0-9a-f]{12}$/)
-    assert.deepEqual(d.steps.map((s) => stepTone(s.status)), ['done', 'done', 'done', 'done', 'todo'])
-    assert.deepEqual(d.components.map((c) => c.id), ['Hub', 'Shaft', 'Blade'])
-    assert.equal(d.components.find((c) => c.id === 'Blade').count, 24)
-  } finally {
-    await t.cleanup()
-  }
+test('约定：Node 写出的清单，浏览器端能解析，字段对得上', () => {
+  assert.equal(SUPPORTED_SCHEMA, RESULT_VERSION, '两边的清单版本号必须一致')
+  const r = manifestOf(sampleJob())
+  assert.equal(r.ok, true)
+  const d = r.data
+  assert.deepEqual([d.jobId, d.state, d.request, d.error, d.progress, d.version], ['job-0123456789ab', 'DONE', '再长一点，加盖子', null, null, 2])
+  assert.equal(d.document, 'job-0123456789ab-t2-1')
+  assert.deepEqual(d.parts.map((p) => [p.name, p.size, p.volumeMm3, p.solids]), [['Body', [30, 10, 10], 3000, 1], ['Lid', [30, 10, 2], 660, 1]])
+  assert.equal(d.check.parts, 2)
+  assert.deepEqual(d.check.isolated, [])
+  assert.equal(d.changes.count, 2, 'Body 变长、新增 Lid')
+  assert.match(d.changes.text, /Lid/)
+  assert.deepEqual(d.exports.files.map((f) => f.format).sort(), ['FCStd', 'GLB', 'STEP', 'STL'])
+  assert.equal(d.exports.rev, 'job-0123456789ab-t2-1')
+  assert.ok(d.exports.files.every((f) => f.path.startsWith('/fc/models/job-0123456789ab-t2-1/')))
+  assert.deepEqual(exportOf(d, 'GLB').parts.map((p) => [p.name, p.solids]), [['Body', 1], ['Lid', 1]])
+  assert.equal(exportOf(d, 'STL').closed, true)
+  assert.equal(exportOf(d, 'STL').facets, 12)
+  assert.deepEqual(d.previews.files.map((f) => f.view), ['iso', 'front'])
+  assert.deepEqual(d.versions.map((v) => [v.version, v.turn, v.parts]), [[1, 1, 1], [2, 2, 2]])
+  assert.equal(d.versions[0].change, '')
+  assert.match(d.versions[1].change, /Lid/)
+  assert.deepEqual(d.process.map((p) => [p.n, p.state, p.error]), [[1, 'fail', 'NameError: x'], [2, 'ok', '']])
+  assert.equal(phaseOf(d), 'ready')
+  assert.deepEqual(badgeOf(d), { key: 'completed', tone: 'ok' })
+  assert.equal(meshOpen(d), false)
 })
 
-test('约定：cad_job_status 的文本能被浏览器端解析出任务、进度和清单路径', async () => {
-  const t = await setup()
-  try {
-    await t.fc.doneStep(PLAN.steps[0])
-    const status = await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })
-    const parsed = parseStatusText(statusText(status))
-    assert.equal(parsed.ok, true)
-    assert.equal(parsed.jobId, t.jobId)
-    assert.equal(parsed.state, 'MODELING')
-    assert.equal(parsed.done, 1)
-    assert.equal(parsed.total, 4)
-    assert.equal(parsed.resultFile, status.result_file)
-    assert.equal(parsed.failed, null)
-    assert.equal(isResultFile(parsed.resultFile), true)
-  } finally {
-    await t.cleanup()
-  }
+test('约定：建模中、失败、没有版本的清单各自的阶段和徽标', () => {
+  const running = manifestOf(sampleJob({ state: 'RUNNING', versions: [], turns: [{ n: 1, request: '做盒子', process: [{ kind: 'run', n: 1, state: 'running' }] }], progress: { stage: 'running', run: 1, since: '2026-01-01T00:00:00.000Z' } })).data
+  assert.equal(running.version, null)
+  assert.deepEqual(running.progress, { run: 1, since: '2026-01-01T00:00:00.000Z' })
+  assert.equal(phaseOf(running), 'building')
+  assert.deepEqual(badgeOf(running), { key: 'running', tone: 'active' })
+
+  const failed = manifestOf(sampleJob({ state: 'FAILED', versions: [], error: '模型反复写出错误的代码' })).data
+  assert.equal(failed.error, '模型反复写出错误的代码')
+  assert.equal(phaseOf(failed), 'failed')
+  assert.deepEqual(badgeOf(failed), { key: 'failed', tone: 'bad' })
+
+  // 以前成功过、这一轮失败：仍显示上一个可用版本
+  const kept = manifestOf(sampleJob({ state: 'FAILED', error: '这一轮失败了' })).data
+  assert.equal(kept.version, 2)
+  assert.equal(phaseOf(kept), 'ready')
+  assert.deepEqual(badgeOf(kept), { key: 'failed', tone: 'bad' })
+
+  // 正常结束但没有生成模型（只回答了问题）
+  const none = manifestOf(sampleJob({ versions: [], turns: [{ n: 1, request: '这是什么', process: [] }] })).data
+  assert.equal(phaseOf(none), 'empty')
+  assert.deepEqual(badgeOf(none), { key: 'noModel', tone: 'warn' })
 })
 
-test('约定：失败的任务，状态文本里的失败步骤和原因被解析出来', async () => {
-  const t = await setup()
-  try {
-    await t.fc.doneStep(PLAN.steps[0])
-    await t.fc.fail(PLAN.steps[1].tool, PLAN.steps[1].arguments, '几何无效')
-    const status = await makeJobStatus({ dataDir: t.dataDir, fcDir: t.fc.root }).execute({ job_id: t.jobId })
-    const parsed = parseStatusText(statusText(status))
-    assert.equal(parsed.state, 'FAILED')
-    assert.deepEqual(parsed.failed, { step: 's2', tool: 'cad_create_primitive', error: '几何无效' })
-  } finally {
-    await t.cleanup()
-  }
+test('约定：STL 不闭合时给出提示条件；没有导出时不下结论', () => {
+  const job = sampleJob()
+  job.versions[1].exports.STL.closed = false
+  assert.equal(meshOpen(manifestOf(job).data), true)
+  job.versions[1].files = {}
+  assert.equal(meshOpen(manifestOf(job).data), false)
+})
+
+test('约定：cad_job_status 文本的第一行和清单行能被解析出任务、状态、版本和清单路径', () => {
+  const text = [
+    '任务 job-0123456789ab：DONE，当前版本 v2，3 个零件',
+    '请求：再长一点',
+    '结果页清单：/Users/me/data/results/job-0123456789ab/job-0123456789ab.cad.json',
+  ].join('\n')
+  const parsed = parseStatusText(text)
+  assert.deepEqual(parsed, { ok: true, jobId: 'job-0123456789ab', state: 'DONE', version: 2, resultFile: '/Users/me/data/results/job-0123456789ab/job-0123456789ab.cad.json' })
+  assert.equal(isResultFile(parsed.resultFile), true)
+  const none = parseStatusText('任务 job-0123456789ab：RUNNING，还没有可用版本\n结果页清单：/x/a.cad.json')
+  assert.deepEqual([none.ok, none.state, none.version], [true, 'RUNNING', null])
+  assert.equal(parseStatusText('任务 job-0123456789ab：FAILED，还没有可用版本').resultFile, '')
 })
 
 test('约定：查询失败的文本不会被误判成状态', () => {
   assert.equal(parseStatusText('查询失败：没有找到任务 job-000000000000').ok, false)
+  assert.equal(parseStatusText('任务 job-xyz：DONE，当前版本 v1').ok, false)
+  assert.equal(parseStatusText('任务 job-0123456789ab：PAUSED，当前版本 v1').ok, false)
   assert.equal(parseStatusText('').ok, false)
 })
 
@@ -123,49 +124,51 @@ test('约定：查询失败的文本不会被误判成状态', () => {
 
 test('parseManifest：GLB 文件的部件清单被解析，缺字段的部件被丢弃', () => {
   const r = parseManifest(JSON.stringify({
-    schema: 1,
-    exports: { files: [{ format: 'GLB', path: '/m/a.glb', reimport_parts: 2, reimport_facets: 30, parts: [{ name: 'Hub', solids: 1, facets: 10 }, { name: 'Arr', solids: 24 }, { solids: 3 }, 'x', null] }, { format: 'STL', path: '/m/a.stl' }] },
+    schema: 2,
+    exports: { files: [{ format: 'GLB', path: '/m/a.glb', parts: [{ name: 'Hub', solids: 1, facets: 10 }, { name: 'Arr', solids: 24 }, { solids: 3 }, 'x', null] }, { format: 'STL', path: '/m/a.stl' }] },
   }))
-  const glb = exportOf(r.data, 'GLB')
-  assert.equal(glb.partCount, 2)
-  assert.deepEqual(glb.parts, [
+  assert.deepEqual(exportOf(r.data, 'GLB').parts, [
     { name: 'Hub', solids: 1, facets: 10, component: '', label: '' },
     { name: 'Arr', solids: 24, facets: undefined, component: '', label: '' },
   ])
   assert.deepEqual(exportOf(r.data, 'STL').parts, [])
-  assert.equal(exportOf(r.data, 'STL').partCount, undefined)
 })
 
-test('parseManifest：坏 JSON、不是对象、版本不对分别给出原因', () => {
+test('parseManifest：坏 JSON、不是对象、版本不对分别给出原因（旧版本的清单也算版本不对）', () => {
   assert.deepEqual(parseManifest('{ 坏的'), { ok: false, reason: 'parse' })
   assert.deepEqual(parseManifest('[1,2]'), { ok: false, reason: 'parse' })
   assert.deepEqual(parseManifest('null'), { ok: false, reason: 'parse' })
-  assert.deepEqual(parseManifest('{"schema":2}'), { ok: false, reason: 'version' })
+  assert.deepEqual(parseManifest('{"schema":1}'), { ok: false, reason: 'version' })
+  assert.deepEqual(parseManifest('{"schema":99}'), { ok: false, reason: 'version' })
   assert.deepEqual(parseManifest('{}'), { ok: false, reason: 'version' })
 })
 
 test('parseManifest：字段缺失或类型不对时逐项兜底，不抛错', () => {
   const r = parseManifest(JSON.stringify({
-    schema: 1,
+    schema: 2,
     document: 7,
-    steps: [null, 'x', { step_id: 's1', tool: 'cad_validate', status: 3, attempts: 'many' }],
-    validation: { solids: 'many', volume_mm3: null, bbox_mm: { x: 1 }, failures: [1, 'ok'] },
-    exports: { files: [{ path: 5 }, { format: 'STL', path: '/a/b.stl', bytes: 'big' }, null] },
+    version: 'x',
+    progress: { run: 'a', since: 5 },
+    parts: [null, 'x', { name: '' }, { name: 'A', size: [1, 2], volume_mm3: 'big', solids: 'many' }, { name: 'B', size: [1, 2, 3], volume_mm3: 9, solids: 4 }],
+    check: { parts: 'x', bbox_mm: { x: 1 }, isolated: [1, 'Lid'], notices: 'n', preview_error: 3 },
+    changes: { text: 5, count: 'x' },
+    exports: { files: [{ path: 5 }, { format: 'STL', path: '/a/b.stl', bytes: 'big', closed: 'yes' }, null] },
     previews: { files: 'nope' },
-    review: { issues: [{ severity: 'major' }, 3] },
-    components: [{ id: 'A' }, 4],
+    versions: [null, { version: 'x' }, { version: 3 }],
+    process: [null, { n: 'a', state: 'weird', not_counted: 1 }, { n: 4, state: 'ok', elapsed_s: 2, error: 9 }],
   }))
   assert.equal(r.ok, true)
   const d = r.data
   assert.equal(d.document, '')
-  assert.deepEqual(d.steps.map((s) => [s.id, s.status, s.attempts]), [['s1', 'PENDING', 0]])
-  assert.equal(d.validation.solids, undefined)
-  assert.equal(d.validation.bbox, undefined)
-  assert.deepEqual(d.validation.failures, ['ok'])
-  assert.deepEqual(d.exports.files.map((f) => [f.path, f.bytes]), [['/a/b.stl', undefined]])
+  assert.equal(d.version, null)
+  assert.deepEqual(d.progress, { run: 0, since: null })
+  assert.deepEqual(d.parts, [{ name: 'A', size: undefined, volumeMm3: undefined, solids: 1 }, { name: 'B', size: [1, 2, 3], volumeMm3: 9, solids: 4 }])
+  assert.deepEqual([d.check.parts, d.check.bbox, d.check.isolated, d.check.notices, d.check.previewError], [0, undefined, ['Lid'], [], ''])
+  assert.deepEqual(d.changes, { text: '', count: 0 })
+  assert.deepEqual(d.exports.files.map((f) => [f.path, f.bytes, f.closed]), [['/a/b.stl', undefined, undefined]])
   assert.deepEqual(d.previews.files, [])
-  assert.equal(d.review.issues[0].severity, 'major')
-  assert.deepEqual(d.components.map((c) => c.id), ['A'])
+  assert.deepEqual(d.versions, [{ version: 3, turn: 0, at: '', parts: 0, change: '' }])
+  assert.deepEqual(d.process.map((p) => [p.n, p.state, p.notCounted, p.elapsed, p.error]), [[0, 'running', false, undefined, ''], [4, 'ok', false, 2, '']])
 })
 
 test('manifestText：text-pages 没读完（eof 为 false）时不解析，避免拿到半截 JSON', () => {
@@ -175,30 +178,22 @@ test('manifestText：text-pages 没读完（eof 为 false）时不解析，避�
   assert.equal(manifestText(undefined), '')
 })
 
-test('phaseOf / badgeOf：有 STL 就显示模型；失败但没导出过显示失败页；过时和校验未通过各有徽标', () => {
-  const base = { state: 'MODELING', validation: null, exports: { stale: false, files: [] } }
-  assert.equal(phaseOf(base), 'building')
-  assert.equal(phaseOf({ ...base, state: 'FAILED' }), 'failed')
-  const withStl = { ...base, exports: { stale: false, files: [{ format: 'STL' }] } }
-  assert.equal(phaseOf({ ...withStl, state: 'FAILED' }), 'ready', '以前导出过模型，失败了也还能看')
-  assert.deepEqual(badgeOf({ ...withStl, state: 'FAILED' }), { key: 'failed', tone: 'bad' })
-  assert.deepEqual(badgeOf({ ...withStl, state: 'COMPLETED', validation: { stale: false, passed: false } }), { key: 'checkFailed', tone: 'bad' })
-  assert.deepEqual(badgeOf({ ...withStl, state: 'COMPLETED', validation: { stale: true, passed: true } }), { key: 'stale', tone: 'warn' })
-  assert.deepEqual(badgeOf({ ...withStl, state: 'COMPLETED', exports: { stale: true, files: [{ format: 'STL' }] } }), { key: 'stale', tone: 'warn' })
+test('phaseOf：只有 GLB（没有 STL）、只有预览图都能显示模型', () => {
+  const base = { state: 'DONE', exports: { files: [] }, previews: { files: [] } }
+  assert.equal(phaseOf({ ...base, exports: { files: [{ format: 'GLB' }] } }), 'ready')
+  assert.equal(phaseOf({ ...base, previews: { files: [{ view: 'iso' }] } }), 'ready')
+  assert.equal(phaseOf({ ...base, exports: { files: [{ format: 'STEP' }] } }), 'empty', '只有 STEP 浏览器里没法看')
 })
 
-test('badgeOf：等预览自评或等用户决定时不是“已完成”；清单里没有闸门字段（旧清单）按 off 处理', () => {
-  const base = { state: 'REVIEWING', validation: { stale: false, passed: true }, exports: { stale: false, files: [] } }
-  assert.deepEqual(badgeOf({ ...base, gate: { status: 'not_reviewed', open: false } }), { key: 'reviewing', tone: 'active' })
-  assert.deepEqual(badgeOf({ ...base, gate: { status: 'blocked', open: false } }), { key: 'needsDecision', tone: 'warn' })
-  assert.deepEqual(badgeOf({ ...base, state: 'COMPLETED', gate: { status: 'accepted', open: true } }), { key: 'completed', tone: 'ok' })
-  const parsed = parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED' }))
-  assert.deepEqual(parsed.data.gate, { status: 'off', open: true, decision: null, note: '' })
-  assert.deepEqual(parsed.data.limitations, [])
-  const withGate = parseManifest(JSON.stringify({ schema: 1, state: 'REVIEWING', gate: { status: 'blocked', open: false, decision: null, note: '' }, limitations: ['透明机匣做不到', 7] }))
-  assert.equal(withGate.data.gate.status, 'blocked')
-  assert.equal(withGate.data.gate.open, false)
-  assert.deepEqual(withGate.data.limitations, ['透明机匣做不到'], '非字符串的条目被丢弃')
+test('已用时：从开始时间算到现在；解析不了或在未来按 0；一分钟内写秒，之后写分秒', () => {
+  const now = Date.parse('2026-01-01T00:02:05.000Z')
+  assert.equal(elapsedSince('2026-01-01T00:00:00.000Z', now), 125)
+  assert.equal(elapsedSince('乱写', now), 0)
+  assert.equal(elapsedSince(null, now), 0)
+  assert.equal(elapsedSince('2026-01-02T00:00:00.000Z', now), 0)
+  assert.equal(formatElapsed(7), '7s')
+  assert.equal(formatElapsed(125), '2m 05s')
+  assert.equal(formatElapsed(-1), '')
 })
 
 // ---------------------------------------------------------------- 格式和小工具
@@ -224,9 +219,9 @@ test('格式：字节、毫米、体积、包围盒、千分位', () => {
   assert.equal(formatInt(NaN), '')
 })
 
-test('pollInterval：进行中的任务快，结束后的任务慢；sortViews 按等轴测、正、侧、俯排序，未知视角排最后', () => {
-  assert.ok(pollInterval('MODELING') < pollInterval('COMPLETED'))
-  assert.equal(pollInterval('COMPLETED'), pollInterval('FAILED'))
+test('pollInterval：建模中快，结束后慢；sortViews 按等轴测、正、侧、俯排序，未知视角排最后', () => {
+  assert.ok(pollInterval('RUNNING') < pollInterval('DONE'))
+  assert.equal(pollInterval('DONE'), pollInterval('FAILED'))
   assert.deepEqual(sortViews([{ view: 'top' }, { view: 'weird' }, { view: 'iso' }, { view: 'side' }, { view: 'front' }]).map((f) => f.view), ['iso', 'front', 'side', 'top', 'weird'])
 })
 
@@ -276,44 +271,23 @@ test('documentNameOf / isResultFile：只认 .cad.json，不区分大小写', ()
 
 // ---------------------------------------------------------------- 重新规划记录
 
-test('parseManifest：重新规划的历史字段，旧清单没有时给默认值，脏数据被丢弃或兜底', () => {
-  const old = parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED' })).data
-  assert.deepEqual([old.repairs, old.repairsTotal, old.replans, old.earlierPlans], [0, 0, 0, []])
-
-  const m = parseManifest(JSON.stringify({
-    schema: 1, state: 'COMPLETED', repairs: 0, repairs_total: 2, replans: 1,
-    earlier_plans: [{ plan_id: 'p1', repairs: 2, failed_step: 'val', error: '超出机匣', parts: 9 }, 'junk', { plan_id: 5, repairs: 'x', failed_step: null, error: null }],
-  })).data
-  assert.deepEqual([m.repairs, m.repairsTotal, m.replans], [0, 2, 1])
-  assert.deepEqual(m.earlierPlans, [
-    { planId: 'p1', repairs: 2, failedStep: 'val', error: '超出机匣', parts: 9 },
-    { planId: '', repairs: 0, failedStep: '', error: '', parts: 0 },
-  ])
-})
-
 // ---------------------------------------------------------------- 文案
 
-test('文案：中英文键一致，占位符一致；界面用到的步骤工具名都有译文', () => {
+test('文案：中英文键一致，占位符一致；每一轮运行状态、每种徽标都有译文', () => {
   assert.deepEqual(Object.keys(DICTS.zh).sort(), Object.keys(DICTS.en).sort())
   const holes = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',')
   for (const key of Object.keys(DICTS.zh)) assert.equal(holes(DICTS.zh[key]), holes(DICTS.en[key]), `占位符不一致：${key}`)
-  // cad_get_job 只查询，cad_run_steps 只是提交方式，两者都不会作为计划步骤出现在界面里
-  const tools = Object.keys(JSON.parse(readFileSyncText('../../contracts/cad-tools.json')).tools).filter((n) => n !== 'cad_get_job' && n !== 'cad_run_steps')
-  for (const tool of tools) assert.ok(`tool_${tool}` in DICTS.zh, `缺少 ${tool} 的译文`)
-  for (const status of ['PENDING', 'QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'STALE']) assert.ok(`step_${status}` in DICTS.zh)
+  for (const state of ['running', 'ok', 'fail']) assert.ok(`run_${state}` in DICTS.zh, `缺少运行状态 ${state} 的译文`)
+  for (const key of ['running', 'completed', 'failed', 'noModel']) assert.ok(`badge${key[0].toUpperCase()}${key.slice(1)}` in DICTS.zh, `缺少徽标 ${key} 的译文`)
+  for (const view of ['Iso', 'Front', 'Side', 'Top']) assert.ok(`view${view}` in DICTS.zh, `缺少视角 ${view} 的译文`)
 })
 
-test('meshIssue：STL 不闭合才有提示，带异常边数和部件名；闭合、没有 STL、旧清单没有计数时的表现', () => {
-  const manifest = (files) => parseManifest(JSON.stringify({ schema: 1, state: 'COMPLETED', exports: { files } })).data
-  const stl = (extra) => ({ format: 'STL', path: '/x/models/exports/A.stl', reimport_facets: 10, ...extra })
-  assert.equal(meshIssue(manifest([])), null)
-  assert.equal(meshIssue(manifest([stl({ reimport_closed: true })])), null)
-  assert.equal(meshIssue(manifest([stl({})])), null)  // 没有读回结果：不下结论
-  assert.deepEqual(
-    meshIssue(manifest([stl({ reimport_closed: false, reimport_nonmanifold_edges: 450, reimport_open_edges: 2, reimport_bad_parts: ['CasingSegments'] })])),
-    { shared: 450, open: 2, parts: ['CasingSegments'] })
-  // 旧版本写的清单只有 reimport_closed:false，没有计数
-  assert.deepEqual(meshIssue(manifest([stl({ reimport_closed: false })])), { shared: 0, open: 0, parts: [] })
+test('文案：界面代码里用到的每个键都在词典里（动态拼出来的键也算）', async () => {
+  const source = await readFile(new URL('../../client-src/entry.js', import.meta.url), 'utf8')
+  const keys = new Set([...source.matchAll(/\bt\('([A-Za-z0-9_]+)'/g)].map((m) => m[1]))
+  for (const ignore of ['a', 'canvas', 'webgl', 'webgl2']) keys.delete(ignore) // 不是文案：标签名和 canvas 上下文名
+  const missing = [...keys].filter((k) => !(k in DICTS.zh))
+  assert.deepEqual(missing, [])
 })
 
 test('makeT：缺的键回退为键名，占位符缺值时留空，zh 开头走中文，其余走英文', () => {
@@ -322,13 +296,8 @@ test('makeT：缺的键回退为键名，占位符缺值时留空，zh 开头走
   assert.equal(makeT(undefined)('title'), 'AI CAD result')
   assert.equal(makeT('zh')('不存在的键'), '不存在的键')
   assert.equal(makeT('zh')('failedNote', {}), '任务失败：')
-  assert.equal(makeT('zh')('stepsCount', { done: 3, total: 9 }), '3 / 9')
+  assert.equal(makeT('zh')('buildingElapsed', { time: '1m 05s' }), '已用 1m 05s')
 })
-
-import { readFileSync } from 'node:fs'
-function readFileSyncText(rel) {
-  return readFileSync(new URL(rel, import.meta.url), 'utf8')
-}
 
 // ---------------------------------------------------------------- 部件分组、配色、选中说明
 
@@ -376,10 +345,6 @@ test('selectionTitle：没选中是 null；选一个给出名字和实体数；�
   assert.equal(selectionTitle(SAMPLE, groups, new Set([99])), null)
 })
 
-test('phaseOf：只有 GLB（没有 STL）也能显示模型', () => {
-  const data = { state: 'COMPLETED', validation: null, exports: { stale: false, files: [{ format: 'GLB' }] } }
-  assert.equal(phaseOf(data), 'ready')
-})
 
 // ---------------------------------------------------------------- parseGlb：和 Python 写出的文件对得上
 

@@ -37,7 +37,7 @@ export const STYLE = `
 .acad-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:28px;height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;font-size:12px;white-space:nowrap}
 .acad-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
 .acad-btn[data-active=true]{background:var(--dsw-alias-bg-layer-2);color:var(--acad-active)}
-.acad-btn:focus-visible,.acad-tab:focus-visible,.acad-file-btn:focus-visible,.acad-thumb:focus-visible,.acad-link:focus-visible,.acad-step-head:focus-visible{outline:2px solid var(--acad-active);outline-offset:1px}
+.acad-btn:focus-visible,.acad-fold-head:focus-visible,.acad-tab:focus-visible,.acad-file-btn:focus-visible,.acad-thumb:focus-visible,.acad-link:focus-visible{outline:2px solid var(--acad-active);outline-offset:1px}
 .acad-meta{display:flex;flex-direction:column;gap:1px;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary);pointer-events:none;text-shadow:0 0 6px var(--dsw-alias-bg-layer-1),0 0 2px var(--dsw-alias-bg-layer-1)}
 .acad-meta .acad-hint{animation:acad-rise .4s both}
 .acad-images{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;padding:50px 10px 10px;overflow:auto}
@@ -70,17 +70,6 @@ export const STYLE = `
 .acad-row:hover .acad-eye,.acad-group-head:hover .acad-eye,.acad-eye:focus-visible,.acad-eye[data-active=true]{opacity:1}
 .acad-chev-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:30px;border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:0}
 .acad-chev-btn:focus-visible{outline:2px solid var(--acad-active);outline-offset:-2px;border-radius:6px}
-
-/* 建模中：大号进度 */
-.acad-build{display:flex;flex-direction:column;align-items:center;gap:14px;padding:26px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
-.acad-build-title{font-size:15px;font-weight:600}
-.acad-ring{position:relative;width:84px;height:84px}
-.acad-ring svg{width:100%;height:100%;transform:rotate(-90deg)}
-.acad-ring circle{fill:none;stroke-width:6;stroke-linecap:round}
-.acad-ring .bg{stroke:var(--dsw-alias-bg-layer-3,var(--dsw-alias-border-l1))}
-.acad-ring .fg{stroke:var(--acad-active);transition:stroke-dashoffset .5s ease}
-.acad-ring[data-failed=true] .fg{stroke:var(--acad-bad)}
-.acad-ring-num{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
 
 /* 卡片 */
 .acad-card{padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);animation:acad-rise .35s both}
@@ -115,90 +104,24 @@ export const STYLE = `
 .acad-file-btn:disabled{opacity:.55;cursor:default}
 .acad-file-btn:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-layer-2))}
 
-/* 组成部分 */
-.acad-chips{display:flex;flex-wrap:wrap;gap:6px}
-.acad-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);font-size:12px}
-.acad-chip small{color:var(--dsw-alias-label-secondary);font-size:11px}
-.acad-chip-more{color:var(--dsw-alias-label-secondary)}
-
-/* 步骤 */
-.acad-steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column}
-.acad-step{display:flex;align-items:flex-start;gap:9px;padding:5px 0;position:relative}
-.acad-step:not(:last-child)::before{content:'';position:absolute;left:8px;top:25px;bottom:-5px;width:1.5px;background:var(--dsw-alias-border-l1)}
-.acad-dot{flex:none;display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;margin-top:1px;border-radius:50%;color:#fff;background:var(--c);z-index:1}
-.acad-dot svg{width:11px;height:11px}
-.acad-step[data-tone=done]{--c:var(--acad-ok)}.acad-step[data-tone=active]{--c:var(--acad-active)}.acad-step[data-tone=failed]{--c:var(--acad-bad)}.acad-step[data-tone=stale]{--c:var(--acad-warn)}.acad-step[data-tone=todo]{--c:var(--dsw-alias-border-l3,var(--dsw-alias-border-l2))}
-.acad-step[data-tone=active] .acad-dot{animation:acad-pulse 1.2s ease-in-out infinite}
-.acad-step-main{flex:1;min-width:0}
-.acad-step-line{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
-.acad-step-name{font-weight:500}
-.acad-step[data-tone=todo] .acad-step-name{color:var(--dsw-alias-label-secondary)}
-.acad-step-target{font-size:12px;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,Menlo,monospace}
-.acad-step-tag{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.acad-step-err{margin-top:2px;font-size:12px;color:var(--acad-bad)}
+/* 折叠头、等待区 */
 .acad-fold-head{display:flex;align-items:center;gap:8px;width:100%;padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left}
 .acad-fold-head .acad-card-title{margin:0}
 .acad-chev{flex:none;display:inline-flex;transition:transform .15s;color:var(--dsw-alias-label-secondary)}
 .acad-chev[data-open=true]{transform:rotate(90deg)}
-
-/* 规划之前：分析中、规划中 */
 .acad-wait{display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px 12px;text-align:center}
 .acad-wait-title{font-size:14px;font-weight:600}
 .acad-wait-timer{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .acad-wait .acad-spinner{width:22px;height:22px;border-width:3px}
 
-/* 尺寸确认 */
-.acad-confirm-bar{position:sticky;top:-12px;z-index:3;margin:-12px -12px 0;padding:10px 12px;background:var(--dsw-alias-bg-base);border-bottom:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;gap:6px}
-.acad-meter{display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-border-l1))}
-.acad-meter i{display:block;height:100%}
-.acad-meter .ok{background:var(--acad-ok)}.acad-meter .active{background:var(--acad-active)}
-.acad-actions{display:flex;flex-wrap:wrap;gap:6px}
-.acad-ghost{height:26px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
-.acad-ghost:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--acad-active)}
-.acad-ghost:disabled{opacity:.45;cursor:not-allowed}
-.acad-ghost[data-primary=true]{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:#fff}
-.acad-comp{border:1px solid var(--dsw-alias-border-l1);border-left:4px solid var(--c,var(--dsw-alias-border-l1));border-radius:10px;overflow:hidden;background:var(--dsw-alias-bg-layer-1)}
-.acad-comp[data-s=confirmed]{--c:var(--acad-ok)}.acad-comp[data-s=adopted]{--c:var(--acad-active)}.acad-comp[data-s=needs]{--c:var(--acad-warn)}.acad-comp[data-s=missing],.acad-comp[data-s=invalid]{--c:var(--acad-bad)}
-.acad-comp[data-sel=true]{box-shadow:0 0 0 2px var(--acad-active)}
-.acad-comp-head{display:flex;align-items:baseline;gap:8px;width:100%;padding:7px 10px;border:0;background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;cursor:pointer;text-align:left}
-.acad-comp-head b{font-size:13px}
-.acad-comp-head code{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.acad-comp-head .acad-card-aside{margin-left:auto}
-.acad-dim{display:grid;gap:3px;padding:7px 10px;border-top:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--c,transparent)}
-.acad-dim[data-s=confirmed]{--c:transparent}.acad-dim[data-s=adopted]{--c:var(--acad-active)}.acad-dim[data-s=needs]{--c:var(--acad-warn)}.acad-dim[data-s=missing],.acad-dim[data-s=invalid]{--c:var(--acad-bad)}
-.acad-dim-l1{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-.acad-dim-name{font-family:ui-monospace,Menlo,monospace;font-size:12px}
-.acad-dim-gloss{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.acad-dim-l2{display:flex;align-items:center;gap:8px}
-.acad-dim input{width:104px;padding:3px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;text-align:right;font-variant-numeric:tabular-nums}
-.acad-dim input:focus{outline:2px solid var(--acad-active);outline-offset:0}
-.acad-dim[data-s=invalid] input,.acad-dim[data-s=missing] input{border-color:var(--acad-bad)}
-.acad-dim[data-s=adopted] input{border-color:var(--acad-active)}
-.acad-dim-unit{width:22px;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.acad-dim-err{margin:0;font-size:12px;color:var(--acad-bad)}
-.acad-conf{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-secondary)}
-.acad-graph{overflow-x:auto}
-.acad-graph svg{display:block;margin:0 auto;max-width:none}
-.acad-graph text{fill:var(--dsw-alias-label-primary);font-family:inherit}
-.acad-graph .muted{fill:var(--dsw-alias-label-secondary)}
-.acad-graph .edge{fill:none;stroke:var(--dsw-alias-label-secondary);stroke-width:1.4}
-.acad-graph .edge.adjacent{stroke-dasharray:5 4}.acad-graph .edge.pattern_of{stroke-dasharray:1.5 4;stroke-linecap:round}
-.acad-graph .nodebox{fill:var(--dsw-alias-bg-layer-2);stroke-width:2}
-.acad-graph .frame{fill:none;stroke:var(--dsw-alias-border-l2);stroke-width:1.6;stroke-dasharray:7 5}
-.acad-graph .tagbox{fill:var(--dsw-alias-bg-layer-1);stroke:var(--dsw-alias-border-l2)}
-.acad-graph .pill{fill:color-mix(in srgb,var(--acad-active) 14%,transparent);stroke:var(--acad-active);stroke-width:1.4}
-.acad-graph .dot{fill:var(--acad-active)}.acad-graph .stem{stroke:var(--acad-active);stroke-width:1.4}
-.acad-graph .bartrack{fill:var(--dsw-alias-border-l1)}
-.acad-graph g.hit{cursor:pointer}
-.acad-graph g.hit:focus{outline:none}
-.acad-graph g.hit:focus-visible .nodebox{stroke:var(--acad-active);stroke-width:3}
-.acad-graph g.sel .nodebox{stroke:var(--acad-active)!important;stroke-width:3.5}
-.acad-graph .s-confirmed{--c:var(--acad-ok)}.acad-graph .s-adopted{--c:var(--acad-active)}.acad-graph .s-needs{--c:var(--acad-warn)}.acad-graph .s-missing,.acad-graph .s-invalid{--c:var(--acad-bad)}.acad-graph .s-none{--c:var(--dsw-alias-border-l2)}
-.acad-notes{display:grid;gap:10px}
-.acad-notes h4{margin:0 0 4px;font-size:12.5px}
-.acad-notes ul{margin:0;padding-left:18px;font-size:12.5px}
-.acad-notes li{margin-bottom:2px;padding:1px 4px;border-radius:4px}
-.acad-notes li[data-hit=true]{background:color-mix(in srgb,var(--acad-active) 14%,transparent)}
+/* 零件表 */
+.acad-table{display:flex;flex-direction:column}
+.acad-trow{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1.6fr) minmax(0,1fr);gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.acad-trow:first-child{border-top:0}
+.acad-tname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.acad-tname small{color:var(--dsw-alias-label-secondary);font-weight:400}
+.acad-tcell{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:420px){.acad-trow{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.acad-trow .acad-tcell:last-child{display:none}}
 
 /* 对话里的卡片 */
 .acad-msg{margin:6px 0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);font:13px/1.5 var(--dsw-font-family,system-ui);color:var(--dsw-alias-label-primary)}
@@ -210,5 +133,5 @@ export const STYLE = `
 .acad-msg[data-state=error] .acad-msg-icon{color:var(--dsw-alias-state-error-primary)}
 .acad-primary{flex:none;height:28px;padding:0 12px;border:0;border-radius:8px;background:var(--dsw-alias-brand-primary);color:#fff;font:inherit;cursor:pointer}
 .acad-primary:hover{filter:brightness(1.08)}
-@media (prefers-reduced-motion:reduce){.acad-pill-bar,.acad-card,.acad-meta .acad-hint,.acad-detail{animation:none}.acad-bar i{animation:none}.acad-badge[data-tone=active]::before,.acad-step[data-tone=active] .acad-dot{animation:none}.acad-spinner{animation-duration:2s}.acad-ring .fg{transition:none}}
+@media (prefers-reduced-motion:reduce){.acad-pill-bar,.acad-card,.acad-meta .acad-hint,.acad-detail{animation:none}.acad-bar i{animation:none}.acad-badge[data-tone=active]::before{animation:none}.acad-spinner{animation-duration:2s}}
 `

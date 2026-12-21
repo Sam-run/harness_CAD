@@ -222,7 +222,7 @@ test('追问：系统提示带当前版本代码，历史里有上一轮的用�
     assert.match(manifest.changes.text, /Body/)
     assert.equal(manifest.changes.count, 1)
     assert.deepEqual(manifest.versions.map((v) => v.version), [1, 2])
-    assert.deepEqual(manifest.turns.map((t) => t.request), ['做盒子', '再长一点'])
+    assert.equal(manifest.request, '再长一点')
     // 两个版本各有目录，旧版本的产物还在
     assert.equal((await readdir(join(ws.fcDir, 'models'))).length, 2)
   } finally {
