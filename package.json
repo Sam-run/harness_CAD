@@ -16,8 +16,6 @@
     "lib",
     "contracts",
     "config",
-    "prompts",
-    "skills",
     "mcp",
     "runtime",
     "README.md"

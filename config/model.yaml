@@ -16,20 +16,18 @@ model:
   capabilities:
     text: true
     image: true
-    code_generation: false   # 第一版不生成代码，只输出结构化 JSON
+    code_generation: true    # 看图后直接写 FreeCAD Python 脚本，在 cad_build_model 里循环修改
   tasks:
     vision_analysis: true
-    mechanical_analysis: true
-    cad_planning: true
-    python_generation: false # 第一版不生成 CAD 脚本，规划只输出已登记工具的调用
-    code_repair: false       # 修复只输出参数补丁，见 prompts/repair.md
+    python_generation: true  # 脚本由本模型写出，经静态检查后在本机 FreeCAD 里运行（见 runtime/freecad/script_guard.py）
+    code_repair: true        # 运行报错或检查不过时，由本模型按结果修改脚本
 
 generation:
   timeout_ms:
-    vision: 300000
-    plan: 180000
-    review: 180000
-  max_retries: 2
+    # 一次请求的超时。一轮建模会有多次请求，整体时长由运行次数上限和脚本超时（AICAD_SCRIPT_TIMEOUT）决定
+    request: 300000
+  # 网络层失败（连接、网关 5xx）重试一次，见 lib/kimi.js 的 MAX_NETWORK_RETRIES
+  max_retries: 1
   # temperature 默认不发送：部分 Kimi 模型只接受固定值，发其他值会被网关拒绝。
   # 需要时在这里写数字，并先用一次真实请求确认网关接受。
   temperature: null

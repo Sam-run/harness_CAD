@@ -2,13 +2,11 @@
 // 这里按文本检查，防止有人把它们加回来而不自知。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, existsSync } from 'node:fs'
-import { apply, inject, name, parseSkill, resolveDataDir } from '../../index.js'
-import { PROVIDER_NAME } from '../../lib/skill-provider.js'
+import { readFileSync, existsSync } from 'node:fs'
+import { apply, inject, name, resolveDataDir } from '../../index.js'
+import { MAX_NETWORK_RETRIES } from '../../lib/kimi.js'
 
 const root = new URL('../../', import.meta.url)
-// skills/ 下的子目录名。只取目录：macOS 会在里面放 .DS_Store 这类文件，它们不是 skill
-const skillDirs = () => readdirSync(new URL('skills/', root), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort()
 const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
 const body = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
 const pluginNames = [...body.matchAll(/^\s*name:\s*'?([^'\s]+)'?\s*$/gm)].map((m) => m[1])
@@ -35,90 +33,82 @@ test('tool-fs 只开 read_image', () => {
   assert.deepEqual(config, { read: 'false', readImage: 'true', write: 'false', edit: 'false' })
 })
 
-test('只挂一个 MCP 服务 freecad，用 stdio 启动本项目 venv 里的 Python，且不通过 env 传密钥', () => {
-  const mcpRows = body.match(/name:\s*'@deepseek-ai\/dsh-mcp-client'/g) ?? []
-  assert.equal(mcpRows.length, 1)
-  assert.match(body, /serverName:\s*freecad/)
-  assert.match(body, /transport:\s*stdio/)
-  assert.match(body, /command:\s*\/.*\/mcp\/freecad-mcp\/\.venv\/bin\/python/)
-  assert.doesNotMatch(body, /\benv:/, 'MCP 不应显式传环境变量')
+test('preset 里不挂 MCP：FreeCAD 执行器由本 bundle 自己拉起，主模型看不到它的工具；配置里没有密钥', () => {
+  assert.doesNotMatch(body, /dsh-mcp-client/)
+  assert.doesNotMatch(body, /mcp-freecad|serverName|transport:|\benv:/)
   assert.doesNotMatch(body, /llm_key|api[_-]?key|secret|token/i)
+  // 声明里不能再写死某台机器上的绝对路径
+  assert.doesNotMatch(body, /\/Users\//)
 })
 
-test('persona 要求：不写脚本、尺寸必须确认、已提交不等于成功', () => {
-  assert.match(body, /不写 Scene 和 Plan，也不写任何 CAD 脚本/)
-  assert.match(body, /estimated 或 unknown/)
-  assert.match(body, /已提交.*不等于建模成功/)
+test('persona 要求：建模走 cad_build_model、不写脚本、尺寸不替用户定、只转述工具返回的数字', () => {
+  assert.match(body, /调用 cad_build_model 建模/)
+  assert.match(body, /你不写任何 CAD 脚本/)
+  assert.match(body, /不要替用户决定/)
+  assert.match(body, /不要自己估算或补充/)
   assert.match(body, /覆盖已有文件前先用 ask_user/)
+  // 旧流程（Scene、Plan、尺寸确认、预览自评闸门、修复审批）的说法不能留在声明里
+  assert.doesNotMatch(body, /Scene|Plan|cad_analyze_image|cad_create_plan|cad_confirm_dimensions|cad_review|cad_propose_repair|mcp__freecad__|estimated 或 unknown/)
 })
 
-test('五个 Skill 都存在，frontmatter 合法，目录名与 name 一致，并在 preset 里启用 skill 工具', () => {
-  const dirs = skillDirs()
-  assert.deepEqual(dirs, ['cad-planning', 'cad-validation', 'mechanical-analysis', 'mechanical-vision', 'parametric-modeling'])
-  for (const dir of dirs) {
-    const skill = parseSkill(readFileSync(new URL(`skills/${dir}/SKILL.md`, root), 'utf8'))
-    assert.equal(skill.name, dir)
-    assert.ok(skill.description.length > 20)
-    assert.ok(skill.content.length > 200, `${dir} 不能是空壳`)
-  }
-  assert.ok(pluginNames.includes('@deepseek-ai/dsh-tool-skill'))
+test('旧的提示词和 skill 目录已删除，不再随包发布，preset 也不再挂 skill 工具', () => {
+  for (const dir of ['prompts', 'skills', 'ui']) assert.equal(existsSync(new URL(`${dir}/`, root)), false, `${dir}/ 应该已删除`)
+  assert.equal(pluginNames.includes('@deepseek-ai/dsh-tool-skill'), false)
 })
 
-test('Kimi 的提示词放在 prompts/，不在 skills/ 下，主模型加载不到', () => {
-  for (const f of ['scene.md', 'plan.md', 'repair.md', 'review.md']) {
-    const text = readFileSync(new URL(`prompts/${f}`, root), 'utf8')
-    assert.ok(text.length > 300)
-    assert.doesNotMatch(text, /^---\n/)
-  }
-  assert.ok(!existsSync(new URL('skills/scene', root)))
+test('config/model.yaml 与实现一致：模型直接写代码、重试次数与 kimi.js 相同', () => {
+  const yaml = readFileSync(new URL('config/model.yaml', root), 'utf8')
+  assert.match(yaml, /code_generation:\s*true/)
+  assert.match(yaml, /python_generation:\s*true/)
+  assert.match(yaml, /code_repair:\s*true/)
+  assert.doesNotMatch(yaml, /code_generation:\s*false|python_generation:\s*false/)
+  assert.equal(Number(/max_retries:\s*(\d+)/.exec(yaml)?.[1]), MAX_NETWORK_RETRIES)
+  assert.match(yaml, /api_key_env:\s*llm_key/)
+  assert.equal(yaml, readFileSync(new URL('config/model.example.yaml', root), 'utf8'), '示例配置和实际配置保持一致')
 })
 
-test('Skill 里引用的 FreeCAD 工具名带 mcp__freecad__ 前缀，且都是已定义的工具', () => {
-  const tools = Object.keys(JSON.parse(readFileSync(new URL('contracts/cad-tools.json', root), 'utf8')).tools)
-  const text = skillDirs().map((d) => readFileSync(new URL(`skills/${d}/SKILL.md`, root), 'utf8')).join('\n')
-  const used = new Set([...text.matchAll(/mcp__freecad__(\w+)/g)].map((m) => m[1]))
-  assert.ok(used.size > 0)
-  for (const t of used) assert.ok(tools.includes(t), `${t} 不在 contracts/cad-tools.json`)
+test('contracts/cad-tools.json 仍存在：MCP 服务和环境检查脚本用它', () => {
+  const tools = JSON.parse(readFileSync(new URL('contracts/cad-tools.json', root), 'utf8')).tools
+  assert.ok(Object.keys(tools).length > 0)
 })
 
 test('package.json 随包发布运行所需目录，并锁定 dsh 版本范围', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'))
-  for (const entry of ['lib', 'contracts', 'prompts', 'skills', 'mcp', 'cordis.patch.yml', 'index.js']) assert.ok(pkg.files.includes(entry), `files 缺少 ${entry}`)
+  for (const entry of ['lib', 'contracts', 'config', 'mcp', 'runtime', 'client.js', 'cordis.patch.yml', 'index.js']) assert.ok(pkg.files.includes(entry), `files 缺少 ${entry}`)
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.match(pkg.engines.dsh, /0\.2\.2-rc\.5/)
+  for (const gone of ['prompts', 'skills']) assert.equal(pkg.files.includes(gone), false, `files 不应再有 ${gone}`)
   assert.equal(pkg.dependencies, undefined, 'Node 侧不引入依赖')
 })
 
 function fakeCtx({ withAttachments = true } = {}) {
   const tools = []
-  const providers = []
+  const injected = []
+  const disposers = []
   const make = () => ({ get: (k) => (k === 'attachments' ? { imageHostPath: () => '/x' } : undefined), tools: { register: (t) => tools.push(t) } })
   const ctx = {
     ...make(),
     inject(keys, cb) {
+      injected.push(keys[0])
       if (keys[0] === 'attachments' && withAttachments) cb(make())
-      if (keys[0] === 'skills') cb({ skills: { registerProvider: (create) => providers.push(create({})) } })
     },
+    on: (event, fn) => { if (event === 'dispose') disposers.push(fn) },
   }
-  return { ctx, tools, providers }
+  return { ctx, tools, injected, disposers }
 }
 
-test('插件注册八个 Node 侧工具和一个 skill provider，工具名不冲突 MCP 前缀', async () => {
+// 用一个不存在的数据目录：apply 会恢复被中断的任务，不能碰到真实目录
+const CONFIG = { dataDir: '/nonexistent-aicad-test/data', freecadDataDir: '/nonexistent-aicad-test/freecad' }
+
+test('插件注册三个 Node 侧工具，不再注册 skill，工具名不冲突 MCP 前缀', () => {
   assert.equal(name, 'ai-cad')
   assert.deepEqual(inject, ['tools'])
-  const { ctx, tools, providers } = fakeCtx()
-  apply(ctx, { syncIntervalMs: 0 })
-  assert.deepEqual(
-    tools.map((t) => t.name).sort(),
-    ['cad_analyze_image', 'cad_confirm_dimensions', 'cad_create_plan', 'cad_job_status', 'cad_list_jobs', 'cad_propose_repair', 'cad_review_decision', 'cad_review_preview'],
-  )
+  const { ctx, tools, injected, disposers } = fakeCtx()
+  apply(ctx, CONFIG)
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['cad_build_model', 'cad_job_status', 'cad_list_jobs'])
   for (const t of tools) assert.doesNotMatch(t.name, /^mcp__/)
-  assert.equal(providers.length, 1)
-  assert.equal(providers[0].name, PROVIDER_NAME)
-  const list = await providers[0].list({})
-  assert.equal(list.length, 5)
-  const def = await providers[0].get(list.find((s) => s.name === 'cad-planning'), {})
-  assert.match(def.content, /cad_create_plan/)
+  assert.deepEqual(injected, ['attachments'], '只用附件服务，不再用 skills')
+  assert.equal(disposers.length, 1, '退出时停掉自己拉起的 FreeCAD 执行器')
 })
 
 // Harness 的 ctx.tools.register 会拒绝子集之外的输出 Schema（例如 type 数组），拒绝后插件激活失败，
@@ -146,8 +136,8 @@ function schemaViolations(node, path = 'schema') {
 
 test('所有 Node 侧工具的输出 Schema 都在 Harness 支持的子集内，否则 preset 激活失败、下拉里看不到', () => {
   const { ctx, tools } = fakeCtx()
-  apply(ctx, { syncIntervalMs: 0 })
-  assert.equal(tools.length, 8)
+  apply(ctx, CONFIG)
+  assert.equal(tools.length, 3)
   for (const t of tools) {
     assert.equal(typeof t.output?.render, 'function', `${t.name} 缺少 output.render`)
     assert.deepEqual(schemaViolations(t.output.schema), [], t.name)
@@ -158,9 +148,10 @@ test('所有 Node 侧工具的输出 Schema 都在 Harness 支持的子集内，
 })
 
 test('clientOnly 时不注册任何工具', () => {
-  const { ctx, tools } = fakeCtx()
+  const { ctx, tools, disposers } = fakeCtx()
   apply(ctx, { clientOnly: true })
   assert.equal(tools.length, 0)
+  assert.equal(disposers.length, 0)
 })
 
 test('dataDir 只接受绝对路径，其余回退到 bundle 内的 data 目录', () => {

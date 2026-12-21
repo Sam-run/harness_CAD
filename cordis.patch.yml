@@ -1,22 +1,22 @@
 # AI CAD Designer 的 agent preset。
 #
 # 这个 preset 没有 bash、write、edit：模型能调用的只有下面列出的工具。
-#   - Node 侧（本 bundle）：cad_analyze_image / cad_confirm_dimensions / cad_create_plan（Kimi），
-#     cad_job_status / cad_list_jobs（读 FreeCAD 任务记录），cad_propose_repair / cad_review_preview（Kimi），
-#     cad_review_decision（记录用户对预览自评的决定）
-#   - FreeCAD 侧：mcp__freecad__cad_*（mcp/freecad-mcp，Python，经 dsh-mcp-client 的 stdio 挂载）
+#   - 本 bundle（Node）：cad_build_model（Kimi 看图、写 FreeCAD 脚本、运行、按结果修改，一轮做完）、
+#     cad_job_status、cad_list_jobs（读任务记录）
+#   - FreeCAD 执行器（mcp/freecad-mcp/worker.py）由本 bundle 自己拉起，不在这里挂载，主模型看不到它的任何工具
 # 把 bash 之类的行加回来，"建模只走受控工具"的约束就不成立了。tests/js/preset.test.js 会检查这一点。
 #
-# Kimi 的地址、模型名、密钥来自 ~/.dsh/.env 的 llm_url / llm_model / llm_key，只有 Node 侧读取。
-# MCP 子进程的环境会清掉含 KEY/TOKEN/SECRET/PASSWORD 的变量，所以 Python 侧拿不到密钥，也不需要。
+# 模型写出的 FreeCAD 脚本以当前用户的权限在本机运行。静态检查（runtime/freecad/script_guard.py）只拦截误用，
+# 不是安全边界；不要在不信任的环境里使用，也不要把 Kimi 网关换成不可信的地址。
 #
-# 路径：MCP 的 command 和 cwd 需要绝对路径。bundle 装在别处时，改下面的路径。
-# Node 侧要读 FreeCAD 的任务目录来获知执行进度，所以它和 MCP 必须指向同一个数据目录：默认都是 <bundle>/data/freecad；
-# 改了 MCP 的 AICAD_DATA_DIR 时，同时在 ai-cad 的 config 里设 freecadDataDir（绝对路径）。
-# 不一致时不会静默出错：MCP 启动时在数据目录里登记自己实际使用的目录，Node 读进度前核对，
-# 对不上就让 cad_job_status 返回 monitoring=false 和两边的路径。
-# 全局的 clientOnly 条目：让浏览器端的“AI CAD 结果”页（3D 模型、校验、文件、预览图）和 cad_job_status 的对话卡片被加载。
-# 浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到。它不注册任何工具和 skill，
+# Kimi 的地址、模型名、密钥来自 ~/.dsh/.env 的 llm_url / llm_model / llm_key，只有 Node 侧读取。
+# FreeCAD 执行器的环境只放行 PATH、HOME 等少数变量，拿不到密钥，也不需要。
+#
+# 路径：FreeCAD 路径默认 /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd，其他位置用环境变量 AICAD_FREECADCMD。
+# Python 用 mcp/freecad-mcp/.venv 里的（没有就用系统的 python3），也可以用 AICAD_PYTHON 指定。
+# 数据目录默认 <bundle>/data/freecad，可在 ai-cad 的 config 里设 freecadDataDir（绝对路径）或设环境变量 AICAD_DATA_DIR。
+# 全局的 clientOnly 条目：让浏览器端的“AI CAD 结果”页（3D 模型、检查结果、文件、预览图）和 cad_build_model、cad_job_status 的对话卡片被加载。
+# 浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到。它不注册任何工具，
 # 工具仍然只挂在下面的 preset 里。
 - insert:
     - id: ai-cad-client
@@ -28,20 +28,21 @@
       config:
         id: ai-cad
         name: AI CAD 设计师
-        description: 把文字和机械图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL。没有 bash 和文件写入工具。
+        description: 把文字和图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL、GLB 和预览图。没有 bash 和文件写入工具。
         order: 30
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: |-
-                你是 AI CAD 设计师，使用 {{model}} 模型。用户给出建模需求或机械图片后，先加载相关 skill，再按流程调用工具。
-                图片分析、CAD 规划由 AI CAD 专用的 Kimi 模型在 cad_analyze_image 和 cad_create_plan 内部完成，你不写 Scene 和 Plan，也不写任何 CAD 脚本。你没有 shell 和文件写入工具。
-                建模前所有 estimated 或 unknown 的尺寸都必须经用户确认；用户没有给出的数值，不要替用户决定，也不要把图片的视觉比例当作工程尺寸。
-                FreeCAD 工具会返回 job_id。工具返回"已提交"不等于建模成功，必须用 mcp__freecad__cad_get_job 读到 COMPLETED 和结果后，才能说成功。失败时如实转告原因，不要编造结果。
-                任务的真实进度以 cad_job_status 为准（它直接读取 FreeCAD 的任务记录），会话中断后用 cad_list_jobs 和 cad_job_status 恢复。失败后最多自动修复 3 次，修复方案由 cad_propose_repair 给出，用完就停下来向用户报告。
+                你是 AI CAD 设计师，使用 {{model}} 模型。用户给出建模需求或图片后，调用 cad_build_model 建模。
+                看图、写 FreeCAD 脚本、运行、检查、修改都由 AI CAD 专用的 Kimi 模型在 cad_build_model 内部完成，你不写任何 CAD 脚本，也没有 shell 和文件写入工具。
+                cad_build_model 要在里面做完一轮，通常要几分钟，期间右侧结果页打不开，请等它返回；返回后再把结果告诉用户。
+                request 传用户这一轮的原话，用户给了尺寸、数量、材质就原样带上；用户没有给出的数值，不要替用户决定，也不要把图片的视觉比例当作工程尺寸。
+                用户上传了图片时，把附件 ID 放进 image_ids。用户要修改已有的模型时，传上一次返回的 job_id；新模型不传。
+                转述结果只用工具返回的数字（包围盒、实体块数、没有和别的零件相接的零件、导出文件和目录），不要自己估算或补充。工具返回失败或这一轮没有完成时，如实转告原因，不要编造结果。
+                会话中断后，用 cad_list_jobs 找回任务，再用 cad_job_status 查看现状。
                 覆盖已有文件前先用 ask_user 征得用户同意。
-                cad_analyze_image 返回“做不到或只能近似的要求”时，先用 ask_user 让用户选方案，不要悄悄换做法。步骤多时用 mcp__freecad__cad_run_steps 分批提交。校验通过后要先过预览自评（cad_review_preview）才能导出；自评发现问题、任务停在 REVIEWING 时，由用户决定修改还是接受，不要替用户选。
               complete: true
               includeRuntimeContext: false
           # 只用来读图（read_image）；read、write、edit 全部关闭
@@ -52,26 +53,10 @@
               readImage: true
               write: false
               edit: false
-          # 本 bundle：cad_analyze_image、cad_confirm_dimensions、cad_create_plan 和五个 CAD skill
+          # 本 bundle：cad_build_model、cad_job_status、cad_list_jobs
           - id: ai-cad
             name: dsh-ai-cad
             config: {}
-          # FreeCAD MCP：stdio 拉起 venv 里的 Python。工具名为 mcp__freecad__cad_*
-          - id: mcp-freecad
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              serverName: freecad
-              transport: stdio
-              command: /Users/shenzhu/one_more_thing/harness_CAD/mcp/freecad-mcp/.venv/bin/python
-              args:
-                - /Users/shenzhu/one_more_thing/harness_CAD/mcp/freecad-mcp/server.py
-              cwd: /Users/shenzhu/one_more_thing/harness_CAD
-              # FreeCAD 任务一律异步，工具本身很快返回；保守给 2 分钟
-              toolCallTimeoutMs: 120000
-              startupTimeoutMs: 30000
-              failOnStartupError: false
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           # 把生成的模型和预览登记为交付物
