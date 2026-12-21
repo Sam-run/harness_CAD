@@ -18,6 +18,8 @@
     "config",
     "mcp",
     "runtime",
+    "scripts/check_env.py",
+    "install.sh",
     "README.md",
     "!**/__pycache__",
     "!**/*.pyc"

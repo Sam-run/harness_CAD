@@ -50,7 +50,39 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
 
 只有两种情况需要 `uv` 和 Python 3.12 的虚拟环境：跑 `tests/py`，或单独使用 MCP 服务（`mcp/freecad-mcp/server.py`，依赖 `mcp`、`pydantic`）。
 
-## 安装
+## 一键安装
+
+先安装并打开过一次 DeepSeek Harness，然后**完全退出它**（Cmd+Q，`dsh plugin` 在 Harness 运行时会拒绝）。在插件目录里运行：
+
+```sh
+bash install.sh
+```
+
+脚本依次做这些事，已经完成的步骤重跑不会重复破坏：
+
+1. 检查 macOS、`python3`（3.9 及以上）和 `dsh` 命令。
+2. 没有 FreeCAD 时询问是否用 `brew install --cask freecad` 安装。
+3. 配置 Kimi K3.1：询问 `llm_url`、`llm_model`、`llm_key`，写入 `~/.dsh/.env`（权限 600）。密钥输入时不显示，不进命令行参数。`~/.dsh/.env` 里已有的值默认保留，同名变量被替换而不是追加，其他变量和注释不动。环境里已设置这三个变量时直接采用，不再询问。
+4. 把插件打成包，用 `dsh plugin --profile desktop add <包>` 装进 profile。包放在 `~/.dsh/ai-cad/packages/`，profile 里记的是这个路径，不要删。
+5. 运行 `scripts/check_env.py`，确认 FreeCAD 和执行器能起来。
+
+装完后打开 Harness，新建会话，选 preset **AI CAD 设计师**。
+
+| 选项 | 作用 |
+|---|---|
+| `--profile <名字>` | 装进哪个 profile，默认 `desktop` |
+| `--package <文件>` | 装一个已经打好的 `.tgz`，不用克隆仓库 |
+| `--link` | 用 `link:` 装，改源码立即生效，开发用 |
+| `--yes` | 不提问：配置全部取自环境变量，缺的跳过并提示 |
+| `--skip-freecad`、`--skip-config` | 不检查 FreeCAD、不写 `~/.dsh/.env` |
+
+脚本的退出码：0 全部完成，1 有一步失败，2 参数错误。只在 macOS arm64 上验证过。
+
+给别人分发：在仓库里运行 `npm pack`，得到 `dsh-ai-cad-<版本>.tgz`（约 330 KB，不含 `.venv`、`node_modules`、测试）。包里带着 `install.sh`，对方解压后在目录里运行 `bash install.sh` 就是上面的流程。只拿到 `.tgz` 时，把 `install.sh` 放在任意目录，运行 `bash install.sh --package ./dsh-ai-cad-<版本>.tgz`，这时旁边没有 `scripts/check_env.py`，第 5 步的启动检查会被跳过。
+
+## 手动安装
+
+一键安装做的事，也可以一步一步做：
 
 1. 克隆：
 

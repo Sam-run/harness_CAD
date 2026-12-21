@@ -97,11 +97,28 @@ test('打包清单带齐运行文件，不带 pyc、虚拟环境、依赖和本�
     return // 没有 npm 的环境不检查
   }
   const files = packed.files.map((f) => f.path)
-  for (const need of ['index.js', 'client.js', 'cordis.patch.yml', 'mcp/freecad-mcp/worker.py', 'runtime/freecad/runner.py', 'runtime/freecad/geometry/script_guard.py']) {
+  for (const need of ['index.js', 'client.js', 'cordis.patch.yml', 'mcp/freecad-mcp/worker.py', 'runtime/freecad/runner.py', 'runtime/freecad/geometry/script_guard.py', 'install.sh', 'scripts/check_env.py']) {
     assert.ok(files.includes(need), `包里缺少 ${need}`)
   }
   const bad = files.filter((f) => /__pycache__|\.pyc$|(^|\/)\.venv\/|node_modules|^data\/|^tests\/|^client-src\//.test(f))
   assert.deepEqual(bad, [])
+})
+
+test('install.sh：语法正确，密钥不进命令行参数，不带任何写死的地址或密钥', () => {
+  const script = readFileSync(new URL('install.sh', root), 'utf8')
+  try {
+    execFileSync('bash', ['-n', fileURLToPath(new URL('install.sh', root))], { stdio: 'ignore' })
+  } catch {
+    assert.fail('install.sh 语法错误')
+  }
+  // 密钥只能经环境变量或交互输入进来：不能有 --key 这类把密钥放进命令行（会出现在 ps 和 shell 历史里）的参数
+  assert.doesNotMatch(script, /--(llm[-_]?key|api[-_]?key|key|token)\b/i)
+  // 不回显：交互读密钥必须用 read -s
+  assert.match(script, /read -rs/)
+  // 写 .env 前先建好 600 权限的文件，密钥不会在默认权限下短暂可读
+  assert.match(script, /chmod 600/)
+  assert.doesNotMatch(script, /sk-[A-Za-z0-9]{16,}/)
+  assert.doesNotMatch(script, /https?:\/\/(?!www\.freecad\.org|gw\.example)[^\s'"]*(moonshot|kimi|patsnap)/i)
 })
 
 function fakeCtx({ withAttachments = true } = {}) {
