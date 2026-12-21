@@ -5,6 +5,9 @@ import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { resolveFreecadDir } from '../../lib/freecad-store.js'
 import { apply, inject, name, resolveDataDir } from '../../index.js'
 import { MAX_NETWORK_RETRIES } from '../../lib/kimi.js'
 
@@ -174,7 +177,15 @@ test('clientOnly 时不注册任何工具', () => {
   assert.equal(disposers.length, 0)
 })
 
-test('dataDir 只接受绝对路径，其余回退到 bundle 内的 data 目录', () => {
+test('数据目录只接受绝对路径，默认放用户目录而不是安装目录', () => {
   assert.equal(resolveDataDir('/var/aicad'), '/var/aicad')
-  for (const v of [undefined, '', '  ', 'relative/dir', '~/x', 7]) assert.match(resolveDataDir(v), /harness_CAD\/data$/)
+  assert.equal(resolveDataDir(undefined, '/home/u'), '/home/u/.dsh/ai-cad')
+  for (const v of ['', '  ', 'relative/dir', '~/x', 7]) assert.equal(resolveDataDir(v, '/home/u'), '/home/u/.dsh/ai-cad')
+  assert.equal(resolveDataDir(undefined), join(homedir(), '.dsh', 'ai-cad'))
+  // 优先级：配置 > 环境变量 AICAD_DATA_DIR > 默认；相对路径一律忽略
+  assert.equal(resolveFreecadDir('/a', { env: { AICAD_DATA_DIR: '/b' }, home: '/h' }), '/a')
+  assert.equal(resolveFreecadDir(undefined, { env: { AICAD_DATA_DIR: '/b' }, home: '/h' }), '/b')
+  assert.equal(resolveFreecadDir('rel', { env: { AICAD_DATA_DIR: 'rel2' }, home: '/h' }), '/h/.dsh/ai-cad/freecad')
+  // 默认值不能落在包目录里
+  assert.equal(resolveFreecadDir(undefined, { env: {} }).startsWith(fileURLToPath(root)), false)
 })

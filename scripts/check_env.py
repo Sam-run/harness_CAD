@@ -143,7 +143,7 @@ def main(argv: list[str]) -> int:
     if unknown:
         print(f"不认识的参数：{' '.join(unknown)}\n用法：python3 scripts/check_env.py [--running]", file=sys.stderr)
         return 2
-    data_dir = Path(os.environ.get("AICAD_DATA_DIR") or ROOT / "data" / "freecad")
+    data_dir = Path(os.environ.get("AICAD_DATA_DIR") or Path.home() / ".dsh" / "ai-cad" / "freecad")
     results: list[tuple[str, str, str]] = []
     results += check_freecad()
     results += check_worker_startup()

@@ -14,7 +14,8 @@
 #
 # 路径：FreeCAD 路径默认 /Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd，其他位置用环境变量 AICAD_FREECADCMD。
 # Python 用 mcp/freecad-mcp/.venv 里的（没有就用系统的 python3），也可以用 AICAD_PYTHON 指定。
-# 数据目录默认 <bundle>/data/freecad，可在 ai-cad 的 config 里设 freecadDataDir（绝对路径）或设环境变量 AICAD_DATA_DIR。
+# 数据目录默认 ~/.dsh/ai-cad（任务记录）和 ~/.dsh/ai-cad/freecad（模型文件），不放在插件安装目录里。
+# 要改位置：在 ai-cad 的 config 里设 dataDir / freecadDataDir（绝对路径），或设环境变量 AICAD_DATA_DIR（只管 FreeCAD 那一份）。
 # 全局的 clientOnly 条目：让浏览器端的“AI CAD 结果”页（3D 模型、检查结果、文件、预览图）和 cad_build_model、cad_job_status 的对话卡片被加载。
 # 浏览器端只会从主 Loader 的条目里被发现，嵌在 preset 里的条目扫描不到。它不注册任何工具，
 # 工具仍然只挂在下面的 preset 里。

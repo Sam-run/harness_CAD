@@ -74,11 +74,13 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
    | `ai_cad_thinking` | 否 | 设为 `enabled` 开启深度思考，默认关闭，开启后明显更慢 |
    | `AICAD_FREECADCMD` | 否 | `freecadcmd` 路径，默认 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd` |
    | `AICAD_PYTHON` | 否 | 运行 `worker.py` 的 Python。默认先找 `mcp/freecad-mcp/.venv`，没有就用系统的 `python3` |
-   | `AICAD_DATA_DIR` | 否 | FreeCAD 任务队列和模型文件的目录，默认 `data/freecad` |
+   | `AICAD_DATA_DIR` | 否 | FreeCAD 任务队列和模型文件的目录，默认 `~/.dsh/ai-cad/freecad` |
    | `AICAD_JOB_TIMEOUT` | 否 | 单个 FreeCAD 任务的超时秒数，默认 600 |
    | `AICAD_SCRIPT_TIMEOUT` | 否 | 一次脚本运行的超时秒数，默认 300 |
 
    也可以在 `cordis.patch.yml` 里 `ai-cad` 插件的 `config` 下写 `kimiBaseUrl`、`kimiModel`、`dataDir`、`freecadDataDir`，它们优先于环境变量。`config/model.yaml` 只记录变量映射，代码不读取它。
+
+   任务记录、结果页清单和模型文件默认都放在 `~/.dsh/ai-cad/` 下（`jobs/`、`results/`、`freecad/models/`），不在插件目录里，所以用 `link:` 还是复制安装、升级或重装插件，都不会丢已有的任务。要换位置就设 `dataDir` 和 `freecadDataDir`（绝对路径）。
 
 3. 运行启动检查，确认 FreeCAD 和执行器能起来：
 
