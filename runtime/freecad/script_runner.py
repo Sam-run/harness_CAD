@@ -216,6 +216,82 @@ def _connectivity(H, *, budget_s: float = CONNECTIVITY_BUDGET_S, clock=time.mono
     }
 
 
+OVERLAP_MIN_FRACTION = 0.10  # 重叠体积占较小零件体积的比例达到它才报：嵌进去几毫米的连接不报，一块板压在另一块板上、两个家具互相穿插会报
+OVERLAP_MAX_REPORTED = 5  # 最多写几对，取占比最大的几对，其余只报个数
+OVERLAP_BUDGET_S = 15.0  # 重叠检查的总时间预算。超过后剩下的零件对不再算，单次布尔运算不能中途打断，所以实际用时可能略超
+
+
+def _bbox_overlap_volume(ba, bb) -> float:
+    """两个包围盒的相交体积。某个方向上相交不到 CONTACT_MM（只是相贴）时为 0。它是两个零件真实重叠体积的上界。"""
+    dx = min(ba.XMax, bb.XMax) - max(ba.XMin, bb.XMin)
+    dy = min(ba.YMax, bb.YMax) - max(ba.YMin, bb.YMin)
+    dz = min(ba.ZMax, bb.ZMax) - max(ba.ZMin, bb.ZMin)
+    if dx <= CONTACT_MM or dy <= CONTACT_MM or dz <= CONTACT_MM:
+        return 0.0
+    return dx * dy * dz
+
+
+def _overlaps(H, *, budget_s: float = OVERLAP_BUDGET_S, clock=time.monotonic) -> list[dict]:
+    """不同零件之间的体积重叠：重叠体积占较小零件体积的比例达到 OVERLAP_MIN_FRACTION 的零件对，按占比从大到小。
+
+    连通性检查只看“有没有碰到”，看不出两个零件是不是互相穿进去了（两块地板叠在一起、冰箱压进中岛）。
+    只陈述事实，不判断对错：螺钉嵌进孔、水槽嵌进台面这类有意的嵌入也会被列出，由模型自己判断。
+    调用方只对扁平模型（户型、底板，见 _is_flat）调它：系统提示词要求零件之间“接触或重叠，不能悬空”，立式产品里嵌入是常态，
+    在耳机的三份样例上，按键嵌进机身（占 56%）、出声孔嵌进喷嘴（占 19%）全被报出来，全是误报。扁平的布局类模型里，房间、家具并排放置，
+    叠在一起多半是位置写错（只有一份户型样例：5 对里 4 对是真问题，1 对是水槽嵌进台面）。
+    先用包围盒的相交体积筛（它是真实重叠体积的上界，小于阈值的一定不用算），剩下的按开销（两个零件面数的乘积）从小到大做布尔交集，
+    超过 budget_s 后剩下的不再算。单个零件对算不出来就跳过，不让它拖垮整次运行。
+    """
+    names = list(H.PARTS)
+    shapes = {n: H.PARTS[n][0] for n in names}
+    boxes = {n: shapes[n].BoundBox for n in names}
+    volumes = {n: float(shapes[n].Volume) for n in names}
+    faces = {n: max(1, len(shapes[n].Faces)) for n in names}
+    candidates = []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            smaller = min(volumes[a], volumes[b])
+            if smaller > 0 and _bbox_overlap_volume(boxes[a], boxes[b]) >= OVERLAP_MIN_FRACTION * smaller:
+                candidates.append((faces[a] * faces[b], a, b))
+    candidates.sort()
+    started = clock()
+    found: list[dict] = []
+    for _, a, b in candidates:
+        if clock() - started > budget_s:
+            break
+        small = a if volumes[a] <= volumes[b] else b
+        try:
+            common = shapes[a].common(shapes[b])
+            volume = float(common.Volume)
+            if volume / volumes[small] < OVERLAP_MIN_FRACTION:
+                continue
+            center = common.BoundBox.Center
+        except Exception:  # noqa: BLE001  交集算不出来就当作没有重叠，不拿它报错
+            continue
+        found.append({
+            "a": a, "b": b, "smaller": small, "volume_mm3": round(volume, 3), "fraction": round(volume / volumes[small], 4),
+            "center": [round(center.x, 1), round(center.y, 1), round(center.z, 1)],
+        })
+    found.sort(key=lambda o: (-o["fraction"], o["a"], o["b"]))
+    return found
+
+
+def _overlap_notices(found: list[dict]) -> list[str]:
+    """把重叠写成给模型看的话：哪两个零件、重叠多大、在哪。有意嵌入的可以忽略，所以明说。"""
+    if not found:
+        return []
+    lines = []
+    for o in found[:OVERLAP_MAX_REPORTED]:
+        x, y, z = (round(v) for v in o["center"])
+        lines.append(f"{o['a']} 和 {o['b']}：重叠 {o['volume_mm3']:,.0f} mm³，占较小的 {o['smaller']} 的 {o['fraction'] * 100:.0f}%，重叠部分中心在 ({x}, {y}, {z})")
+    if len(found) > OVERLAP_MAX_REPORTED:
+        lines.append(f"另有 {len(found) - OVERLAP_MAX_REPORTED} 对占比更小，没有列出")
+    return [
+        "这些零件对互相穿插（体积重叠）：" + "；".join(lines) + "。"
+        "螺钉嵌进孔、水槽嵌进台面这类有意的嵌入可以忽略；否则把其中一个移开，或把重叠的部分裁掉（两块地板、两件家具叠在一起通常是位置写错了）。"
+    ]
+
+
 def _explain_occ(exc: BaseException, source: str) -> str | None:
     """OCC 的底层报错很短，给模型一个能动手的提示。只覆盖已经见过的几类，其余原样返回。"""
     text = str(exc)
@@ -558,8 +634,28 @@ def _export_all(H, out: Path, result: dict) -> None:
     result["files"] = [f for f in ("model.FCStd", "model.step", "model.stl", "model.glb") if (out / f).exists() and (out / f).stat().st_size > 0]
 
 
+FLAT_RATIO = 0.25  # Z 向尺寸不超过 X、Y 向较大者的这么多倍，算扁平模型（户型、底板、垫片）
+
+
+def _is_flat(size) -> bool:
+    """size 是整体包围盒的 (X 向, Y 向, Z 向) 尺寸。"""
+    x, y, z = size
+    return 0 < z <= FLAT_RATIO * max(x, y)
+
+
+def _preview_views(views, size) -> list:
+    """扁平的模型正视图只是一条细带，看不出布局，自动多出一张俯视图 top（放在最前）。已经要了 top 的不重复。
+
+    调用方（web 或节点工具）据此判断：结果里有 top 预览，就是扁平模型，给模型看 top 和 iso，不看 front。
+    top 只在扁平时才加：又细又高的薄板（围栏、玻璃）从上面看是一条线，渲染会因为覆盖率太低报“空白图”，不能对所有模型都出。
+    """
+    if "top" in views or not _is_flat(size):
+        return list(views)
+    return ["top", *views]
+
+
 # 和原图对齐的视角：相机在 -Y 一侧看向 +Y，屏幕向右是 +X，向上是 +Z。原图是正视线稿，所以和 front 一致。
-# 其余视角沿用线上的定义。
+# top 是从上往下看：屏幕向右是 +X，向上是 +Y，原图是俯视的平面图（户型图）时和原图的上下左右一致。其余视角沿用线上的定义。
 def _previews(H, out: Path, views, result: dict, ref_mask: Path | None = None, want_profile: bool = False) -> None:
     import Part
     import ops
@@ -715,13 +811,20 @@ def run_script(workdir: Path, a: dict) -> dict:
         result["ok"] = True
         progress.begin("连通性检查")
         result["connectivity"] = _connectivity(H)
-        if H.NOTICES:
-            result["notices"] = list(dict.fromkeys(H.NOTICES))  # 自动调整过的地方，去重后交给模型
+        overlap_notices: list[str] = []
+        if _is_flat(result["overall"]["size"]):  # 只查扁平模型，原因见 _overlaps
+            try:
+                overlap_notices = _overlap_notices(_overlaps(H))  # 和连通性检查同一个阶段：它只是多给模型一条事实，失败了不能让这次运行失败
+            except Exception:  # noqa: BLE001
+                overlap_notices = []
+        notices = list(H.NOTICES) + overlap_notices
+        if notices:
+            result["notices"] = list(dict.fromkeys(notices))  # 自动调整过的地方和零件穿插，去重后交给模型
 
         progress.begin("导出四种格式")
         _export_all(H, out, result)
         progress.begin("渲染预览")
-        _previews(H, out, views, result, ref_mask, bool(a.get("profile")))
+        _previews(H, out, _preview_views(views, result["overall"]["size"]), result, ref_mask, bool(a.get("profile")))
         progress.begin("完成")
     except ScriptRejected as exc:
         result["error"] = {"type": "ScriptRejected", "message": str(exc), "where": {"line": exc.line, "source": (source.splitlines()[exc.line - 1].strip() if exc.line and exc.line <= len(source.splitlines()) else "")} if exc.line else None}

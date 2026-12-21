@@ -137,6 +137,17 @@ test('提示词的要求：用户给的尺寸以用户为准；先列结构与�
   assert.match(text, /给用户看的文字一律用中文/)
 })
 
+test('提示词有建筑平面一节：房间表、真实墙高、按俯视图核对，且位置在机械结构和坐标两节之间', () => {
+  const text = systemPrompt(null, null)
+  assert.match(text, /## 建筑平面/)
+  assert.match(text, /房间表/)
+  assert.match(text, /不重叠、不留缝/)
+  assert.match(text, /2800/)
+  assert.match(text, /不要为了让家具在斜视图里看得见而压低/)
+  assert.match(text, /屏幕向右是 \+X，向上是 \+Y/)
+  assert.ok(text.indexOf('## 机械结构类产品') < text.indexOf('## 建筑平面') && text.indexOf('## 建筑平面') < text.indexOf('## 坐标与单位'))
+})
+
 // ---------------------------------------------------------------- 预览图
 
 const image = (mediaType, data) => ({ type: 'image_url', image_url: { url: `data:${mediaType};base64,${Buffer.from(data).toString('base64')}` } })

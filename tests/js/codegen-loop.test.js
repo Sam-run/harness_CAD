@@ -2,7 +2,7 @@
 // 不访问网络、不启动 FreeCAD：Kimi 用脚本化的假 chat，节点用假 backend。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runTurn, REQUEST_LIMIT, MAX_FREE_REJECTIONS, ModelCodeFailed, RunCancelled, toolPayload, TOOL_NAME } from '../../lib/codegen/loop.js'
+import { runTurn, REQUEST_LIMIT, MAX_FREE_REJECTIONS, ModelCodeFailed, RunCancelled, toolPayload, TOOL_NAME, viewsForModel } from '../../lib/codegen/loop.js'
 import { computeChanges } from '../../lib/codegen/changes.js'
 import { PLACEHOLDER, isPreviewMessage } from '../../lib/codegen/history.js'
 
@@ -116,6 +116,32 @@ test('工具返回给模型：零件、连通性、导出、变化清单；预�
   const preview = second.at(-1)
   assert.ok(isPreviewMessage(preview))
   assert.equal(preview.content.filter((c) => c.type === 'image_url').length, 2)
+})
+
+test('扁平模型的预览是俯视图加斜视图，不给正视图；没有俯视图时仍是正视图加斜视图', async () => {
+  assert.deepEqual(viewsForModel({ top: PNG, front: PNG, iso: PNG }), ['top', 'iso'])
+  assert.deepEqual(viewsForModel({ front: PNG, iso: PNG }), ['front', 'iso'])
+  assert.deepEqual(viewsForModel(undefined), ['front', 'iso'])
+
+  const top = Buffer.concat([PNG, Buffer.from('TOP')])
+  const front = Buffer.concat([PNG, Buffer.from('FRONT')])
+  const { seen } = await turn([{ run: 'code' }, '好了'], [ok(undefined, { top, front, iso: PNG })])
+  const preview = seen[1].messages.at(-1)
+  assert.ok(isPreviewMessage(preview))
+  assert.equal(preview.content[0].text, '预览图，依次为：俯视图（top）、斜视图（iso）。')
+  const urls = preview.content.filter((c) => c.type === 'image_url').map((c) => c.image_url.url)
+  assert.equal(urls.length, 2)
+  assert.ok(urls[0].endsWith(top.toString('base64')) && !urls.some((u) => u.endsWith(front.toString('base64'))))
+
+  const { seen: normal } = await turn([{ run: 'code' }, '好了'], [ok()])
+  assert.equal(normal[1].messages.at(-1).content[0].text, '预览图，依次为：正视图（front）、斜视图（iso）。')
+})
+
+test('零件穿插的 notices 原样交给模型，和实体块数的提示并存', () => {
+  const result = goodResult()
+  result.notices = ['这些零件对互相穿插（体积重叠）：FloorA 和 FloorB：重叠 100 mm³。']
+  const payload = toolPayload(result, computeChanges(null, result.parts), 1, null)
+  assert.match(payload.notices[0], /互相穿插/)
 })
 
 test('连通性没检查完时告诉模型哪些零件未检查，不当作悬空', () => {
