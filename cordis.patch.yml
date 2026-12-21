@@ -29,7 +29,7 @@
       config:
         id: ai-cad
         name: AI CAD 设计师
-        description: 把文字和图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL、GLB 和预览图。没有 bash 和文件写入工具。
+        description: 把文字和图片转换为可编辑的参数化 FreeCAD 模型，输出 FCStd、STEP、STL、GLB 和预览图（户型这类平面布局再加平面图 DXF）。没有 bash 和文件写入工具。
         order: 30
         plugins:
           - id: persona

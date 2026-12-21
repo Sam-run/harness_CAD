@@ -180,10 +180,14 @@ test('fetchPreviews 和 listModelFiles：只读固定文件名；不是 PNG、�
     await writeFile(join(dir, 'model.step'), 'STEP DATA')
     await writeFile(join(dir, 'model.stl'), 'STL DATA')
     await writeFile(join(dir, 'model.glb'), '')
+    await writeFile(join(dir, 'model.dxf'), 'DXF DATA')
     const previews = await fetchPreviews(fcDir, 'doc-1')
     assert.deepEqual(Object.keys(previews), ['front'])
     const result = { exports: { STEP: { ok: true }, STL: { ok: false }, GLB: { ok: true }, FCStd: { ok: true } } }
     assert.deepEqual(await listModelFiles(fcDir, 'doc-1', result), { STEP: { name: 'model.step', bytes: 9 } })
+    // DXF 同样要导出成功才读；立式模型没有这一项
+    assert.deepEqual(await listModelFiles(fcDir, 'doc-1', { exports: { DXF: { ok: true } } }), { DXF: { name: 'model.dxf', bytes: 8 } })
+    assert.deepEqual(await listModelFiles(fcDir, 'doc-1', { exports: { DXF: { ok: false } } }), {})
     await assert.rejects(fetchPreviews(fcDir, '../x'), ScriptRunFailed)
     await removeDocument(fcDir, 'doc-1')
     await assert.rejects(readdir(dir), { code: 'ENOENT' })

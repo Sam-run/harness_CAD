@@ -545,8 +545,58 @@ def _add_gui_document(path: Path, H, objs) -> bool:
     return True
 
 
+DXF_FILE = "model.dxf"
+DXF_CUT_HEIGHT = 1200.0  # 平面图的水平截面离楼面的高度（毫米）。建筑制图的惯例：窗洞、门洞都在这个高度内，过梁和吊顶在它上面
+DXF_EDGE_MARGIN = 1.0  # 切高离零件顶面、底面不到这么多（毫米），当作没有穿过这个零件
+DXF_NATIVE_CURVES = ("Line", "Circle", "Ellipse", "BSplineCurve")  # FreeCAD 的 DXF 写出器能写的曲线，其余的先转成样条，否则整条边被丢掉
+DXF_UNITS_MM = "4"  # DXF 头部 $INSUNITS 的取值：4 是毫米
+
+
+def _plan_cut_z(zmin: float, zmax: float) -> float:
+    """平面图的切高。楼面取 Z=0（模型包含 Z=0 时，地板通常在它下面或刚好在它上面），否则取模型的最低处。"""
+    floor = 0.0 if zmin <= 0.0 <= zmax else zmin
+    return floor + DXF_CUT_HEIGHT
+
+
+def _section_height(zmin: float, zmax: float, cut_z: float) -> float:
+    """一个零件在哪个高度取截面。
+
+    切高穿过这个零件时就用切高：墙在门洞、窗洞处被切开，柱子是它的截面。
+    没穿过的（地板、床这类比切高矮的，吊柜这类比切高高的）取零件自己的中间高度，画出它的轮廓，平面图里才看得到它。
+    带腿的桌子这类中间有镂空的零件，中间高度切出来是几个腿的截面，不是桌面轮廓：户型里的家具多是实心块，不为它们另做处理。
+    """
+    if zmin + DXF_EDGE_MARGIN < cut_z < zmax - DXF_EDGE_MARGIN:
+        return cut_z
+    return (zmin + zmax) / 2
+
+
+def _dxf_entities(path: Path) -> dict:
+    """读回 DXF（文本格式），返回 {"entities": {实体类型: 个数}, "layers": {实体用到的图层}, "units": $INSUNITS 的值或 None}。
+
+    DXF 是一行组码、一行值交替排列。只认 ENTITIES 段里每个实体开头的 0 组码和 8 组码（图层）。
+    """
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    pairs = [(lines[i].strip(), lines[i + 1].strip()) for i in range(0, len(lines) - 1, 2)]
+    kinds: Counter = Counter()
+    layers: set[str] = set()
+    units = None
+    in_entities = False
+    for i, (code, value) in enumerate(pairs):
+        if code == "0" and value == "SECTION" and i + 1 < len(pairs):
+            in_entities = pairs[i + 1] == ("2", "ENTITIES")
+        elif code == "0" and value == "ENDSEC":
+            in_entities = False
+        elif code == "9" and value == "$INSUNITS" and i + 1 < len(pairs):
+            units = pairs[i + 1][1]
+        elif in_entities and code == "0":
+            kinds[value] += 1
+        elif in_entities and code == "8":
+            layers.add(value)
+    return {"entities": dict(kinds), "layers": layers, "units": units}
+
+
 def _export_all(H, out: Path, result: dict) -> None:
-    """导出 FCStd、STEP、STL、GLB 四种格式，并各自读回核对。单个格式失败只记录，不影响其他格式和建模结果。"""
+    """导出 FCStd、STEP、STL、GLB 四种格式（扁平的建筑模型再加一份平面 DXF），并各自读回核对。单个格式失败只记录，不影响其他格式和建模结果。"""
     import FreeCAD
     import Part
     import MeshPart
@@ -625,22 +675,81 @@ def _export_all(H, out: Path, result: dict) -> None:
         bad = [e[0] for p, e in zip(back, expected) if e[2] > 0 and not 0.5 <= glb.signed_volume(p["vertices"], p["faces"]) / e[2] <= 1.5]
         return {"ok": ok and not bad, "bytes": path.stat().st_size, "parts": len(back), "bad_volume_parts": bad}
 
+    def do_dxf():
+        # 平面图：每个零件在切高处的截面，压平到 z=0，一个零件一个图层（图层名就是零件名）。
+        # 不用顶视投影：投影会被过梁挡住门洞，截面才是建筑平面图里“墙在 1200 处被切开”的样子。
+        import Import
+
+        zmin, zmax = result["overall"]["min"][2], result["overall"]["max"][2]
+        cut_z = _plan_cut_z(zmin, zmax)
+        plan = FreeCAD.newDocument("Plan")
+        try:
+            plan_objs, edge_count, skipped_edges, no_section = [], 0, 0, []
+            for name, (shape, _) in H.PARTS.items():
+                box = shape.BoundBox
+                z = _section_height(box.ZMin, box.ZMax, cut_z)
+                down = FreeCAD.Vector(0, 0, -z)
+                edges = []
+                for wire in shape.slice(FreeCAD.Vector(0, 0, 1), z):
+                    for edge in wire.Edges:
+                        if type(edge.Curve).__name__ in DXF_NATIVE_CURVES:
+                            edges.append(edge.translated(down))
+                            continue
+                        try:
+                            edges.extend(e.translated(down) for e in edge.toNurbs().Edges)
+                        except Exception:  # noqa: BLE001
+                            skipped_edges += 1
+                if not edges:
+                    no_section.append(name)
+                    continue
+                obj = plan.addObject("Part::Feature", name)
+                obj.Shape = Part.makeCompound(edges)
+                plan_objs.append(obj)
+                edge_count += len(edges)
+            if not plan_objs:
+                raise ValueError("所有零件在平面图高度都没有截面")
+            plan.recompute()
+            path = out / DXF_FILE
+            Import.writeDXFObject(plan_objs, str(path))
+            back = _dxf_entities(path)
+            entities = sum(back["entities"].values())
+            ok = entities == edge_count and back["layers"] == {o.Name for o in plan_objs} and back["units"] == DXF_UNITS_MM
+            info = {"ok": ok, "bytes": path.stat().st_size, "entities": entities, "layers": len(back["layers"]), "cut_z": round(cut_z, 3)}
+            if no_section:
+                info["no_section"] = no_section
+            if skipped_edges:
+                info["skipped_edges"] = skipped_edges
+            if not ok:
+                info["expected_entities"] = edge_count
+                info["units"] = back["units"]
+            return info
+        finally:
+            FreeCAD.closeDocument(plan.Name)
+
     guarded("FCStd", do_fcstd)
     guarded("STEP", do_step)
     guarded("STL", do_stl)
     guarded("GLB", do_glb)
+    if _is_flat(result["overall"]["size"]):  # 只有扁平的建筑类模型才有平面图可画：立式产品在固定高度切一刀没有意义
+        guarded("DXF", do_dxf)
     FreeCAD.closeDocument(doc.Name)
     result["exports"] = report
-    result["files"] = [f for f in ("model.FCStd", "model.step", "model.stl", "model.glb") if (out / f).exists() and (out / f).stat().st_size > 0]
+    result["files"] = [f for f in ("model.FCStd", "model.step", "model.stl", "model.glb", DXF_FILE) if (out / f).exists() and (out / f).stat().st_size > 0]
 
 
 FLAT_RATIO = 0.25  # Z 向尺寸不超过 X、Y 向较大者的这么多倍，算扁平模型（户型、底板、垫片）
+# 建筑尺度：X、Y 两个方向都不小于 3 米（单位毫米）且高度不超过较短的一边。带 2800 高墙的户型 Z 向占比一般大于 0.25
+# （11000 × 9900 × 2820 是 0.256，6000 × 4050 × 2820 是 0.47），和耳机（0.39 到 1.25）按占比分不开，所以另加这一条。
+# 车（4500 × 1800）、家具（不到 3 米）两个方向不会同时达到 3 米，不受影响。
+BUILDING_MIN_SIDE = 3000.0
 
 
 def _is_flat(size) -> bool:
     """size 是整体包围盒的 (X 向, Y 向, Z 向) 尺寸。"""
     x, y, z = size
-    return 0 < z <= FLAT_RATIO * max(x, y)
+    if z <= 0:
+        return False
+    return z <= FLAT_RATIO * max(x, y) or (min(x, y) >= BUILDING_MIN_SIDE and z <= min(x, y))
 
 
 def _preview_views(views, size) -> list:

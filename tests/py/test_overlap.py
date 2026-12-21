@@ -129,9 +129,19 @@ def test_没有重叠时没有提示():
 
 @pytest.mark.parametrize(
     ("size", "flat"),
-    [((11000, 9900, 1820), True), ((100, 100, 25), True), ((100, 100, 26), False), ((30, 30, 77), False), ((200, 20, 20), True), ((20, 200, 20), True), ((0, 0, 0), False)],
+    [
+        ((11000, 9900, 1820), True), ((100, 100, 25), True), ((100, 100, 26), False), ((30, 30, 77), False), ((200, 20, 20), True), ((20, 200, 20), True), ((0, 0, 0), False),
+        # 带 2800 高墙的户型：按 0.25 的占比已经不扁，靠“建筑尺度”这一条
+        ((11000, 9900, 2820), True), ((6000, 4050, 2820), True), ((3000, 3000, 3000), True), ((3000, 3000, 3001), False),
+        # 不到 3 米的一边：不算建筑。车、家具、耳机样例都在这里
+        ((4500, 1800, 1500), False), ((2900, 2900, 2000), False), ((150, 18, 58), False), ((86, 26, 107), False), ((122, 18, 58), False),
+    ],
     # 只看 Z 向够不够扁：俯视图对“Z 向扁”才有意义。沿 X 躺着的长杆（Z 向也小）算扁平，从上面看就是它的长度，没有坏处
-    ids=["户型", "刚好 0.25", "略高于 0.25", "耳机", "沿 X 躺着的长杆", "沿 Y 躺着的长杆", "空"],
+    ids=[
+        "户型", "刚好 0.25", "略高于 0.25", "立式小件", "沿 X 躺着的长杆", "沿 Y 躺着的长杆", "空",
+        "大户型 2800 墙", "小户型 2800 墙", "建筑尺度：高等于短边", "建筑尺度：高略大于短边",
+        "车", "不到 3 米的方块", "耳机 r1", "耳机 r2", "耳机 r4",
+    ],
 )
 def test_扁平判断(size, flat):
     assert SR._is_flat(size) is flat
@@ -184,3 +194,107 @@ def test_扁平模型没有重叠时没有_notices(fc):
     result = fc.ok("cad_run_script", code=code, document="clean", views=["front", "iso"])
     assert result["ok"] and "notices" not in result
     assert (fc.workdir / "clean" / "preview_top.png").exists()
+
+
+# ---------------------------------------------------------------- 平面 DXF：只对扁平的建筑模型导出，水平截面压平到 z=0，一个零件一个图层
+
+
+@pytest.mark.parametrize(
+    ("zmin", "zmax", "cut"),
+    [(-20, 2800, 1200), (0, 2800, 1200), (500, 3300, 1700), (-3000, -100, -1800)],
+    ids=["地板在 Z=0 下面", "楼面就是 Z=0", "整体抬高：楼面取模型最低处", "整体都在 Z=0 下面：楼面取模型最低处"],
+)
+def test_平面图切高以楼面为准(zmin, zmax, cut):
+    assert SR._plan_cut_z(zmin, zmax) == cut
+
+
+@pytest.mark.parametrize(
+    ("zmin", "zmax", "height"),
+    [(0, 2800, 1200), (-20, 0, -10), (0, 450, 225), (1500, 2100, 1800), (1199.5, 2800, 1999.75), (0, 1200.5, 600.25)],
+    ids=["墙：被切高穿过", "地板：比切高矮", "床：比切高矮", "吊柜：比切高高", "顶面差不到 1 毫米：不算穿过", "底面差不到 1 毫米：不算穿过"],
+)
+def test_零件的截面高度(zmin, zmax, height):
+    assert SR._section_height(zmin, zmax, 1200) == height
+
+
+DXF_LINES = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC",
+             "0", "SECTION", "2", "ENTITIES", "0", "LINE", "8", "Wall", "10", "0.0", "0", "LINE", "8", "Wall", "0", "CIRCLE", "8", "Table", "0", "ENDSEC", "0", "EOF"]
+
+
+def test_读回_dxf_的实体和图层(tmp_path):
+    path = tmp_path / "a.dxf"
+    path.write_text("\n".join(f"{v:>3}" if i % 2 == 0 else v for i, v in enumerate(DXF_LINES)) + "\n", encoding="utf-8")
+    assert SR._dxf_entities(path) == {"entities": {"LINE": 2, "CIRCLE": 1}, "layers": {"Wall", "Table"}, "units": "4"}
+
+
+def test_读回_dxf_时头部和结束段里的内容不算实体(tmp_path):
+    # 头部里也有 0 组码（SECTION、ENDSEC），不能算进实体
+    path = tmp_path / "b.dxf"
+    path.write_text("  0\nSECTION\n  2\nHEADER\n  0\nENDSEC\n  0\nEOF\n", encoding="utf-8")
+    assert SR._dxf_entities(path) == {"entities": {}, "layers": set(), "units": None}
+
+
+# 6000 × 4000 的地板 + 带门洞的墙 + 圆桌 + 圆柱 + 椭球：地板、桌子、椭球比切高矮，墙和圆柱被切高穿过，门洞处墙被切成两段
+PLAN = """
+part('Floor', box(6000, 4000, 20, center=(3000, 2000, -10)))
+wall = box(6000, 100, 2800, center=(3000, 50, 1400))
+part('Wall', cut(wall, box(900, 100, 2100, center=(1500, 50, 1050))))
+part('Table', cylinder(400, 750, center=(4000, 2500, 375)))
+part('Pillar', cylinder(150, 2800, center=(5500, 1000, 1400)))
+part('Oval', ellipsoid(300, 200, 300, center=(2000, 2500, 300)))
+"""
+
+
+@needs_freecad
+def test_扁平模型导出平面_dxf(fc):
+    result = fc.ok("cad_run_script", code=PLAN, document="plan", views=["front", "iso"])
+    assert result["ok"], result["error"]
+    report = result["exports"]["DXF"]
+    assert report["ok"], report
+    assert report["layers"] == 5 and report["cut_z"] == 1200
+    assert "model.dxf" in result["files"]
+    back = SR._dxf_entities(fc.workdir / "plan" / "model.dxf")
+    assert back["layers"] == {"Floor", "Wall", "Table", "Pillar", "Oval"}
+    assert back["units"] == "4"
+    # 圆桌、圆柱各一个圆；椭球在 Z=300 切出椭圆（ELLIPSE 或转成样条）；地板 4 条边，墙在门洞处被切成两块，至少 8 条边
+    assert back["entities"]["CIRCLE"] == 2
+    assert back["entities"].get("ELLIPSE", 0) + back["entities"].get("SPLINE", 0) >= 1
+    assert back["entities"]["LINE"] >= 4 + 8
+    assert "no_section" not in report
+
+
+@needs_freecad
+def test_dxf_的坐标和模型一致且压平到_z_0(fc):
+    result = fc.ok("cad_run_script", code=PLAN, document="plan2", views=["front", "iso"])
+    assert result["exports"]["DXF"]["ok"]
+    lines = [ln.strip() for ln in (fc.workdir / "plan2" / "model.dxf").read_text(encoding="utf-8").splitlines()]
+    pairs = list(zip(lines[0::2], lines[1::2]))
+    body = pairs[pairs.index(("2", "ENTITIES")):]
+    zs = [float(v) for c, v in body if c in ("30", "31")]
+    xs = [float(v) for c, v in body if c in ("10", "11")]
+    ys = [float(v) for c, v in body if c in ("20", "21")]
+    assert zs and all(abs(z) < 1e-6 for z in zs)
+    assert min(xs) == pytest.approx(0, abs=1) and max(xs) == pytest.approx(6000, abs=1)
+    assert min(ys) == pytest.approx(0, abs=1) and max(ys) == pytest.approx(4000, abs=1)
+
+
+@needs_freecad
+def test_立式模型不导出_dxf(fc):
+    code = "part('Plate', box(40, 40, 60, center=(0, 0, 30)))\npart('Screw', cylinder(3, 20, center=(0, 0, 55)))\n"
+    result = fc.ok("cad_run_script", code=code, document="upright2", views=["front", "iso"])
+    assert "DXF" not in result["exports"]
+    assert "model.dxf" not in result["files"]
+    assert not (fc.workdir / "upright2" / "model.dxf").exists()
+
+
+@needs_freecad
+def test_比切高矮和比切高高的零件也有图层(fc):
+    # 板悬在 1500 到 1600：切高穿不过它，取它自己的中间高度，平面图里仍然看得到
+    code = (
+        "part('Floor', box(5000, 4000, 20, center=(2500, 2000, -10)))\n"
+        "part('Shelf', box(1000, 300, 100, center=(1000, 150, 1550)))\n"
+        "part('Wall', box(5000, 100, 2800, center=(2500, 50, 1400)))\n"
+    )
+    result = fc.ok("cad_run_script", code=code, document="shelf", views=["front", "iso"])
+    report = result["exports"]["DXF"]
+    assert report["ok"] and report["layers"] == 3 and "no_section" not in report

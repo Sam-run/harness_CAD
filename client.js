@@ -4318,7 +4318,7 @@ void main() {
 .acad-files{display:flex;flex-direction:column;gap:6px}
 .acad-file{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;background:var(--dsw-alias-bg-layer-2);min-width:0}
 .acad-ext{flex:none;display:inline-flex;align-items:center;justify-content:center;width:42px;height:30px;border-radius:7px;font-size:11px;font-weight:700;letter-spacing:.2px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,transparent)}
-.acad-ext[data-format=FCStd]{--c:#d9822b}.acad-ext[data-format=STEP]{--c:#3b82f6}.acad-ext[data-format=STL]{--c:#10b981}.acad-ext[data-format=GLB]{--c:#a855f7}
+.acad-ext[data-format=FCStd]{--c:#d9822b}.acad-ext[data-format=STEP]{--c:#3b82f6}.acad-ext[data-format=STL]{--c:#10b981}.acad-ext[data-format=GLB]{--c:#a855f7}.acad-ext[data-format=DXF]{--c:#ef4444}
 .acad-file-main{flex:1;min-width:0}
 .acad-file-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acad-file-meta{display:flex;flex-wrap:wrap;gap:0 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}

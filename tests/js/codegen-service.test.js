@@ -48,6 +48,7 @@ function fakeExecutor(fcDir, produce) {
           await writeFile(join(dir, 'model.stl'), 'STL DATA')
           await writeFile(join(dir, 'model.glb'), 'GLB DATA')
           await writeFile(join(dir, 'model.FCStd'), 'FCSTD DATA')
+          await writeFile(join(dir, 'model.dxf'), 'DXF DATA')
           await writeFile(join(dir, 'preview_front.png'), PNG)
           await writeFile(join(dir, 'preview_iso.png'), PNG)
         }
@@ -67,7 +68,7 @@ const okResult = (parts) => ({
     ok: true, parts, stdout: '', elapsed_s: 3,
     overall: { min: [0, 0, 0], max: [20, 10, 10], size: [20, 10, 10] },
     connectivity: { groups: [Object.keys(parts)], isolated: [] },
-    exports: { FCStd: { ok: true, bytes: 10, objects: 1 }, STEP: { ok: true, bytes: 9, solids: 1 }, STL: { ok: true, bytes: 8, facets: 12, closed: true }, GLB: { ok: true, bytes: 8, parts: 1 } },
+    exports: { FCStd: { ok: true, bytes: 10, objects: 1 }, STEP: { ok: true, bytes: 9, solids: 1 }, STL: { ok: true, bytes: 8, facets: 12, closed: true }, GLB: { ok: true, bytes: 8, parts: 1 }, DXF: { ok: true, bytes: 8, entities: 4, layers: 1 } },
     preview_error: null,
   },
 })
@@ -113,7 +114,7 @@ test('第一轮：看图写代码、运行成功、保存版本；清单里有�
     assert.deepEqual(r.versions, [1])
     assert.equal(r.version, 1)
     assert.equal(r.runs, 1)
-    assert.deepEqual(r.files.map((f) => f.format).sort(), ['FCStd', 'GLB', 'STEP', 'STL'])
+    assert.deepEqual(r.files.map((f) => f.format).sort(), ['DXF', 'FCStd', 'GLB', 'STEP', 'STL'])
 
     // 第一次请求带着用户的话和原图
     const first = seen[0].messages
@@ -140,9 +141,10 @@ test('第一轮：看图写代码、运行成功、保存版本；清单里有�
     assert.deepEqual(manifest.parts, [{ name: 'Body', size: [20, 10, 10], volume_mm3: 2000, solids: 1 }])
     assert.deepEqual(manifest.check.bbox_mm, { x: 20, y: 10, z: 10 })
     const base = join(ws.fcDir, 'models', documentName(r.job_id, 1, 1))
-    assert.deepEqual(manifest.exports.files.map((f) => f.path).sort(), ['model.FCStd', 'model.glb', 'model.step', 'model.stl'].map((n) => join(base, n)).sort())
+    assert.deepEqual(manifest.exports.files.map((f) => f.path).sort(), ['model.FCStd', 'model.dxf', 'model.glb', 'model.step', 'model.stl'].map((n) => join(base, n)).sort())
     assert.deepEqual(manifest.exports.files.find((f) => f.format === 'GLB').parts, [{ name: 'Body', solids: 1 }])
     assert.equal(manifest.exports.files.find((f) => f.format === 'STL').closed, true)
+    assert.equal(manifest.exports.files.find((f) => f.format === 'DXF').name, 'model.dxf')
     assert.deepEqual(manifest.previews.files, [{ view: 'front', path: join(base, 'preview_front.png') }, { view: 'iso', path: join(base, 'preview_iso.png') }])
     assert.equal(manifest.process[0].state, 'ok')
     assert.equal(JSON.stringify(manifest).includes('box()'), false, '清单里不带建模代码')
@@ -265,7 +267,7 @@ test('节点任务失败：这一轮 FAILED，错误说明可直接展示，清�
     assert.equal(manifest.state, 'FAILED')
     assert.match(manifest.error, /无法启动 FreeCAD/)
     assert.equal(manifest.version, 1)
-    assert.equal(manifest.exports.files.length, 4, '失败之后上一个版本的文件仍在清单里')
+    assert.equal(manifest.exports.files.length, 5, '失败之后上一个版本的文件仍在清单里')
   } finally {
     await ex.stop()
     await ws.cleanup()
