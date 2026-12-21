@@ -4,18 +4,10 @@ __pycache__/
 *.pyc
 .DS_Store
 .env
-# 运行产物：只保留目录占位
+# 运行产物：任务记录、结果页清单、FreeCAD 任务队列和模型文件；只保留目录占位
 data/jobs/*
-data/scenes/*
-data/plans/*
-# 页面原型用的导出数据，含真实任务内容
-data/ui/
 # 右侧结果页清单，含真实任务内容
 data/results/
-artifacts/models/*
-artifacts/previews/*
-artifacts/logs/*
-!**/.gitkeep
-
 # FreeCAD 任务队列、模型文件和导出
 data/freecad/
+!**/.gitkeep
