@@ -52,93 +52,56 @@ def test_freecad_能运行(tmp_path):
     assert "FreeCAD 9.9.9" in results[0][2]
 
 
-# --- MCP 启动
+# --- 执行器启动
 
-def test_mcp_真实握手_工具与契约一致():
-    tools = check_env.list_mcp_tools(python=Path(sys.executable))
-    assert tools == check_env._expected_tools()
-
-
-def test_mcp_启动失败时带出_stderr(tmp_path):
-    server = tmp_path / "server.py"
-    server.write_text("import sys\nprint('缺少依赖 xyz', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
-    with pytest.raises(RuntimeError) as err:
-        check_env.list_mcp_tools(python=Path(sys.executable), server=server, timeout_s=10)
-    assert "缺少依赖 xyz" in str(err.value)
+def test_worker_真实启动_能就绪(tmp_path):
+    fake = _script(tmp_path / "freecadcmd", "#!/bin/sh\necho 'FreeCAD 9.9.9'\n")
+    os.environ["AICAD_FREECADCMD"] = str(fake)
+    try:
+        results = check_env.check_worker_startup(python=Path(sys.executable))
+    finally:
+        del os.environ["AICAD_FREECADCMD"]
+    # runner.py 存在时 executor.available() 为真；这里只关心 worker 能起来并打印就绪行
+    assert levels(results) == [check_env.OK], results
 
 
-def test_mcp_握手超时(tmp_path):
-    server = tmp_path / "server.py"
-    server.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
-    with pytest.raises(RuntimeError) as err:
-        check_env.list_mcp_tools(python=Path(sys.executable), server=server, timeout_s=1)
-    assert "没有收到响应" in str(err.value)
+def test_worker_启动失败时带出输出(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("import sys\nprint('缺少依赖 xyz', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+    results = check_env.check_worker_startup(python=Path(sys.executable), worker=worker, timeout_s=10)
+    assert levels(results) == [check_env.FAIL]
+    assert "缺少依赖 xyz" in results[0][2] and "退出（代码 1）" in results[0][2]
 
 
-def test_mcp_自检不碰真实数据目录(tmp_path, monkeypatch):
+def test_worker_一直不就绪_超时(tmp_path):
+    worker = tmp_path / "worker.py"
+    worker.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    results = check_env.check_worker_startup(python=Path(sys.executable), worker=worker, timeout_s=1)
+    assert levels(results) == [check_env.FAIL]
+    assert "没有就绪" in results[0][2]
+
+
+def test_worker_找不到脚本或_python(tmp_path):
+    assert levels(check_env.check_worker_startup(python=Path(sys.executable), worker=tmp_path / "nope.py")) == [check_env.FAIL]
+    assert levels(check_env.check_worker_startup(python=tmp_path / "no-python")) == [check_env.FAIL]
+
+
+def test_worker_自检不碰真实数据目录(tmp_path, monkeypatch):
     monkeypatch.setenv("AICAD_DATA_DIR", str(tmp_path))
-    check_env.list_mcp_tools(python=Path(sys.executable))
-    assert list(tmp_path.iterdir()) == [], "自检用的是临时目录，AICAD_DATA_DIR 指向的目录不应被写入"
+    worker = tmp_path / "worker.py"
+    worker.write_text("print('executor ready: fake', flush=True)\n", encoding="utf-8")
+    assert levels(check_env.check_worker_startup(python=Path(sys.executable), worker=worker)) == [check_env.OK]
+    assert [p.name for p in tmp_path.iterdir()] == ["worker.py"], "自检用的是临时目录，AICAD_DATA_DIR 指向的目录不应被写入"
 
 
-# --- preset 路径
-
-PATCH_SAMPLE = """\
-- insert:
-    - id: preset-ai-cad
-      config:
-        plugins:
-          - id: other
-            name: x
-          - id: mcp-freecad
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              # command: /注释里的路径不应被读到
-              command: {py}
-              args:
-                - {server}
-              cwd: {cwd}
-          - id: tool-skill
-            name: y
-            config:
-              cwd: /不属于-mcp-的目录
-"""
+def test_python_选择顺序_环境变量优先(monkeypatch):
+    monkeypatch.setenv("AICAD_PYTHON", "/opt/py/bin/python")
+    assert str(check_env.resolve_python()) == "/opt/py/bin/python"
+    monkeypatch.delenv("AICAD_PYTHON")
+    assert str(check_env.resolve_python()) in (str(check_env.VENV_PYTHON), "python3")
 
 
-def test_解析_patch_只取_mcp_freecad_条目并跳过注释(tmp_path):
-    text = PATCH_SAMPLE.format(py="/a/python", server="/a/server.py", cwd="/a")
-    assert check_env.parse_patch_paths(text) == {"command": "/a/python", "args": "/a/server.py", "cwd": "/a"}
-
-
-def test_解析_patch_真实文件三项齐全():
-    assert set(check_env.parse_patch_paths((ROOT / "cordis.patch.yml").read_text(encoding="utf-8"))) == {"command", "args", "cwd"}
-
-
-def test_patch_路径不存在_失败(tmp_path):
-    patch = tmp_path / "cordis.patch.yml"
-    patch.write_text(PATCH_SAMPLE.format(py="/不存在/python", server="/不存在/server.py", cwd="/不存在"), encoding="utf-8")
-    results = check_env.check_patch_paths(patch)
-    assert levels(results) == [check_env.FAIL] * 3
-
-
-def test_patch_缺少_mcp_条目_失败(tmp_path):
-    patch = tmp_path / "cordis.patch.yml"
-    patch.write_text("- insert: []\n", encoding="utf-8")
-    assert levels(check_env.check_patch_paths(patch)) == [check_env.FAIL]
-
-
-def test_patch_指向别处的有效路径_只提示不失败(tmp_path):
-    (tmp_path / "bin").mkdir()
-    py = tmp_path / "bin" / "python"
-    py.write_text("")
-    server = tmp_path / "server.py"
-    server.write_text("")
-    patch = tmp_path / "cordis.patch.yml"
-    patch.write_text(PATCH_SAMPLE.format(py=py, server=server, cwd=tmp_path), encoding="utf-8")
-    assert set(levels(check_env.check_patch_paths(patch))) == {check_env.INFO}
-
-
-# --- MCP 运行状态
+# --- 执行器运行状态
 
 def _register(data_dir: Path, pid: int):
     folder = data_dir / "instances"
@@ -154,18 +117,18 @@ def _dead_pid() -> int:
 
 def test_运行状态_有存活登记(tmp_path):
     _register(tmp_path, os.getpid())
-    assert levels(check_env.check_mcp_running(tmp_path, require=True)) == [check_env.OK]
+    assert levels(check_env.check_worker_running(tmp_path, require=True)) == [check_env.OK]
 
 
 def test_运行状态_只有已退出进程的登记_视为没运行(tmp_path):
     _register(tmp_path, _dead_pid())
     assert check_env.running_instances(tmp_path) == []
-    assert levels(check_env.check_mcp_running(tmp_path, require=True)) == [check_env.FAIL]
+    assert levels(check_env.check_worker_running(tmp_path, require=True)) == [check_env.FAIL]
 
 
 def test_运行状态_没启动时默认只提示_要求运行时才失败(tmp_path):
-    assert levels(check_env.check_mcp_running(tmp_path, require=False)) == [check_env.INFO]
-    assert levels(check_env.check_mcp_running(tmp_path, require=True)) == [check_env.FAIL]
+    assert levels(check_env.check_worker_running(tmp_path, require=False)) == [check_env.INFO]
+    assert levels(check_env.check_worker_running(tmp_path, require=True)) == [check_env.FAIL]
 
 
 def test_运行状态_跳过损坏的登记文件(tmp_path):
