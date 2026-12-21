@@ -28,12 +28,14 @@
             "enum": [
               "cad_create_document",
               "cad_create_primitive",
+              "cad_create_sweep",
               "cad_create_blade",
               "cad_create_pattern",
               "cad_create_linear_pattern",
               "cad_assemble",
               "cad_modify_component",
               "cad_move_component",
+              "cad_rotate_component",
               "cad_validate",
               "cad_export",
               "cad_render_preview"

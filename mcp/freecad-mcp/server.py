@@ -85,11 +85,36 @@ def cad_create_primitive(
     primitive_type: str,
     parameters: dict[str, float],
     position: dict[str, float] | None = None,
+    rotation: dict[str, float] | None = None,
 ) -> str:
-    """创建基础几何体。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height，tube 可选 open_angle_deg（扇形窗口角度，0 到 300，窗口朝 -Y，用来露出内部）。position 是底面中心（mm），轴线沿 Z。"""
+    """创建基础几何体。cylinder: radius,height；box: length,width,height；sphere: radius；cone: radius1,radius2,height；tube: outer_radius,inner_radius,height，tube 可选 open_angle_deg（扇形窗口角度，0 到 300，窗口朝 -Y，用来露出内部）。position 是底面中心（mm），默认轴线沿 Z。rotation 是绕世界 X、Y、Z 轴的旋转角（度，先 X 再 Y 后 Z，中心是 position），用来让圆柱、圆锥倾斜或横放：圆柱默认指向 +Z，{x: 90} 指向 -Y，{y: 90} 指向 +X，{x: -90} 指向 +Y。"""
     return _submit(
         "cad_create_primitive",
-        {"document": document, "component_name": component_name, "primitive_type": primitive_type, "parameters": parameters, "position": position},
+        {"document": document, "component_name": component_name, "primitive_type": primitive_type, "parameters": parameters, "position": position, "rotation": rotation},
+    )
+
+
+@mcp.tool()
+def cad_create_sweep(
+    document: str,
+    component_name: str,
+    path: list[dict[str, float]],
+    width: float,
+    thickness: float,
+    profile: str | None = None,
+    end_width: float | None = None,
+    end_thickness: float | None = None,
+    corner_radius: float | None = None,
+    thickness_direction: dict[str, float] | None = None,
+) -> str:
+    """沿一条光滑路径扫掠出弯曲的实体（弯曲的耳挂、拱形把手、弯管）。path 是依次经过的点 [{x,y,z}, ...]（2 个点是直线，3 个及以上是光滑样条），截面垂直于路径，宽 width 在转弯所在的平面内，厚 thickness 垂直于它（thickness_direction，默认 Y，路径画在 XZ 平面时用默认值）。end_width、end_thickness 让截面从起点到终点渐变。profile 是 ellipse（默认）或 rect（rect 可用 corner_radius 倒圆角）。路径太弯、自相交或截面比弯曲半径大时失败，错误里有位置。"""
+    return _submit(
+        "cad_create_sweep",
+        {
+            "document": document, "component_name": component_name, "path": path, "width": width, "thickness": thickness,
+            "profile": profile, "end_width": end_width, "end_thickness": end_thickness, "corner_radius": corner_radius,
+            "thickness_direction": thickness_direction,
+        },
     )
 
 
@@ -149,6 +174,12 @@ def cad_move_component(document: str, component_names: list[str], offset: dict[s
 
 
 @mcp.tool()
+def cad_rotate_component(document: str, component_names: list[str], rotation: dict[str, float], pivot: dict[str, float] | None = None) -> str:
+    """把已建好的组件整体旋转（度，绕世界 X、Y、Z 轴，先 X 再 Y 后 Z，叠加在组件已有的朝向上），pivot 是旋转中心 mm（默认世界原点）。用于摆放朝向、做左右镜像。阵列填阵列结果名，不要同时填阵列和它的源组件。"""
+    return _submit("cad_rotate_component", {"document": document, "component_names": component_names, "rotation": rotation, "pivot": pivot})
+
+
+@mcp.tool()
 def cad_validate(
     document: str,
     component_name: str | None = None,
@@ -157,14 +188,16 @@ def cad_validate(
     bbox_tolerance_ratio: float | None = None,
     expect_length_mm: float | None = None,
     expect_within: dict[str, list[str]] | None = None,
+    expect_part_solids: dict[str, int] | None = None,
 ) -> str:
     """几何质量检查：Shape 有效性、实体数量、体积、包围盒（外径、轴向总长 expect_length_mm），并与期望值对账；
     expect_within 核对 components 是否都落在 container 里面：容器是管体（含开窗的）时，轴向落在容器的轴向范围内、径向不超过内壁半径；
-    容器没有内壁时核对包围盒。不符合期望时任务为 FAILED。"""
+    容器没有内壁时核对包围盒。不符合期望时任务为 FAILED。
+    expect_part_solids（部件名 -> 计划的实体数）由计划给出，原样传入：实体数不符时，错误里按部件列出实际值和计划值，不影响通过与否。"""
     args = {
         "document": document, "component_name": component_name, "expect_solids": expect_solids,
         "expect_bbox_diameter_mm": expect_bbox_diameter_mm, "bbox_tolerance_ratio": bbox_tolerance_ratio,
-        "expect_length_mm": expect_length_mm, "expect_within": expect_within,
+        "expect_length_mm": expect_length_mm, "expect_within": expect_within, "expect_part_solids": expect_part_solids,
     }
     return _submit("cad_validate", args)
 

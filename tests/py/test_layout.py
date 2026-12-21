@@ -2,7 +2,6 @@
 from pathlib import Path
 
 import pytest
-
 from conftest import needs_freecad
 
 pytestmark = needs_freecad
@@ -151,9 +150,8 @@ def test_校验_外径对账_没有开窗的整圆仍然两个方向都要对上
 
 def test_管体开窗_角度不合理被入参模型拒绝():
     # 拒绝发生在 MCP 入口，不会入队；这里直接测入参模型，不需要 FreeCAD
-    from pydantic import ValidationError
-
     from freecad_mcp.schemas import CreatePrimitive
+    from pydantic import ValidationError
 
     def tube(**extra):
         return CreatePrimitive(document="D", component_name="T", primitive_type="tube", parameters={"outer_radius": 10, "inner_radius": 9, "height": 5, **extra})
@@ -185,6 +183,19 @@ def test_校验_部件在机匣外面_失败并写出范围_移回后通过(fc):
     assert "Z 方向 [-50, 50] 超出 [40, 1340]" in got["error"]
     fc.ok("cad_move_component", document=d, component_names=["Hub", "Cone"], offset={"z": 210})
     assert fc.ok("cad_validate", document=d, expect_within=spec)["passed"] is True
+
+
+def test_校验_同一部件多个方向越界_合成一项_不被分号拆开(fc):
+    """页面按“；”拆失败项。同一部件 X、Y 都越界时，两个方向写在同一项里，用“，”连接。"""
+    d = _doc(fc)
+    fc.ok("cad_create_primitive", document=d, component_name="Housing", primitive_type="box", parameters={"length": 67, "width": 22, "height": 10})
+    fc.ok("cad_create_primitive", document=d, component_name="Contact", primitive_type="cylinder", parameters={"radius": 1, "height": 4}, position={"x": -4, "y": 0, "z": 3})
+    fc.ok("cad_create_primitive", document=d, component_name="Window", primitive_type="box", parameters={"length": 5, "width": 3, "height": 2}, position={"x": 10, "y": -6, "z": 3})
+    got = fc.run("cad_validate", document=d, expect_within={"container": ["Housing"], "components": ["Contact", "Window"]}, bbox_tolerance_ratio=0.0)
+    assert got["state"] == "FAILED"
+    items = got["error"].split("：", 1)[1].split("；")
+    assert len(items) == 2 and all("在 Housing 之外：" in item and item.endswith("（单位 mm）") for item in items)
+    assert "X 方向 [-5, -3] 超出 [0, 67]，Y 方向 [-1, 1] 超出 [0, 22]" in items[0]
 
 
 def test_校验_包含关系的容差来自容器尺寸(fc):
