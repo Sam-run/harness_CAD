@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildModel, documentName } from '../../lib/codegen/service.js'
-import { loadJob, listJobs, startTurn, createJob } from '../../lib/codegen/store.js'
+import { buildModel, documentName, recoverInterrupted, INTERRUPTED_MESSAGE } from '../../lib/codegen/service.js'
+import { loadJob, listJobs, startTurn, createJob, effectiveState } from '../../lib/codegen/store.js'
 import { buildManifest, resultFile, existingResultFile, RESULT_VERSION } from '../../lib/codegen/manifest.js'
 import { TOOL_NAME } from '../../lib/codegen/loop.js'
 
@@ -348,4 +348,45 @@ test('清单：路径只由版本目录和固定文件名拼出，记录里被�
   const evil = buildManifest({ ...job, state: 'DONE', versions: [{ ...version, document: '../outside' }] }, '/fc')
   assert.deepEqual(evil.exports.files, [])
   assert.deepEqual(evil.previews.files, [])
+})
+
+test('进程重启后：上次停在 RUNNING 的任务被改成 FAILED 并写出清单，可以继续追问；没有在跑的任务不受影响', async () => {
+  const ws = await workspace()
+  const ex = fakeExecutor(ws.fcDir, async () => okResult(BODY))
+  try {
+    const done = await buildModel(args(ws, { request: '做盒子', chat: scriptedChat([{ run: 'box()' }, '好了']).chat }))
+    const stuck = await createJob(ws.dataDir, { request: '做另一个' })
+    await startTurn(ws.dataDir, stuck.job_id, { request: '做另一个' })
+    assert.equal(effectiveState(await loadJob(ws.dataDir, stuck.job_id)), 'RUNNING')
+
+    assert.equal(await recoverInterrupted(ws.dataDir, ws.fcDir), 1)
+    const job = await loadJob(ws.dataDir, stuck.job_id)
+    assert.equal(job.state, 'FAILED')
+    assert.equal(job.turns[0].error, INTERRUPTED_MESSAGE)
+    const manifest = JSON.parse(await readFile(resultFile(ws.dataDir, stuck.job_id), 'utf8'))
+    assert.equal(manifest.state, 'FAILED')
+    assert.equal(manifest.error, INTERRUPTED_MESSAGE)
+    assert.equal((await loadJob(ws.dataDir, done.job_id)).state, 'DONE')
+    assert.equal(await recoverInterrupted(ws.dataDir, ws.fcDir), 0)
+
+    const again = await buildModel(args(ws, { jobId: stuck.job_id, request: '重来', chat: scriptedChat([{ run: 'box()' }, '好了']).chat }))
+    assert.equal(again.ok, true)
+  } finally {
+    await ex.stop()
+    await ws.cleanup()
+  }
+})
+
+test('Kimi 之外的意外错误也会结束这一轮，任务不会一直停在 RUNNING', async () => {
+  const ws = await workspace()
+  try {
+    const chat = async () => { throw new Error('boom: sk-secret-value') }
+    const r = await buildModel(args(ws, { request: '做盒子', chat }))
+    assert.equal(r.ok, false)
+    assert.equal(r.state, 'FAILED')
+    assert.doesNotMatch(r.error, /sk-secret-value/)
+    assert.equal(effectiveState(await loadJob(ws.dataDir, r.job_id)), 'FAILED')
+  } finally {
+    await ws.cleanup()
+  }
 })
