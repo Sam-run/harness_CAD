@@ -3,6 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { apply, inject, name, resolveDataDir } from '../../index.js'
 import { MAX_NETWORK_RETRIES } from '../../lib/kimi.js'
 
@@ -81,6 +83,22 @@ test('package.json 随包发布运行所需目录，并锁定 dsh 版本范围',
   assert.match(pkg.engines.dsh, /0\.2\.2-rc\.5/)
   for (const gone of ['prompts', 'skills']) assert.equal(pkg.files.includes(gone), false, `files 不应再有 ${gone}`)
   assert.equal(pkg.dependencies, undefined, 'Node 侧不引入依赖')
+})
+
+test('打包清单带齐运行文件，不带 pyc、虚拟环境、依赖和本机数据', () => {
+  // npm pack --dry-run 只列清单，不联网、不写文件
+  let packed
+  try {
+    packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: fileURLToPath(root), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[0]
+  } catch {
+    return // 没有 npm 的环境不检查
+  }
+  const files = packed.files.map((f) => f.path)
+  for (const need of ['index.js', 'client.js', 'cordis.patch.yml', 'mcp/freecad-mcp/worker.py', 'runtime/freecad/runner.py', 'runtime/freecad/geometry/script_guard.py']) {
+    assert.ok(files.includes(need), `包里缺少 ${need}`)
+  }
+  const bad = files.filter((f) => /__pycache__|\.pyc$|(^|\/)\.venv\/|node_modules|^data\/|^tests\/|^client-src\//.test(f))
+  assert.deepEqual(bad, [])
 })
 
 function fakeCtx({ withAttachments = true } = {}) {

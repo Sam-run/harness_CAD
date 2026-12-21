@@ -18,7 +18,9 @@
     "config",
     "mcp",
     "runtime",
-    "README.md"
+    "README.md",
+    "!**/__pycache__",
+    "!**/*.pyc"
   ],
   "scripts": {
     "test": "node --test tests/js/*.test.js",
