@@ -64,6 +64,8 @@ test('config/model.yaml 与实现一致：模型直接写代码、重试次数�
   assert.doesNotMatch(yaml, /code_generation:\s*false|python_generation:\s*false/)
   assert.equal(Number(/max_retries:\s*(\d+)/.exec(yaml)?.[1]), MAX_NETWORK_RETRIES)
   assert.match(yaml, /api_key_env:\s*llm_key/)
+  // 声明里提到的静态检查文件必须真的存在
+  for (const text of [yaml, patch]) for (const [, path] of text.matchAll(/(runtime\/freecad\/[\w/]+\.py)/g)) assert.ok(existsSync(new URL(path, root)), `${path} 不存在`)
   assert.equal(yaml, readFileSync(new URL('config/model.example.yaml', root), 'utf8'), '示例配置和实际配置保持一致')
 })
 

@@ -19,7 +19,7 @@ model:
     code_generation: true    # 看图后直接写 FreeCAD Python 脚本，在 cad_build_model 里循环修改
   tasks:
     vision_analysis: true
-    python_generation: true  # 脚本由本模型写出，经静态检查后在本机 FreeCAD 里运行（见 runtime/freecad/script_guard.py）
+    python_generation: true  # 脚本由本模型写出，经静态检查后在本机 FreeCAD 里运行（见 runtime/freecad/geometry/script_guard.py）
     code_repair: true        # 运行报错或检查不过时，由本模型按结果修改脚本
 
 generation:

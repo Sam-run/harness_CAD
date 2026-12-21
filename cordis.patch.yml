@@ -6,7 +6,7 @@
 #   - FreeCAD 执行器（mcp/freecad-mcp/worker.py）由本 bundle 自己拉起，不在这里挂载，主模型看不到它的任何工具
 # 把 bash 之类的行加回来，"建模只走受控工具"的约束就不成立了。tests/js/preset.test.js 会检查这一点。
 #
-# 模型写出的 FreeCAD 脚本以当前用户的权限在本机运行。静态检查（runtime/freecad/script_guard.py）只拦截误用，
+# 模型写出的 FreeCAD 脚本以当前用户的权限在本机运行。静态检查（runtime/freecad/geometry/script_guard.py）只拦截误用，
 # 不是安全边界；不要在不信任的环境里使用，也不要把 Kimi 网关换成不可信的地址。
 #
 # Kimi 的地址、模型名、密钥来自 ~/.dsh/.env 的 llm_url / llm_model / llm_key，只有 Node 侧读取。
