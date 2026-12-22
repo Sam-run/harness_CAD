@@ -13,6 +13,7 @@ _CONTENT_TYPES = {
     "STEP": "application/octet-stream",
     "STL": "model/stl",
     "GLB": "model/gltf-binary",
+    "DXF": "application/dxf",
 }
 
 

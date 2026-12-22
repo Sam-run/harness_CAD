@@ -24,7 +24,7 @@ SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 # 模型文件扩展名。大小写必须完全一致。
-MODEL_EXTENSIONS: tuple[str, ...] = ("FCStd", "STEP", "STL", "GLB")
+MODEL_EXTENSIONS: tuple[str, ...] = ("FCStd", "STEP", "STL", "GLB", "DXF")
 
 # 预览图的视角，与 contracts/cad-tools.json 中 cad_render_preview 的 views 枚举一致。
 PREVIEW_VIEWS: tuple[str, ...] = ("iso", "front", "side", "top")

@@ -26,7 +26,14 @@ REJECTED_COUNTED_NOTE = f"这次代码被静态检查拒绝，没有运行。本
 
 # 返回给模型的预览视角顺序
 VIEW_ORDER = ("front", "iso")
-VIEW_LABELS = {"front": "正视图（front）", "iso": "斜视图（iso）"}
+VIEW_LABELS = {"front": "正视图（front）", "iso": "斜视图（iso）", "top": "俯视图（top）"}
+# 扁平模型（户型、底板）：节点多出一张俯视图 top。这时正视图只是一条细带，换成 top 加 iso
+FLAT_VIEW_ORDER = ("top", "iso")
+
+
+def views_for_model(previews: dict[str, Any]) -> tuple[str, ...]:
+    """给模型看哪几张预览。节点判断模型扁平时才会产出 top，所以有 top 就按扁平模型处理，没有就保持原来的正视加斜视。"""
+    return FLAT_VIEW_ORDER if "top" in previews else VIEW_ORDER
 
 
 class ModelCodeFailed(Exception):
@@ -230,7 +237,7 @@ async def run_freecad(ctx: RunContext[TurnDeps], code: str) -> ToolReturn:
     deps.emit(events.version(saved.version, parts=result["parts"], changes=stored, files=saved.files, previews=saved.previews))
 
     payload = with_runs_left(tool_payload(result, changes, saved.version, baseline), deps)
-    shown = [v for v in VIEW_ORDER if v in outcome.previews]
+    shown = [v for v in views_for_model(outcome.previews) if v in outcome.previews]
     content: list[Any] = []
     if shown:
         content.append(PREVIEW_MARK + "，依次为：" + "、".join(VIEW_LABELS[v] for v in shown) + "。")

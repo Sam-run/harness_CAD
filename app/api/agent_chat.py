@@ -8,7 +8,7 @@ GET  /api/sessions/{id}/process                        已结束各轮的过程�
 GET  /api/sessions/{id}/versions                       版本列表（不含代码）
 GET  /api/sessions/{id}/versions/{n}                   单个版本，含代码
 POST /api/sessions/{id}/versions/{n}/restore           设为当前版本
-GET  /api/sessions/{id}/versions/{n}/files/{fmt}       下载（FCStd、STEP、STL、GLB、PNG）
+GET  /api/sessions/{id}/versions/{n}/files/{fmt}       下载（FCStd、STEP、STL、GLB、DXF、PNG）
 
 轮次在后台任务里运行，不依赖 HTTP 连接：断线后用 /stream 或 /events 续上。同一会话同一时刻只有一个进行中的轮次，
 再发消息返回 409。事件写库，刷新页面后能重放。
@@ -68,9 +68,10 @@ CONTENT_TYPES = {
     "STL": "model/stl",
     "STEP": "application/step",
     "FCStd": "application/octet-stream",
+    "DXF": "application/dxf",
     "PNG": "image/png",
 }
-DOWNLOAD_EXT = {"GLB": "glb", "STL": "stl", "STEP": "step", "FCStd": "FCStd", "PNG": "png"}
+DOWNLOAD_EXT = {"GLB": "glb", "STL": "stl", "STEP": "step", "FCStd": "FCStd", "DXF": "dxf", "PNG": "png"}
 
 MessageText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
 
@@ -269,7 +270,7 @@ async def restore_version(
 async def get_version_file(
     session_id: SessionId,
     version: Annotated[int, Path(ge=1, le=999999)],
-    fmt: Annotated[str, Path(pattern=r"^(GLB|STL|STEP|FCStd|PNG)$")],
+    fmt: Annotated[str, Path(pattern=r"^(GLB|STL|STEP|FCStd|DXF|PNG)$")],
     repo: SessionRepo,
     pool: PoolDep,
     storage: StorageDep,

@@ -411,7 +411,7 @@
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="/static/icons.svg#i-${name}"></use></svg>`;
   const MAX_IMAGES = 6;
-  const FORMAT_LABELS = { GLB: ['GLB', '网页预览用'], STEP: ['STEP', '通用 CAD 格式'], STL: ['STL', '3D 打印'], FCStd: ['FCStd', 'FreeCAD 工程'] };
+  const FORMAT_LABELS = { GLB: ['GLB', '网页预览用'], STEP: ['STEP', '通用 CAD 格式'], STL: ['STL', '3D 打印'], FCStd: ['FCStd', 'FreeCAD 工程'], DXF: ['DXF', '平面图，可用 CAD 软件打开'] };
 
   // 页面状态。epoch 在切换会话时加一，旧会话里还在跑的请求据此自行退出。
   const S = {

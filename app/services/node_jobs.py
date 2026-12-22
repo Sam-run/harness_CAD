@@ -45,7 +45,7 @@ MEASURE_POLL_INTERVAL_S = 1.0
 MEASURE_MAX_WAIT_S = 60.0
 MEASURE_MAX_IMAGE_BYTES = 2_000_000  # 与节点侧 image_measure.MAX_IMAGE_BYTES 一致
 # 版本目录下要读回的文件。名字固定，与 script_runner 写出的一致。
-SCRIPT_MODEL_FILES = {"FCStd": "model.FCStd", "STEP": "model.step", "STL": "model.stl", "GLB": "model.glb"}
+SCRIPT_MODEL_FILES = {"FCStd": "model.FCStd", "STEP": "model.step", "STL": "model.stl", "GLB": "model.glb", "DXF": "model.dxf"}
 SCRIPT_PREVIEW_FILES = {"front": "preview_front.png", "iso": "preview_iso.png", "side": "preview_side.png", "top": "preview_top.png"}
 DOCUMENT_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 

@@ -112,8 +112,8 @@ def test_附件键_共享布局():
     assert shared_attachment_key(SHA) == f"attachments/{SHA}"
 
 
-@pytest.mark.parametrize("ext", ["FCStd", "STEP", "STL", "GLB"])
-def test_模型文件键_四种扩展名(ext):
+@pytest.mark.parametrize("ext", ["FCStd", "STEP", "STL", "GLB", "DXF"])
+def test_模型文件键_各种扩展名(ext):
     assert model_file_key(SESSION, JOB, "mini_engine", ext) == (
         f"sessions/{SESSION}/jobs/{JOB}/models/mini_engine.{ext}"
     )

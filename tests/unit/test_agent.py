@@ -307,6 +307,36 @@ def test_一轮建模_事件顺序和版本():
     assert ver["changes"]["first"] is True
 
 
+def test_扁平模型的预览是俯视图加斜视图_不给正视图():
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    top, iso, front = b"\x89PNG\r\n\x1a\nTOP", b"\x89PNG\r\n\x1a\nISO", b"\x89PNG\r\n\x1a\nFRONT"
+    turn(model, FakeBackend([RunOutcome(good_result(), {"top": top, "front": front, "iso": iso})]))
+    second = seen[1]["messages"]
+    shown = images_in(second)
+    assert top in shown and iso in shown and front not in shown
+    assert shown.index(top) < shown.index(iso)  # 俯视图在前
+    label = next(c for m in second if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, list)
+                 for c in p.content if isinstance(c, str) and c.startswith(PREVIEW_MARK))
+    assert "俯视图（top）、斜视图（iso）" in label and "正视图" not in label
+
+
+def test_没有俯视图时仍是正视图加斜视图():
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG, "iso": PNG})]))
+    label = next(c for m in seen[1]["messages"] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, list)
+                 for c in p.content if isinstance(c, str) and c.startswith(PREVIEW_MARK))
+    assert "正视图（front）、斜视图（iso）" in label and "俯视图" not in label
+
+
+def test_重叠提示和实体块数提示一起交给模型():
+    model, seen = scripted_model([("tool", "code"), "好了"])
+    result = good_result()
+    result["notices"] = ["这些零件对互相穿插（体积重叠）：FloorA 和 FloorB：重叠 100 mm³。"]
+    turn(model, FakeBackend([RunOutcome(result, {"front": PNG})]))
+    tool_return = next(p for m in seen[1]["messages"] if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, ToolReturnPart))
+    assert "互相穿插" in json.loads(tool_return.content)["notices"][0]
+
+
 def test_工具返回给模型的内容_有预览图和变化清单_没有剪影重合度():
     model, seen = scripted_model([("tool", "code"), "好了"])
     turn(model, FakeBackend([RunOutcome(good_result(), {"front": PNG, "iso": PNG})]))
@@ -423,6 +453,15 @@ def test_实体块数变少也提示_并和运行时的_notices_合并():
 def test_提示词的结束前核对包含实体块数():
     text = system_prompt()
     assert "实体块数符合预期" in text and "notices" in text
+
+
+def test_提示词有建筑平面一节_要求房间表_真实墙高_按俯视图核对():
+    text = system_prompt()
+    assert "## 建筑平面" in text and "房间表" in text and "不重叠、不留缝" in text
+    assert "2800" in text and "不要为了让家具在斜视图里看得见而压低" in text
+    assert "俯视图" in text and "屏幕向右是 +X，向上是 +Y" in text
+    # 新的一节不能挤掉原有的章节
+    assert text.index("## 机械结构类产品") < text.index("## 建筑平面") < text.index("## 坐标与单位")
 
 
 def test_提示词写明_mirror_的_offset_是对称面位置():

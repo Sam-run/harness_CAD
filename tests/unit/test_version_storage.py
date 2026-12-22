@@ -29,7 +29,7 @@ def run(coro):
 # ---------------------------------------------------------------- 键布局
 
 
-@pytest.mark.parametrize("ext", ["FCStd", "STEP", "STL", "GLB"])
+@pytest.mark.parametrize("ext", ["FCStd", "STEP", "STL", "GLB", "DXF"])
 def test_版本文件键(ext):
     key = version_file_key(SESSION, 3, ext)
     assert key == f"sessions/{SESSION}/versions/3/model.{ext}"
@@ -346,6 +346,17 @@ def test_fetch_script_files_只读导出成功的格式():
     models, previews = run(node_jobs.fetch_script_files(node, ROOT, "v1", result))
     assert models == {"STEP": b"S", "GLB": b"G"}
     assert set(previews) == {"front"}  # iso 不是 PNG，跳过
+
+
+def test_fetch_script_files_读平面_dxf():
+    node = FakeNode(files=files_for("v1", **{"model.step": b"S", "model.dxf": b"D"}))
+    result = {"exports": {"STEP": {"ok": True}, "DXF": {"ok": True}}}
+    models, _ = run(node_jobs.fetch_script_files(node, ROOT, "v1", result))
+    assert models == {"STEP": b"S", "DXF": b"D"}
+    # 导出失败的不读：立式模型没有这项，失败的也不该把残缺文件存进版本
+    node = FakeNode(files=files_for("v1", **{"model.dxf": b"D"}))
+    models, _ = run(node_jobs.fetch_script_files(node, ROOT, "v1", {"exports": {"DXF": {"ok": False}}}))
+    assert models == {}
 
 
 def test_fetch_script_files_缺文件跳过_目录名校验():

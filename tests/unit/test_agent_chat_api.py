@@ -43,7 +43,7 @@ def good_result(volume: float = 2000.0) -> dict[str, Any]:
     return {
         "ok": True, "parts": parts, "stdout": "", "elapsed_s": 5.0,
         "connectivity": {"groups": [["Body"]], "isolated": []},
-        "exports": {k: {"ok": True} for k in ("FCStd", "STEP", "STL", "GLB")},
+        "exports": {k: {"ok": True} for k in ("FCStd", "STEP", "STL", "GLB", "DXF")},
     }
 
 
@@ -237,7 +237,7 @@ class FakeNode:
         return item
 
     async def fetch_script_files(self, client, data_root, document, result, **kw):
-        return {"STEP": b"STEPDATA", "GLB": b"GLBDATA", "FCStd": b"FCDATA", "STL": b"STLDATA"}, {"front": PNG, "iso": PNG}
+        return {"STEP": b"STEPDATA", "GLB": b"GLBDATA", "FCStd": b"FCDATA", "STL": b"STLDATA", "DXF": b"DXFDATA"}, {"front": PNG, "iso": PNG}
 
 
 def scripted_model(script: list[Any], gate: threading.Event | None = None) -> FunctionModel:
@@ -337,13 +337,13 @@ def test_发消息_返回_SSE_事件流_并落版本和消息(h):
     items = parse_sse(r.text)
     assert [i["event"] for i in items] == ["tool_start", "tool_result", "version", "text", "done"]
     assert [i["id"] for i in items] == [1, 2, 3, 4, 5]
-    assert items[2]["data"]["version"] == 1 and items[2]["data"]["files"] == ["FCStd", "GLB", "STEP", "STL"]
+    assert items[2]["data"]["version"] == 1 and items[2]["data"]["files"] == ["DXF", "FCStd", "GLB", "STEP", "STL"]
     assert items[4]["data"]["message_id"] == h.db.messages[-1]["id"]
     roles = [(m["role"], m["content"], m["attachment_ids"]) for m in h.db.messages]
     assert roles == [("user", "", [aid]), ("assistant", "建好了", None)]
     assert len(h.db.versions) == 1 and h.db.versions[0]["message_id"] == h.db.messages[-1]["id"]
     keys = [k for k in h.storage.objects if "/versions/" in k]
-    assert len(keys) == 6 and all(k.startswith(f"sessions/{sid}/versions/1/") for k in keys)  # 4 种格式 + 2 张预览
+    assert len(keys) == 7 and all(k.startswith(f"sessions/{sid}/versions/1/") for k in keys)  # 5 种格式 + 2 张预览
     assert len(h.db.events) == 5  # 事件写库
 
 
@@ -657,7 +657,7 @@ def test_版本列表_不含代码(h):
     body = h.client.get(f"/api/sessions/{sid}/versions").json()
     assert body["current"] == 2 and [v["version"] for v in body["versions"]] == [1, 2]
     assert all("code" not in v for v in body["versions"])
-    assert body["versions"][1]["files"] == ["FCStd", "GLB", "STEP", "STL"] and body["versions"][1]["previews"] == ["front", "iso"]
+    assert body["versions"][1]["files"] == ["DXF", "FCStd", "GLB", "STEP", "STL"] and body["versions"][1]["previews"] == ["front", "iso"]
     assert body["versions"][1]["changes"]["modified"]["Body"]["volume_pct"] == 100.0
 
 
@@ -698,7 +698,7 @@ def test_别的使用者读不到版本(h):
 # ---------------------------------------------------------------- 下载
 
 
-@pytest.mark.parametrize("fmt,ctype,data,ext", [("STEP", "application/step", b"STEPDATA", "step"), ("GLB", "model/gltf-binary", b"GLBDATA", "glb"), ("STL", "model/stl", b"STLDATA", "stl"), ("FCStd", "application/octet-stream", b"FCDATA", "FCStd")])
+@pytest.mark.parametrize("fmt,ctype,data,ext", [("STEP", "application/step", b"STEPDATA", "step"), ("GLB", "model/gltf-binary", b"GLBDATA", "glb"), ("STL", "model/stl", b"STLDATA", "stl"), ("FCStd", "application/octet-stream", b"FCDATA", "FCStd"), ("DXF", "application/dxf", b"DXFDATA", "dxf")])
 def test_下载版本文件(h, fmt, ctype, data, ext):
     sid = make_versions(h, 1)
     r = h.client.get(f"/api/sessions/{sid}/versions/1/files/{fmt}")
