@@ -5,6 +5,10 @@ DeepSeek Harness 插件：把文字和图片转换为可编辑的参数化 FreeC
 建模由 AI CAD 专用的 Kimi 模型完成：它看图、写 FreeCAD Python 脚本、运行、按运行结果修改，直到出模型。
 主模型只负责把用户的话和图片交给工具 `cad_build_model`，再转述结果。
 
+**模型网关要自备**：插件不带任何模型和密钥，每个人在 `~/.dsh/.env` 里配置自己的 `llm_url`、`llm_model`、`llm_key`（一键安装时会问）。
+
+最快的装法是一行命令，见下文“一键安装”。
+
 ## 结构
 
 | 部分 | 位置 | 说明 |
@@ -13,7 +17,7 @@ DeepSeek Harness 插件：把文字和图片转换为可编辑的参数化 FreeC
 | 建模循环 | `lib/codegen/` | `loop.js` 与 Kimi 对话并调用 `run_freecad`；`prompt.js` 系统提示词；`changes.js` 与上一版比较；`store.js` 任务记录；`service.js` 一整轮的编排；`manifest.js` 结果页清单；`executor.js` 拉起 FreeCAD 执行器 |
 | 右侧结果页 | `client-src/`、`client.js` | 浏览器端，见下文“右侧结果页”。`client.js` 是构建产物，已提交 |
 | Kimi 配置 | `config/model.yaml`、`~/.dsh/.env` | 变量名 `llm_url`、`llm_model`、`llm_key`，只有 Node 侧读取 |
-| FreeCAD 执行器 | `mcp/freecad-mcp/worker.py`、`mcp/freecad-mcp/freecad_mcp/` | Python，只用标准库。由 Node 在第一次建模时拉起，领取任务队列里的任务 |
+| FreeCAD 执行器 | `mcp/freecad-mcp/worker.py`、`mcp/freecad-mcp/freecad_mcp/` | Python，只用标准库。由 Node 在第一次建模时拉起，领取任务队列里的任务。目录名里的 `mcp` 是历史原因，**它不是 MCP 服务**，preset 也不挂 MCP |
 | FreeCAD 执行 | `runtime/freecad/` | 在 FreeCAD 自带 Python 里运行，每个任务一个 `freecadcmd` 进程；`geometry/script_guard.py` 是脚本的静态检查 |
 | MCP 服务 | `mcp/freecad-mcp/server.py` | 旧的逐步工具（`mcp__freecad__cad_*`）。preset 不再挂载它，保留给需要单独使用 FreeCAD 工具的场景 |
 
@@ -21,7 +25,7 @@ DeepSeek Harness 插件：把文字和图片转换为可编辑的参数化 FreeC
 
 1. 用户提需求（可带图片），主模型调用 `cad_build_model`，传用户的原话和图片附件 ID；追问时带上一次返回的 `job_id`。
 2. 工具里把图片和需求交给 Kimi。Kimi 写 FreeCAD 脚本，调用 `run_freecad(code)`。
-3. 脚本先过静态检查，再作为 `cad_run_script` 任务入队，由本机的 FreeCAD 执行器运行。运行结果（零件、体积、包围盒、连接检查、导出文件、预览图）返回给 Kimi。
+3. 脚本先过静态检查，再作为 `cad_run_script` 任务入队，由本机的 FreeCAD 执行器运行。运行结果（零件、体积、包围盒、连接检查、导出文件、预览图）返回给 Kimi。整体扁平的模型（户型、底板）多出一张俯视图 `preview_top.png`，Kimi 看俯视图加斜视图，不看正视图；这类模型还会检查零件是否互相穿插，列在返回的 `notices` 里。
 4. 报错或检查不过时 Kimi 修改脚本再运行。每轮最多运行 12 次；被静态检查拒绝、一行都没运行的前 3 次不计次数。
 5. 一轮里只保留最后一次成功的运行作为一个版本。每个版本相对上一版的变化（新增、删除、改名、变化的零件）由代码算出，不靠模型自述。
 6. 工具返回检查结果、输出目录、导出文件和结果页清单路径。主模型只转述这些数字。
@@ -41,10 +45,10 @@ preset 里没有 bash、写文件和编辑工具，主模型自己不能执行�
 
 | 依赖 | 版本 | 用途 | 安装 |
 |---|---|---|---|
-| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.0`（见 `package.json` 的 `engines.dsh`） | 宿主，提供 plugin_manager 和 preset 机制 | 自行安装 |
-| FreeCAD | 1.1.4（自带 Python 3.11） | 建模、导出，每个任务起一个 `freecadcmd` 进程 | `brew install --cask freecad` |
+| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.0`（见 `package.json` 的 `engines.dsh`） | 宿主，提供插件和 preset 机制，也提供安装用的 `dsh` 命令 | 自行安装 |
+| FreeCAD | 1.1.4（自带 Python 3.11），只在这个版本上验证过 | 建模、导出，每个任务起一个 `freecadcmd` 进程 | `brew install --cask freecad`，一键安装会代劳 |
 | Python 3 | 3.9 及以上 | 运行 `worker.py`（只用标准库） | macOS 自带的 `python3` 即可 |
-| Kimi 网关账号 | OpenAI 兼容接口，模型需支持图片输入和工具调用 | 看图、写脚本 | 向网关提供方申请 `llm_url`、`llm_model`、`llm_key` |
+| 模型网关（自备） | OpenAI 兼容接口，模型需支持图片输入和工具调用 | 看图、写脚本 | 向网关提供方申请 `llm_url`、`llm_model`、`llm_key` |
 
 Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运行，使用 Harness 自带的 Node。只有跑 `npm test` 才需要系统里的 Node，版本 20.3 及以上（`lib/kimi.js` 用了 `AbortSignal.any`）。
 
@@ -81,13 +85,13 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 传参数时用 `bash -s --`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash -s -- --profile desktop --ref v0.1.0
+curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash -s -- --profile desktop --ref <完整的 40 位提交号>
 ```
 
 | 选项 | 作用 |
 |---|---|
 | `--profile <名字>` | 装进哪个 profile，默认 `desktop` |
-| `--ref <引用>` | 从 GitHub 装指定的分支、标签或提交，默认 `main`。想固定版本就用标签或提交，不要跟着 `main` 走 |
+| `--ref <引用>` | 从 GitHub 装指定的分支、标签或提交，默认 `main`。想固定版本就用提交，不要跟着 `main` 走。提交要写完整的 40 位，pnpm 解析不了 7 位短号；仓库现在还没有发布标签 |
 | `--package <文件>` | 装一个已经打好的 `.tgz` |
 | `--link` | 用 `link:` 装，改源码立即生效，开发用。只能在克隆下来的仓库里运行 |
 | `--yes` | 不提问：配置全部取自环境变量，缺的跳过并提示 |
@@ -98,6 +102,12 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 脚本的退出码：0 全部完成，1 有一步失败，2 参数错误。只在 macOS arm64 上验证过。
 
 **安全提醒**：`curl | bash` 会直接运行下载到的脚本。想先看再装：先 `curl -fsSL <地址> -o install.sh`，读过之后再 `bash install.sh`。脚本只做上面五件事，源码就是仓库里的 `install.sh`。
+
+**升级**：完全退出 Harness，把同一行命令再运行一遍。已有的 `~/.dsh/.env` 值默认保留，不会再问。
+
+**卸载**：完全退出 Harness，运行 `dsh plugin --profile desktop remove dsh-ai-cad`。这只移除插件，`~/.dsh/.env`（含密钥）和 `~/.dsh/ai-cad/`（任务记录、模型文件）不动，不要了自己删。
+
+**已知局限**：脚本在沙箱 profile 里完整验证过（交互和非交互配置、管道运行、升级、卸载、装完能在 `dsh --dump-config` 里看到 preset），还没有在真实的 `desktop` profile 上跑过。只在 macOS arm64 上验证。`desktop` profile 要先打开过一次 Harness 再完全退出才存在，否则 `dsh plugin` 会报错，脚本也会提示这一点。
 
 ## 手动安装
 
@@ -141,7 +151,13 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 
    检查三项：`freecadcmd` 能否运行；用临时数据目录真起一个 `worker.py` 并等它就绪；真实数据目录里有没有存活的执行器。前两项失败会给出原因，第三项在第一次建模前只是提示。
 
-4. 在 Harness 里执行：“用 plugin_manager 的 install_bundle 装 `<克隆路径>`”（路径形式为 `link:<克隆路径>`）。
+4. 完全退出 Harness（Cmd+Q），在终端里执行：
+
+   ```sh
+   dsh plugin --profile desktop add link:<克隆路径>
+   ```
+
+   `link:` 装的是这个目录本身，克隆目录要一直保留，改了源码重启 Harness 就生效。`desktop` profile 要先打开过一次 Harness 才存在。想装一份独立的拷贝，把 `link:<克隆路径>` 换成 `npm pack` 打出的 `.tgz` 文件路径。
 
 5. 重启 Harness，新建会话，选 preset **AI CAD 设计师**。修改 `~/.dsh/.env` 后同样需要重启。建过一次模型后可以再检查一次：
 
@@ -175,6 +191,20 @@ cd mcp/freecad-mcp && .venv/bin/python -m pytest ../../tests/py -q
 # 3. Node 侧用例，不联网，不需要 FreeCAD
 npm test
 ```
+
+一键安装之后，想确认 FreeCAD 装了没有、执行器起没起来，直接运行装好的那份检查脚本：
+
+```sh
+python3 ~/.dsh/profiles/desktop/node_modules/dsh-ai-cad/scripts/check_env.py
+```
+
+| 检查项 | 回答的问题 | 没通过时 |
+|---|---|---|
+| FreeCAD | `freecadcmd` 存在且 `--version` 能跑出结果 | 报“失败”并给出路径和原因；不校验是不是 1.1.x，别的版本能不能用没有测过 |
+| 执行器启动 | 用临时目录真的起一个 `worker.py`，等它就绪 | 报“失败”和原因，不碰真实的任务队列 |
+| 执行器运行状态 | 真实数据目录里有没有存活的执行器 | 第一次建模前没有是正常的，只是“提示”；加 `--running` 才算失败 |
+
+退出码：0 全部通过，1 有失败项，2 参数不认识。FreeCAD 没有常驻进程，所以“启动”指“能被拉起”。
 
 还有一环没有自动化覆盖：在 Harness 桌面应用里挂载 preset，用真实的 Kimi 网关跑完整流程（`desktop` profile 只能由 Electron 应用管理，命令行无法启动）。前三步都通过但会话里工具不可用时，先查这一环。
 
