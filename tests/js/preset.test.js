@@ -143,6 +143,25 @@ test('install.sh：语法正确，密钥不进命令行参数，不带任何写�
   assert.doesNotMatch(script, /https?:\/\/(?!www\.freecad\.org|gw\.example)[^\s'"]*(moonshot|kimi|patsnap)/i)
 })
 
+test('会话主模型和建模模型的区别写进安装收尾提示和 README，缺配置的提示文案与代码一致', () => {
+  const script = readFileSync(new URL('install.sh', root), 'utf8')
+  const readme = readFileSync(new URL('README.md', root), 'utf8')
+  // “当前模型不支持图片”是 Harness 检查会话主模型的结果，请求到不了插件；用户容易误以为是 llm_* 没配
+  assert.match(script, /会话主模型/)
+  assert.match(script, /当前模型不支持图片/)
+  assert.match(readme, /会话里有两个模型/)
+  assert.match(readme, /当前模型不支持图片/)
+  // 两处说的“缺少 Kimi 配置”必须和 lib/kimi.js 真正抛出的文案一致，改了文案要同步
+  const kimi = readFileSync(new URL('lib/kimi.js', root), 'utf8')
+  assert.match(kimi, /缺少 Kimi 配置/)
+  assert.match(script, /缺少 Kimi 配置/)
+  assert.match(readme, /缺少 Kimi 配置/)
+  // preset 不能指定会话主模型：README 里“插件不能指定会话主模型”依赖这一点，一旦加了模型字段，说明要改
+  const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
+  const presetBlock = patch.slice(patch.indexOf('id: preset-ai-cad'))
+  assert.doesNotMatch(presetBlock, /^\s{0,10}(model|provider)\s*:/m, 'preset 配置里出现了 model/provider 字段，README 关于会话主模型的说明需要同步')
+})
+
 function fakeCtx({ withAttachments = true } = {}) {
   const tools = []
   const injected = []

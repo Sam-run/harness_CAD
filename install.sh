@@ -234,7 +234,7 @@ else
     case "$url" in ''|http://*|https://*) ;; *) note_fail "llm_url 不是以 http:// 或 https:// 开头：$url" ;; esac
   fi
   if [ "${#MISSING[@]}" -gt 0 ]; then
-    note_fail "还缺 Kimi 配置：${MISSING[*]}。到 $ENV_FILE 里补上（每行一个 变量名=值），没有配完建模会提示缺哪一项"
+    note_fail "还缺 Kimi 配置：${MISSING[*]}。到 $ENV_FILE 里补上（每行一个 变量名=值），没有配完，建模请求会返回缺哪一项"
   fi
 fi
 
@@ -313,4 +313,11 @@ fi
 say "  1. 打开 DeepSeek Harness，新建会话，选 preset「AI CAD 设计师」。"
 say "  2. 传一张图，或直接描述，开始建模。"
 say "  修改 $ENV_FILE 后要重启 Harness 才生效。"
+say ""
+say "两个容易混的模型："
+say "  - 会话主模型：聊天框里选的那个，只负责把你的话和图片转给建模工具。传图片要求它支持图片输入，"
+say "    不支持时聊天框会直接提示「当前模型不支持图片」，请求到不了本插件，所以也不会出现「缺少 Kimi 配置」的提示。"
+say "    遇到时在聊天框里换一个支持图片的模型，不是 llm_url 这几项的问题。"
+say "  - 建模模型：就是上面配置的 llm_url、llm_model、llm_key，只在 cad_build_model 内部使用。"
+say "    没配齐时，发出建模请求后会返回「缺少 Kimi 配置」，并列出缺的变量名。"
 [ "$FAILED" -eq 0 ] || exit 1

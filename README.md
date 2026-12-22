@@ -45,7 +45,7 @@ preset 里没有 bash、写文件和编辑工具，主模型自己不能执行�
 
 | 依赖 | 版本 | 用途 | 安装 |
 |---|---|---|---|
-| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.0`（见 `package.json` 的 `engines.dsh`） | 宿主，提供插件和 preset 机制，也提供安装用的 `dsh` 命令 | 自行安装 |
+| DeepSeek Harness | `>=0.2.2-rc.5 <0.3.0`（见 `package.json` 的 `engines.dsh`） | 宿主，提供插件和 preset 机制，也提供安装用的 `dsh` 命令。会话主模型要支持图片输入，见“会话里有两个模型” | 自行安装 |
 | FreeCAD | 1.1.4（自带 Python 3.11），只在这个版本上验证过 | 建模、导出，每个任务起一个 `freecadcmd` 进程 | `brew install --cask freecad`，一键安装会代劳 |
 | Python 3 | 3.9 及以上 | 运行 `worker.py`（只用标准库） | macOS 自带的 `python3` 即可 |
 | 模型网关（自备） | OpenAI 兼容接口，模型需支持图片输入和工具调用 | 看图、写脚本 | 向网关提供方申请 `llm_url`、`llm_model`、`llm_key` |
@@ -73,6 +73,20 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 三项写进 `~/.dsh/.env`（权限 600）。密钥不会出现在命令行参数、日志或插件目录里，也不会传给 FreeCAD 执行器。
 
 装完后打开 DeepSeek Harness，新建会话，在 preset 里选 **AI CAD 设计师**。
+
+### 会话里有两个模型，别混
+
+| | 会话主模型 | 建模模型 |
+|---|---|---|
+| 是什么 | 聊天框里选的模型 | 你配置的 `llm_url`、`llm_model`、`llm_key` |
+| 做什么 | 把你的话和图片交给 `cad_build_model`，再转述结果 | 在 `cad_build_model` 内部看图、写 FreeCAD 脚本、修改 |
+| 在哪配 | Harness 的模型选择，profile 里的 `agent-default-model` | `~/.dsh/.env` |
+| 要求 | **传图片时必须支持图片输入** | 支持图片输入和工具调用 |
+
+两者互相独立：插件不能指定会话主模型（preset 没有模型字段），Harness 本体也不读 `llm_*` 这三个变量。
+
+- **聊天框提示“当前模型不支持图片，请切换支持图片的模型”**：这是 Harness 在你发出消息时检查会话主模型的结果，请求到不了插件，所以也不会看到“缺少 Kimi 配置”。在聊天框里换一个支持图片的模型即可，和 `llm_*` 无关。Harness 出厂目录里，`deepseek-flash` 声明了图片输入，`deepseek-v4-pro` 没有；自己加的模型要在 profile 里写 `inputModalities`，没写的按纯文本处理。
+- **发出建模请求后返回“缺少 Kimi 配置：…”**：说明会话主模型没问题，是 `llm_url`、`llm_model`、`llm_key` 没配齐。补上后重启 Harness。
 
 脚本依次做这些事，已经完成的步骤重跑不会重复破坏：
 
@@ -108,6 +122,8 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 **卸载**：完全退出 Harness，运行 `dsh plugin --profile desktop remove dsh-ai-cad`。这只移除插件，`~/.dsh/.env`（含密钥）和 `~/.dsh/ai-cad/`（任务记录、模型文件）不动，不要了自己删。
 
 **已知局限**：脚本在沙箱 profile 里完整验证过（交互和非交互配置、管道运行、升级、卸载、装完能在 `dsh --dump-config` 里看到 preset），还没有在真实的 `desktop` profile 上跑过。只在 macOS arm64 上验证。`desktop` profile 要先打开过一次 Harness 再完全退出才存在，否则 `dsh plugin` 会报错，脚本也会提示这一点。
+
+“当前模型不支持图片”的成因（Harness 检查会话主模型的输入模态）是读 Harness 打包的代码确认的，没有在一台全新的机器上复现过：新机器的主模型具体落在哪个模型，取决于那台机器自己的 profile。
 
 ## 手动安装
 
