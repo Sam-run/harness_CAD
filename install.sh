@@ -2,13 +2,17 @@
 # AI CAD 设计师（dsh-ai-cad）一键安装：装 FreeCAD、写 Kimi 配置、把插件装进 DeepSeek Harness、做启动检查。
 #
 # 用法：
-#   bash install.sh                                  # 在克隆下来的仓库或解压后的包目录里运行，装的就是这个目录
+#   curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash
+#                                                    # 一行命令：从 GitHub 装最新的 main，配置时在终端里提问
+#   bash install.sh                                  # 在克隆下来的仓库里运行：装的是这个目录，不联网下载
+#   bash install.sh --ref v0.1.0                     # 从 GitHub 装指定的分支、标签或提交（默认 main）
 #   bash install.sh --package ./dsh-ai-cad-0.1.0.tgz # 装一个已打好的包
 #   bash install.sh --profile desktop                # 装进哪个 profile，默认 desktop
-#   bash install.sh --link                           # 用 link: 装（改源码立即生效，开发用）
+#   bash install.sh --link                           # 用 link: 装（改源码立即生效，开发用，需要在仓库里运行）
 #   bash install.sh --yes                            # 不提问：配置全部取自环境变量，缺的跳过并提示
 #   bash install.sh --skip-freecad                   # 不检查也不安装 FreeCAD
 #   bash install.sh --skip-config                    # 不写 ~/.dsh/.env
+#   管道方式传参：curl ... | bash -s -- --profile desktop --ref v0.1.0
 #
 # Kimi 配置（K3.1 网关）：llm_url、llm_model、llm_key。环境里已设置的直接采用，没有的会询问。
 #   密钥只写进 ~/.dsh/.env（权限 600），不进命令行参数，不回显，不写进插件目录。已有的同名变量默认保留，问了才覆盖。
@@ -22,7 +26,14 @@ MODE="package"
 ASSUME_YES=0
 SKIP_FREECAD=0
 SKIP_CONFIG=0
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="Sam-run/harness_CAD"
+REF="main"
+# 脚本所在目录。从管道（curl | bash）进来时脚本没有文件路径，HERE 为空，表示没有本地插件目录
+HERE=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -f "$HERE/package.json" ] && [ -f "$HERE/cordis.patch.yml" ] || HERE=""  # 只复制了 install.sh 一个文件：同样当作没有插件目录
+fi
 DSH_DIR="${DSH_HOME:-$HOME/.dsh}"
 ENV_FILE="$DSH_DIR/.env"
 FREECAD_CMD_DEFAULT="/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd"
@@ -32,12 +43,34 @@ step() { printf '\n==> %s\n' "$*"; }
 warn() { printf '提示：%s\n' "$*" >&2; }
 die() { printf '失败：%s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+# 帮助文字写成函数而不是读自己的注释：脚本从管道进来时 $0 是 bash，没有文件可读
+usage() {
+  cat <<'USAGE'
+AI CAD 设计师（dsh-ai-cad）一键安装
+
+  curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash -s -- --profile desktop --ref v0.1.0
+
+选项：
+  --profile <名字>   装进哪个 profile，默认 desktop
+  --ref <引用>       从 GitHub 装指定的分支、标签或提交，默认 main
+  --package <文件>   装一个已打好的 .tgz
+  --link             用 link: 装，改源码立即生效（只能在克隆下来的仓库里运行）
+  --yes, -y          不提问：配置全部取自环境变量，缺的跳过并提示
+  --skip-freecad     不检查也不安装 FreeCAD
+  --skip-config      不写 ~/.dsh/.env
+  -h, --help         显示这段说明
+
+Kimi 配置需要 llm_url、llm_model、llm_key，写进 ~/.dsh/.env（权限 600）。
+退出码：0 全部完成；1 有一步失败；2 参数错误。
+USAGE
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) [ $# -ge 2 ] || { warn "--profile 后面要跟名字"; exit 2; }; PROFILE="$2"; shift 2 ;;
     --package) [ $# -ge 2 ] || { warn "--package 后面要跟路径"; exit 2; }; PACKAGE="$2"; shift 2 ;;
+    --ref) [ $# -ge 2 ] || { warn "--ref 后面要跟分支、标签或提交"; exit 2; }; REF="$2"; shift 2 ;;
     --link) MODE="link"; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --skip-freecad) SKIP_FREECAD=1; shift ;;
@@ -52,25 +85,38 @@ case "$PROFILE" in
   ''|*[!A-Za-z0-9_-]*) warn "profile 名只能含字母、数字、下划线和连字符：$PROFILE"; exit 2 ;;
 esac
 
+# ref 会拼进 github:仓库#ref，只允许常见字符
+case "$REF" in
+  ''|*[!A-Za-z0-9._/-]*) warn "--ref 只能含字母、数字、点、下划线、连字符和斜杠：$REF"; exit 2 ;;
+esac
+if [ "$MODE" = "link" ] && [ -z "$HERE" ]; then
+  warn "--link 要在克隆下来的仓库里运行：它链接的是脚本所在的目录"
+  exit 2
+fi
+
 if [ -n "$PACKAGE" ] && [ ! -f "$PACKAGE" ]; then
   warn "找不到包文件：$PACKAGE"
   exit 2
 fi
 
-# 交互：stdin 不是终端或指定 --yes 时不提问
-interactive() { [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; }
+# 交互输入从哪里读：stdin 是终端就读它；脚本从管道进来（curl | bash）时 stdin 是脚本本身，改读 /dev/tty
+TTY_IN=""
+if [ -t 0 ]; then TTY_IN="/dev/stdin"
+elif [ -r /dev/tty ] && (exec 3</dev/tty) 2>/dev/null; then TTY_IN="/dev/tty"; fi
+# 交互：没有终端或指定 --yes 时不提问
+interactive() { [ "$ASSUME_YES" -eq 0 ] && [ -n "$TTY_IN" ]; }
 
 ask() { # ask <提示> <默认值> -> 输出回答
   local prompt="$1" default="${2:-}" reply
   if [ -n "$default" ]; then printf '%s [%s]: ' "$prompt" "$default" >&2; else printf '%s: ' "$prompt" >&2; fi
-  IFS= read -r reply || reply=""
+  IFS= read -r reply < "$TTY_IN" || reply=""
   printf '%s' "${reply:-$default}"
 }
 
 ask_secret() { # 不回显
   local prompt="$1" reply
   printf '%s: ' "$prompt" >&2
-  IFS= read -rs reply || reply=""
+  IFS= read -rs reply < "$TTY_IN" || reply=""
   printf '\n' >&2
   printf '%s' "$reply"
 }
@@ -79,7 +125,7 @@ confirm() { # confirm <提示> -> 0 是 1 否；不交互时按否
   interactive || return 1
   local reply
   printf '%s [y/N]: ' "$1" >&2
-  IFS= read -r reply || reply=""
+  IFS= read -r reply < "$TTY_IN" || reply=""
   case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
@@ -208,8 +254,10 @@ if [ -z "${SPEC+x}" ]; then
     SPEC="$(cd "$(dirname "$PACKAGE")" && pwd)/$(basename "$PACKAGE")"
   elif [ "$MODE" = "link" ]; then
     SPEC="link:$HERE"
+  elif [ -z "$HERE" ]; then
+    # 没有本地插件目录（一行命令的情形）：让 pnpm 直接从 GitHub 取。只会装 package.json 的 files 里列出的文件（运行所需，不含测试）
+    SPEC="github:${REPO}#${REF}"
   else
-    [ -f "$HERE/package.json" ] || die "$HERE 里没有 package.json，不是插件目录。用 --package 指定包文件"
     # 先打成 tgz 再装：和别人拿到的包完全一致，装出来的目录里不会带 .venv、node_modules。
     # profile 的 package.json 里记的是这个文件的路径，以后重装依赖还要用它，所以放在固定目录，不放临时目录
     PACK_DIR="$DSH_DIR/ai-cad/packages"
@@ -236,7 +284,10 @@ fi
 
 # ---------------------------------------------------------------- 5. 启动检查
 step "启动检查"
-CHECK="$HERE/scripts/check_env.py"
+CHECK=""
+[ -n "$HERE" ] && CHECK="$HERE/scripts/check_env.py"
+# 一行命令安装时没有本地目录，用 profile 里装好的那份
+[ -f "$CHECK" ] || CHECK="$DSH_DIR/profiles/$PROFILE/node_modules/dsh-ai-cad/scripts/check_env.py"
 if [ -f "$CHECK" ]; then
   if [ "$SKIP_FREECAD" -eq 1 ] && [ ! -x "$FREECAD_CMD" ]; then
     say "没有 FreeCAD，跳过检查"
@@ -248,7 +299,7 @@ if [ -f "$CHECK" ]; then
     python3 "$CHECK" || note_fail "启动检查有失败项，见上面的原因"
   fi
 else
-  warn "找不到 ${CHECK}，跳过启动检查"
+  warn "找不到启动检查脚本，跳过。插件装好后可以运行：python3 <插件目录>/scripts/check_env.py"
 fi
 
 # ---------------------------------------------------------------- 6. 收尾

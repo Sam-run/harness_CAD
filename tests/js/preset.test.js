@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -118,6 +118,15 @@ test('install.sh：语法正确，密钥不进命令行参数，不带任何写�
   // 写 .env 前先建好 600 权限的文件，密钥不会在默认权限下短暂可读
   assert.match(script, /chmod 600/)
   assert.doesNotMatch(script, /sk-[A-Za-z0-9]{16,}/)
+  // 一行命令（curl | bash）：脚本从管道进来，$0 和 BASH_SOURCE 都没有文件；交互输入要改读 /dev/tty
+  assert.match(script, /\/dev\/tty/)
+  assert.match(script, /github:\$\{REPO\}#\$\{REF\}/)
+  assert.doesNotMatch(script, /sed -n [^\n]*"\$0"/, '帮助文字不能读 $0：管道方式下它不是脚本文件')
+  // 真的经管道跑一遍：从管道进来时 BASH_SOURCE[0] 不存在，裸用会在 set -u 下报 unbound variable
+  const piped = spawnSync('bash', ['-c', 'cat "$1" | bash -s -- --help', 'x', fileURLToPath(new URL('install.sh', root))], { encoding: 'utf8' })
+  assert.doesNotMatch(piped.stderr, /unbound variable/)
+  assert.match(piped.stdout, /一键安装/)
+  assert.equal(piped.status, 0)
   assert.doesNotMatch(script, /https?:\/\/(?!www\.freecad\.org|gw\.example)[^\s'"]*(moonshot|kimi|patsnap)/i)
 })
 
