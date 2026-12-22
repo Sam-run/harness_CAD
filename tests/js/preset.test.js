@@ -46,6 +46,24 @@ test('preset 里不挂 MCP：FreeCAD 执行器由本 bundle 自己拉起，主�
   assert.doesNotMatch(body, /\/Users\//)
 })
 
+test('persona 要求：只传图片也直接建模，不先反问、不先查任务，尺寸是估的要如实告诉用户', () => {
+  // 来自一次真实使用：只上传了户型图、没有文字，主模型先去查已有任务，再反问“要不要建模”，多绕了一轮
+  assert.match(body, /哪怕没有写任何文字，也直接调用 cad_build_model/)
+  assert.match(body, /不要先反问/)
+  assert.match(body, /不要先查已有任务/)
+  assert.match(body, /只有用户明确说“不要重复建模”或提到之前的任务时，才先用 cad_list_jobs/)
+  // 只有图片时 request 不能是空串：buildModel 对空 request 直接返回“request 不能为空”
+  assert.match(body, /request 填“根据图片建立三维模型”/)
+  // 不先追问尺寸，但转述时要告诉用户尺寸是估的，并说明可以给实际尺寸后修改
+  assert.match(body, /更不要为此先追问/)
+  assert.match(body, /尺寸是估的/)
+  // 工具描述和 persona 说的占位文字必须是同一句，否则两边会各说各的
+  const tools = readFileSync(new URL('lib/codegen/tools.js', root), 'utf8')
+  assert.match(tools, /request 填“根据图片建立三维模型”/)
+  // 这句占位文字本身要能通过 buildModel 的非空检查
+  assert.ok('根据图片建立三维模型'.trim().length > 0)
+})
+
 test('persona 要求：建模走 cad_build_model、不写脚本、尺寸不替用户定、只转述工具返回的数字', () => {
   assert.match(body, /调用 cad_build_model 建模/)
   assert.match(body, /你不写任何 CAD 脚本/)
