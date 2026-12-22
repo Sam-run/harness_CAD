@@ -88,6 +88,19 @@ test('package.json 随包发布运行所需目录，并锁定 dsh 版本范围',
   assert.equal(pkg.dependencies, undefined, 'Node 侧不引入依赖')
 })
 
+test('许可证：package.json 声明 MIT，LICENSE 和 three.js 声明随包发布', () => {
+  const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'))
+  assert.equal(pkg.license, 'MIT')
+  for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) assert.ok(pkg.files.includes(f), `files 缺少 ${f}`)
+  assert.match(readFileSync(new URL('LICENSE', root), 'utf8'), /^MIT License\n\nCopyright \(c\) \d{4} \S+/)
+  // client.js 里打包了 three.js，压缩时它的版权声明被去掉，MIT 要求保留，所以放在 THIRD_PARTY_NOTICES.md 里
+  const notices = readFileSync(new URL('THIRD_PARTY_NOTICES.md', root), 'utf8')
+  assert.match(notices, /three\.js authors/)
+  assert.match(notices, /Permission is hereby granted/)
+  const threeVersion = JSON.parse(readFileSync(new URL('node_modules/three/package.json', root), 'utf8')).version
+  assert.match(notices, new RegExp(`three\\.js ${threeVersion.replace(/\./g, '\\.')}`), 'three 升级后要同步更新声明里的版本')
+})
+
 test('打包清单带齐运行文件，不带 pyc、虚拟环境、依赖和本机数据', () => {
   // npm pack --dry-run 只列清单，不联网、不写文件
   let packed

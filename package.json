@@ -2,7 +2,7 @@
   "name": "dsh-ai-cad",
   "version": "0.1.0",
   "description": "AI CAD Designer：把自然语言和机械图转换为可编辑参数化 FreeCAD 模型的 DeepSeek Harness 插件。",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -21,6 +21,8 @@
     "scripts/check_env.py",
     "install.sh",
     "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "!**/__pycache__",
     "!**/*.pyc"
   ],
