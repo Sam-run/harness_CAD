@@ -1,4 +1,7 @@
-# 推送到 deploy/combined 后，部署到腾讯云 CVM（cad.agent2agent.chat）和 FreeCAD 执行节点。
+# Web 服务相关的腾讯云资源已下架（操作记录与恢复步骤见 deploy/RETIREMENT_LOG.md）。
+# 当前 https://cad.agent2agent.chat/ 已改由 main 分支的 .github/workflows/pages.yml 在 push 到 main 时发布静态介绍页。
+# 本工作流仅保留手动运行（workflow_dispatch），避免推送到 deploy/combined 时因连不上已销毁的 CVM 而报错。
+# 部署到腾讯云 CVM（cad.agent2agent.chat）和 FreeCAD 执行节点。
 # CI 打包当前提交的代码，通过 SSH 上传到服务器，由 root 所有的部署脚本部署并回滚失败版本。
 # 服务器不需要访问 GitHub，也不需要 GitHub 凭据。
 #
@@ -10,9 +13,8 @@
 name: deploy
 
 on:
-  push:
-    branches:
-      - deploy/combined
+  # push 触发已停用；当前由 main 分支 push 触发 GitHub Pages 部署（见 main 分支 .github/workflows/pages.yml）。
+  # 恢复 CVM Web 服务后，如需恢复自动部署，可在这里加回 push 到 deploy/combined。
   workflow_dispatch:
 
 permissions:
