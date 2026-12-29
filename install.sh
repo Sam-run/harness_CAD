@@ -14,7 +14,7 @@
 #   bash install.sh --skip-config                    # 不写 ~/.dsh/.env
 #   管道方式传参：curl ... | bash -s -- --profile desktop --ref v0.1.0
 #
-# Kimi 配置（K3.1 网关）：llm_url、llm_model、llm_key。环境里已设置的直接采用，没有的会询问。
+# Kimi 配置（K3.1 网关）：llm_url 和 llm_key 必填；llm_model 可选，默认 kimi-k3.1-pro-highspeed。环境里已设置的直接采用，没有的会询问。
 #   密钥只写进 ~/.dsh/.env（权限 600），不进命令行参数，不回显，不写进插件目录。已有的同名变量默认保留，问了才覆盖。
 #
 # 退出码：0 全部完成；1 有一步失败；2 参数错误。
@@ -61,7 +61,7 @@ AI CAD 设计师（dsh-ai-cad）一键安装
   --skip-config      不写 ~/.dsh/.env
   -h, --help         显示这段说明
 
-Kimi 配置需要 llm_url、llm_model、llm_key，写进 ~/.dsh/.env（权限 600）。
+Kimi 配置需要 llm_url 和 llm_key；llm_model 可选，默认 kimi-k3.1-pro-highspeed。配置写进 ~/.dsh/.env（权限 600）。
 退出码：0 全部完成；1 有一步失败；2 参数错误。
 USAGE
 }
@@ -211,7 +211,8 @@ configure() { # configure <变量名> <说明> <secret|plain> [默认值]
     return
   fi
   if ! interactive; then
-    MISSING+=("$key")
+    # 有默认值的变量不算缺项，代码里会用默认值
+    [ -n "$default" ] || MISSING+=("$key")
     return
   fi
   if [ "$kind" = "secret" ]; then value="$(ask_secret "$label")"; else value="$(ask "$label" "$default")"; fi
@@ -224,9 +225,9 @@ if [ "$SKIP_CONFIG" -eq 1 ]; then
   step "Kimi 配置：已跳过"
 else
   step "配置 Kimi（K3.1 网关）"
-  say "三项都写进 ${ENV_FILE}，密钥不会出现在命令行或日志里。"
+  say "地址和密钥必填，模型名直接回车使用默认值；填写的值会写进 ${ENV_FILE}，密钥不会出现在命令行或日志里。"
   configure llm_url "网关地址，填到 /v1 这类前缀，代码会追加 /chat/completions" plain
-  configure llm_model "模型名（Kimi K3.1 在你的网关上的名字）" plain
+  configure llm_model "模型名（直接回车用默认值；网关上叫法不同时填网关的名字）" plain kimi-k3.1-pro-highspeed
   configure llm_key "API Key（输入时不显示）" secret
   if [ -f "$ENV_FILE" ]; then
     # 地址必须是 http(s)，写错了运行时才报错不好找

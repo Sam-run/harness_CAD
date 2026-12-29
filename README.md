@@ -5,7 +5,7 @@ DeepSeek Harness 插件：把文字和图片转换为可编辑的参数化 FreeC
 建模由 AI CAD 专用的 Kimi 模型完成：它看图、写 FreeCAD Python 脚本、运行、按运行结果修改，直到出模型。
 主模型只负责把用户的话和图片交给工具 `cad_build_model`，再转述结果。
 
-**模型网关要自备**：插件不带任何模型和密钥，每个人在 `~/.dsh/.env` 里配置自己的 `llm_url`、`llm_model`、`llm_key`（一键安装时会问）。
+**模型网关要自备**：插件不带任何模型和密钥，每个人在 `~/.dsh/.env` 里配置自己的 `llm_url` 和 `llm_key`；`llm_model` 可选，默认 `kimi-k3.1-pro-highspeed`（一键安装时会问）。
 
 最快的装法是一行命令，见下文“一键安装”。
 
@@ -62,15 +62,15 @@ Node 侧没有 npm 依赖，不需要 `npm install`。插件在 Harness 内运�
 curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash
 ```
 
-脚本会在终端里问你三项配置，**每个人填自己的模型网关**：
+脚本会在终端里询问模型网关配置，其中地址和密钥必填，模型名有默认值：
 
 | 变量 | 说明 |
 |---|---|
 | `llm_url` | 模型网关地址（OpenAI 兼容），填到 `/v1` 这类前缀，代码会追加 `/chat/completions` |
-| `llm_model` | 模型名（Kimi K3.1 在你的网关上的名字）。模型必须支持图片输入和工具调用 |
+| `llm_model` | 模型名，默认 `kimi-k3.1-pro-highspeed`，直接回车即可；网关上的叫法不同时填网关的名字。模型必须支持图片输入和工具调用 |
 | `llm_key` | API Key，输入时不显示 |
 
-三项写进 `~/.dsh/.env`（权限 600）。密钥不会出现在命令行参数、日志或插件目录里，也不会传给 FreeCAD 执行器。
+填写的配置会写进 `~/.dsh/.env`（权限 600）。密钥不会出现在命令行参数、日志或插件目录里，也不会传给 FreeCAD 执行器。
 
 装完后打开 DeepSeek Harness，新建会话，在 preset 里选 **AI CAD 设计师**。
 
@@ -86,13 +86,13 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 两者互相独立：插件不能指定会话主模型（preset 没有模型字段），Harness 本体也不读 `llm_*` 这三个变量。
 
 - **聊天框提示“当前模型不支持图片，请切换支持图片的模型”**：这是 Harness 在你发出消息时检查会话主模型的结果，请求到不了插件，所以也不会看到“缺少 Kimi 配置”。在聊天框里换一个支持图片的模型即可，和 `llm_*` 无关。Harness 出厂目录里，`deepseek-flash` 声明了图片输入，`deepseek-v4-pro` 没有；自己加的模型要在 profile 里写 `inputModalities`，没写的按纯文本处理。
-- **发出建模请求后返回“缺少 Kimi 配置：…”**：说明会话主模型没问题，是 `llm_url`、`llm_model`、`llm_key` 没配齐。补上后重启 Harness。
+- **发出建模请求后返回“缺少 Kimi 配置：…”**：说明会话主模型没问题，是 `llm_url`、`llm_key` 没配齐。补上后重启 Harness。
 
 脚本依次做这些事，已经完成的步骤重跑不会重复破坏：
 
 1. 检查 macOS、`python3`（3.9 及以上）和 `dsh` 命令。
 2. 没有 FreeCAD 时询问是否用 `brew install --cask freecad` 安装。
-3. 配置模型：询问上面三项。环境里已设置同名变量时直接采用，不再询问；`~/.dsh/.env` 里已有的值默认保留，同名变量被替换而不是追加，其他变量和注释不动。
+3. 配置模型：询问网关地址、模型名和密钥。模型名直接回车用默认值；环境里已设置同名变量时直接采用，不再询问；`~/.dsh/.env` 里已有的值默认保留，同名变量被替换而不是追加，其他变量和注释不动。
 4. 用 `dsh plugin --profile desktop add github:Sam-run/harness_CAD#main` 装进 profile。pnpm 只会取 `package.json` 的 `files` 里列出的文件（运行所需，约 1.2 MB，不含测试和源码目录）。
 5. 运行 `scripts/check_env.py`，确认 FreeCAD 和执行器能起来。
 
@@ -139,14 +139,14 @@ curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh
 
    ```sh
    llm_url=<OpenAI 兼容网关地址，填到 /v1 这类前缀，代码会追加 /chat/completions>
-   llm_model=<Kimi 模型名>
+   llm_model=<Kimi 模型名，可省略，默认 kimi-k3.1-pro-highspeed>
    llm_key=<API Key>
    ```
 
    | 变量 | 必填 | 说明 |
    |---|---|---|
    | `llm_url` | 是 | 网关地址 |
-   | `llm_model` | 是 | 模型名 |
+   | `llm_model` | 否 | 模型名，默认 `kimi-k3.1-pro-highspeed`；网关上的叫法不同时才需要设 |
    | `llm_key` | 是 | 密钥，只从环境变量读取，不要写进配置文件，也不会传给 FreeCAD 执行器 |
    | `ai_cad_thinking` | 否 | 设为 `enabled` 开启深度思考，默认关闭，开启后明显更慢 |
    | `AICAD_FREECADCMD` | 否 | `freecadcmd` 路径，默认 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd` |
