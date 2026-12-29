@@ -5,23 +5,116 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>AI CAD 安装指南</title>
 <meta name="description" content="在 DeepSeek Harness 中安装 AI CAD 设计师 preset。">
-<style>
-:root{--bg:#edf2f8;--paper:#fff;--ink:#16243b;--muted:#61718a;--line:#d8e1ed;--soft:#f4f7fb;--blue:#2563d9;--blue2:#174aa5;--blueSoft:#e8f0ff;--ok:#08765a;--okSoft:#e4f7f0;--warn:#9a5c00;--warnSoft:#fff4dc;--code:#101c31;--codeText:#dbe8ff;color-scheme:light}@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101826;--paper:#172235;--ink:#eff5ff;--muted:#a9b8ce;--line:#2b3a50;--soft:#1c2a40;--blue:#78a7ff;--blue2:#b8d0ff;--blueSoft:#213a63;--ok:#63d6af;--okSoft:#183e37;--warn:#ffd082;--warnSoft:#49391d;--code:#0d1524;--codeText:#dce9ff;color-scheme:dark}}:root[data-theme=dark]{--bg:#101826;--paper:#172235;--ink:#eff5ff;--muted:#a9b8ce;--line:#2b3a50;--soft:#1c2a40;--blue:#78a7ff;--blue2:#b8d0ff;--blueSoft:#213a63;--ok:#63d6af;--okSoft:#49391d;--warn:#ffd082;--warnSoft:#49391d;--code:#0d1524;--codeText:#dce9ff;color-scheme:dark}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;padding:0 max(16px,env(safe-area-inset-right,0px)) 4rem max(16px,env(safe-area-inset-left,0px));background:var(--bg);color:var(--ink);font:16px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}a{color:inherit}button{font:inherit;cursor:pointer}:focus-visible{outline:3px solid var(--blue);outline-offset:3px}code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}.top{max-width:1180px;margin:auto;padding-block:1.25rem;display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:.75rem}.brand{display:flex;align-items:center;gap:.75rem;font-size:1.25rem;font-weight:800;letter-spacing:-.03em}.mark{display:grid;width:2rem;height:2rem;place-items:center;border:1px solid var(--blue);color:var(--blue);background:var(--paper);box-shadow:4px 4px 0 var(--blueSoft)}.theme,.contact-btn{min-height:2.5rem;padding-inline:.85rem;border:1px solid var(--line);border-radius:.55rem;background:var(--paper);color:var(--ink)}.contact{position:relative}.contact-btn{color:var(--muted)}.contact-btn:hover,.contact-btn[aria-expanded=true]{color:var(--ink)}.contact-pop{position:absolute;z-index:4;top:calc(100% + .55rem);right:0;width:230px;padding:16px;text-align:center;border:1px solid var(--line);border-radius:.65rem;background:var(--paper);box-shadow:0 14px 36px rgba(15,38,78,.2)}.contact-qr{display:block;width:160px;height:160px;margin:auto}.contact-tip{margin:.65rem 0 0;color:var(--muted);font-size:.875rem}.contact-id{display:flex;align-items:center;justify-content:center;gap:.5rem;margin-top:.65rem;padding-top:.65rem;border-top:1px solid var(--line);color:var(--muted);font-size:.75rem}.contact-id code{color:var(--ink)}.mini-copy{padding:.18rem .38rem;border:1px solid var(--line);border-radius:.3rem;background:var(--soft);color:var(--ink);font-size:.75rem}.hero{position:relative;max-width:1180px;margin:auto;padding:clamp(2.5rem,7vw,6rem) clamp(1.25rem,5vw,5rem) clamp(2.5rem,5vw,4rem);overflow:hidden;color:#fff;background:linear-gradient(135deg,var(--blue),#4d85ee 55%,#8eb7ff);box-shadow:0 20px 45px rgba(30,75,150,.18)}.hero:after{content:"";position:absolute;right:-9%;bottom:-45%;width:min(42vw,390px);aspect-ratio:1;border:1px solid rgba(255,255,255,.36);border-radius:50%;box-shadow:0 0 0 30px rgba(255,255,255,.1),0 0 0 62px rgba(255,255,255,.08)}.hero>*{position:relative;z-index:1}h1,h2,h3{text-wrap:balance}h1{max-width:13ch;margin:0;font-size:clamp(3rem,7vw,6.8rem);line-height:.94;letter-spacing:-.065em}.hero p{max-width:45ch;margin:1.35rem 0 0;font-size:1.125rem;color:rgba(255,255,255,.92)}.cta{display:inline-flex;align-items:center;min-height:2.9rem;margin-top:1.7rem;padding-inline:1.1rem;color:var(--blue2);background:#fff;font-weight:750;text-decoration:none;box-shadow:4px 4px 0 rgba(14,58,132,.36)}
-.layout{display:grid;grid-template-columns:242px minmax(0,1fr);gap:clamp(2rem,5vw,5.5rem);max-width:1180px;margin:auto;padding:clamp(2.5rem,6vw,5.5rem) clamp(0rem,2vw,1.25rem)}.toc{position:sticky;top:1.25rem;align-self:start}.toc p{margin:0 0 .65rem;color:var(--muted);font-size:.875rem;font-weight:800}.toc a{display:block;padding:.45rem 0;color:var(--muted);border-bottom:1px solid var(--line);font-size:.9375rem;text-decoration:none}.toc a:hover{color:var(--blue);border-color:var(--blue)}.content{min-width:0}section{scroll-margin-top:1.25rem}section+section{margin-top:4.5rem}h2{margin:0 0 1rem;font-size:clamp(1.75rem,3vw,2.6rem);line-height:1.05;letter-spacing:-.04em}h3{margin:0;font-size:1.125rem;line-height:1.35}p{max-width:65ch;margin:.65rem 0 0}.intro{color:var(--muted);font-size:1.125rem}.req{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;margin-top:1.5rem;border:1px solid var(--line);background:var(--line)}.req div{padding:1.2rem;background:var(--paper)}.req strong{display:block}.req span{display:block;margin-top:.35rem;color:var(--muted);font-size:.9375rem}.steps{display:grid;gap:1.5rem;margin-top:1.75rem}.step{padding:1.5rem;border:1px solid var(--line);background:var(--paper);box-shadow:7px 7px 0 var(--soft)}.head{display:grid;grid-template-columns:2.25rem minmax(0,1fr);gap:.8rem;align-items:center}.num{display:grid;width:2.25rem;height:2.25rem;place-items:center;color:#fff;background:var(--blue);font-weight:800}.step p{color:var(--muted)}.step ul{margin:.85rem 0 0;padding-left:1.2rem}.step li+li{margin-top:.35rem}.code{margin-top:1.05rem;overflow:hidden;color:var(--codeText);background:var(--code)}.code header{display:flex;justify-content:space-between;gap:1rem;align-items:center;padding:.65rem .85rem;border-bottom:1px solid rgba(219,232,255,.18);color:#a9bee3;font-size:.875rem}pre{margin:0;padding:1rem;overflow-x:auto;font-size:.875rem;line-height:1.7;white-space:pre}.copy{min-height:2rem;padding-inline:.65rem;color:#fff;border:1px solid rgba(219,232,255,.38);background:transparent;font-size:.8125rem}.copy[data-done]{color:#79e1bc;border-color:#79e1bc}.note{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.8rem;margin-top:1rem;padding:1rem;border-left:4px solid var(--warn);background:var(--warnSoft)}.note b,.note i{color:var(--warn)}.note p{margin:.1rem 0 0;font-size:.9375rem}.note i{font-style:normal;font-weight:900}.success{border-left-color:var(--ok);background:var(--okSoft)}.success b,.success i{color:var(--ok)}.table{margin-top:1rem;overflow-x:auto;border:1px solid var(--line)}table{width:100%;min-width:620px;border-collapse:collapse;background:var(--paper);text-align:left}th,td{padding:.8rem 1rem;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);background:var(--soft);font-size:.875rem}tr:last-child td{border-bottom:0}.faq{margin:1.25rem 0 0;padding:0;border-top:1px solid var(--line);list-style:none}.faq li{display:grid;gap:.3rem;padding:1rem 0;border-bottom:1px solid var(--line)}.faq span{color:var(--muted);font-size:.9375rem}.finish{padding:clamp(1.5rem,4vw,3rem);color:#fff;background:var(--ink)}.finish h2{max-width:20ch}.finish p{color:#ccd8ed}.finish a{display:inline-flex;margin-top:1.25rem;padding:.75rem 1rem;border:1px solid #fff;font-weight:700;text-decoration:none}footer{max-width:1180px;margin:auto;padding:2rem 0 0;color:var(--muted);font-size:.875rem}@media(max-width:760px){.top{grid-template-columns:1fr auto}.theme{grid-column:1/-1;justify-self:start}.hero{margin-inline:-16px;padding-inline:1.5rem}.layout{grid-template-columns:1fr;gap:2rem}.toc{position:static;display:grid;grid-template-columns:1fr 1fr;column-gap:1rem}.toc p{grid-column:1/-1}.req{grid-template-columns:1fr}.step{padding:1.15rem;box-shadow:4px 4px 0 var(--soft)}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-</style>
+<link rel="stylesheet" href="static/install.css">
 </head>
-<body>
-<header class="top"><div class="brand"><span class="mark">⌘</span><span>AI CAD</span></div><div class="contact"><button class="contact-btn" id="contactBtn" type="button" aria-haspopup="true" aria-expanded="false">联系</button><div class="contact-pop" id="contactPop" hidden><img class="contact-qr" id="contactQr" data-src="static/xhs-qr.png" alt="小红书二维码" width="160" height="160"><p class="contact-tip">小红书扫码，反馈或交流</p><div class="contact-id"><span>小红书号</span><code>736095687</code><button class="mini-copy" id="contactCopy" type="button" data-copy="736095687">复制</button></div></div></div><button class="theme" id="theme" type="button">切换主题</button></header>
-<main id="top"><section class="hero"><h1>把 AI CAD 装进 DeepSeek Harness</h1><p>一行命令完成 FreeCAD、模型配置和 preset 安装。完成后，在新会话里选择 AI CAD 设计师即可开始建模。</p><a class="cta" href="#start">开始安装</a></section><div class="layout"><nav class="toc" aria-label="页面导航"><p>安装目录</p><a href="#start">开始前确认</a><a href="#install">一键安装</a><a href="#model">模型配置</a><a href="#verify">验证安装</a><a href="#faq">常见问题</a></nav><article class="content">
-<section id="start"><h2>开始前确认</h2><p class="intro">AI CAD 是 DeepSeek Harness 插件。它把文字或图片转为可编辑的参数化 FreeCAD 模型，并导出 FCStd、STEP、STL、GLB；户型等扁平建筑模型还会导出 DXF。</p><div class="req"><div><strong>DeepSeek Harness</strong><span>版本需为 <code>&gt;=0.2.2-rc.5 &lt;0.3.0</code>，并已至少打开过一次。</span></div><div><strong>macOS arm64</strong><span>仅在 Apple 芯片 Mac 上验证过，Intel Mac 尚未验证。</span></div><div><strong>模型网关账号</strong><span>需要支持图片输入和工具调用的 OpenAI 兼容接口。</span></div><div><strong>完全退出 Harness</strong><span>安装前按 Cmd+Q 退出，避免 <code>dsh plugin</code> 拒绝修改 profile。</span></div></div></section>
+<body id="top">
+<header class="top">
+  <a class="brand" href="#top" aria-label="AI CAD 安装指南首页">
+    <img class="mark" src="static/rotor.webp" alt="" width="40" height="40">
+    <span>AI CAD</span>
+  </a>
+  <div class="actions">
+    <div class="contact">
+      <button class="contact-btn" id="contactBtn" type="button" aria-controls="contactPop" aria-expanded="false">联系</button>
+      <div class="contact-pop" id="contactPop" hidden>
+        <img class="contact-qr" id="contactQr" data-src="static/xhs-qr.png" alt="小红书二维码" width="160" height="160">
+        <p class="contact-tip">小红书扫码，反馈或交流</p>
+        <div class="contact-id"><span>小红书号</span><code>736095687</code><button class="mini-copy" type="button" data-copy="736095687">复制</button></div>
+      </div>
+    </div>
+    <button class="theme" id="theme" type="button">切换主题</button>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="context"><span lang="en">DeepSeek Harness</span> / 插件安装指南</p>
+      <h1>把图纸变成<br><em>可编辑的模型</em></h1>
+      <p class="lead">上传图片，或用文字描述零件。AI CAD 会生成参数化 FreeCAD 模型，你可以在会话中继续调整尺寸。</p>
+      <div class="hero-links"><a class="cta" href="#start">开始安装 <span aria-hidden="true">↓</span></a><a class="secondary" href="#verify">验证已有安装</a></div>
+    </div>
+    <figure class="drawing">
+      <figcaption><strong>风扇转子</strong><span>FreeCAD 模型示例</span></figcaption>
+      <img class="rotor" src="static/rotor.webp" width="1100" height="790" alt="24 片扭转叶片沿轮毂均匀排列的三维模型">
+      <dl class="spec"><div><dt>外径</dt><dd>1,800 mm</dd></div><div><dt>叶片数</dt><dd>24</dd></div><div><dt>扭转角</dt><dd>25°</dd></div></dl>
+    </figure>
+  </section>
+<div class="layout"><nav class="toc" aria-label="页面导航"><p>安装目录</p><a href="#railing-example">护栏建模示例</a><a href="#start">开始前确认</a><a href="#install">一键安装</a><a href="#model">模型配置</a><a href="#verify">验证安装</a><a href="#faq">常见问题</a></nav><article class="content">
+<section id="railing-example" aria-labelledby="railing-title">
+  <h2 id="railing-title">从现场照片到护栏模型</h2>
+  <p>对照照片，可以看到模型中的立柱、横杆、竖杆和固定底座。</p>
+  <div class="railing-comparison">
+    <figure>
+      <img src="static/railing-photo.png" alt="现场护栏照片，蓝色立柱连接着金属横杆和竖杆" width="184" height="310" loading="lazy">
+      <figcaption>输入照片</figcaption>
+    </figure>
+    <figure>
+      <img src="static/railing-model.png" alt="护栏模型预览，三根立柱之间排列着横杆和竖杆，不同部件以不同颜色展示" width="540" height="430" loading="lazy">
+      <figcaption>生成模型 <span>v1 · 21 个零件</span></figcaption>
+    </figure>
+  </div>
+</section>
+<section id="start"><h2>开始前确认</h2><p class="intro">准备一台 Mac 和自己的模型网关账号。安装脚本会检查 FreeCAD，并引导你完成配置。</p><div class="req"><div><strong>DeepSeek Harness</strong><span>版本需为 <code>&gt;=0.2.2-rc.5 &lt;0.3.0</code>，并已至少打开过一次。</span></div><div><strong>macOS arm64</strong><span>已在 Apple 芯片 Mac 上验证。需要 Python 3.9 或以上版本。</span></div><div><strong>模型网关账号</strong><span>准备支持图片输入和工具调用的 OpenAI 兼容网关地址和 API Key。</span></div><div><strong>完全退出 Harness</strong><span>安装前按 Cmd+Q 退出，避免 <code>dsh plugin</code> 拒绝修改 profile。</span></div></div></section>
 <section id="install"><h2>一键安装</h2><div class="steps"><div class="step"><div class="head"><span class="num">1</span><h3>运行安装命令</h3></div><p>脚本会检查环境；没有 FreeCAD 时询问是否通过 Homebrew 安装；再写入模型配置、安装插件并运行启动检查。</p><div class="code"><header><span>终端</span><button class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash">复制</button></header><pre><code>curl -fsSL https://raw.githubusercontent.com/Sam-run/harness_CAD/main/install.sh | bash</code></pre></div><div class="note"><i>!</i><div><b>先审阅再运行</b><p><code>curl | bash</code> 会直接运行下载脚本。希望先查看时，先下载 <code>install.sh</code>，审阅后执行 <code>bash install.sh</code>。</p></div></div></div><div class="step"><div class="head"><span class="num">2</span><h3>选择 preset</h3></div><p>安装结束后重新启动 DeepSeek Harness。新建会话，在 preset 列表中选择 <strong>AI CAD 设计师</strong>。</p><div class="note success"><i>✓</i><div><b>完成安装</b><p>上传机械图片，或直接描述要建模的零件和尺寸。只上传图片时也会直接开始建模，未给尺寸按常见大小估算。</p></div></div></div></div></section>
 <section id="model"><h2>模型配置</h2><p class="intro">安装脚本会询问这些配置并写入 <code>~/.dsh/.env</code>（权限为 600）。已有值默认保留。</p><div class="table"><table><thead><tr><th>变量</th><th>是否必填</th><th>用途</th></tr></thead><tbody><tr><td><code>llm_url</code></td><td>是</td><td>OpenAI 兼容网关地址，填写至 <code>/v1</code> 等前缀。</td></tr><tr><td><code>llm_model</code></td><td>否</td><td>默认 <code>kimi-k3.1-pro-highspeed</code>。网关使用其他模型名时才填写。</td></tr><tr><td><code>llm_key</code></td><td>是</td><td>API Key，只从环境变量读取，不传给 FreeCAD 执行器。</td></tr><tr><td><code>ai_cad_thinking</code></td><td>否</td><td>设为 <code>enabled</code> 开启深度思考，耗时会明显增加。</td></tr></tbody></table></div><div class="note"><i>!</i><div><b>不要提交密钥</b><p>不要把 API Key 写进项目配置文件或 Git 仓库。修改 <code>~/.dsh/.env</code> 后需要重启 Harness。</p></div></div></section>
 <section id="verify"><h2>验证安装</h2><p class="intro">安装完成后可以运行检查脚本，确认 FreeCAD 和执行器链路能正常启动。</p><div class="code"><header><span>终端</span><button class="copy" data-copy="python3 ~/.dsh/profiles/desktop/node_modules/dsh-ai-cad/scripts/check_env.py">复制</button></header><pre><code>python3 ~/.dsh/profiles/desktop/node_modules/dsh-ai-cad/scripts/check_env.py</code></pre></div><p>第一次建模之前没有常驻执行器是正常的。完成一次建模后，可追加 <code>--running</code> 检查执行器状态。</p></section>
 <section id="faq"><h2>常见问题</h2><ul class="faq"><li><strong>聊天框提示“当前模型不支持图片”</strong><span>这是 Harness 检查会话主模型的结果。请在聊天框切换到支持图片输入的模型，与上面的模型网关配置无关。</span></li><li><strong>发出建模请求后提示“缺少 Kimi 配置”</strong><span>补齐 <code>llm_url</code> 和 API Key 后重启 Harness。<code>llm_model</code> 未设置时会使用默认模型名。</span></li><li><strong>安装时找不到 FreeCAD</strong><span>可同意安装脚本执行 <code>brew install --cask freecad</code>，或手动安装后重试。</span></li><li><strong>想固定插件版本</strong><span>使用 <code>--ref</code> 参数指定完整的 40 位提交号，不要跟随 <code>main</code>。</span></li></ul></section>
-<section class="finish"><h2>现在可以开始第一个 CAD 任务</h2><p>在 AI CAD 设计师会话中上传机械图，或直接描述零件和尺寸。生成后可继续追问修改，模型会保留版本并导出常用 CAD 文件。</p><a href="#top">回到页面顶部</a></section>
+<section class="finish"><h2>现在可以开始第一个 CAD 任务</h2><p>在 AI CAD 设计师会话中上传机械图，或直接描述零件和尺寸。生成后可继续调整尺寸，并导出 FCStd、STEP、STL 和 GLB 文件。户型等扁平建筑模型还可导出 DXF 平面图。</p><a href="#top">回到页面顶部</a></section>
 </article></div></main><footer>AI CAD · DeepSeek Harness preset 安装教程</footer>
 <script>
-(()=>{const root=document.documentElement,theme=document.getElementById('theme'),contactBtn=document.getElementById('contactBtn'),contactPop=document.getElementById('contactPop'),contactQr=document.getElementById('contactQr'),contactCopy=document.getElementById('contactCopy');try{const saved=localStorage.getItem('ai-cad-install-theme');if(saved==='dark'||saved==='light')root.dataset.theme=saved}catch(_){}const label=()=>theme.textContent=root.dataset.theme==='dark'?'切换浅色主题':'切换深色主题';label();theme.addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';try{localStorage.setItem('ai-cad-install-theme',root.dataset.theme)}catch(_){}label()});document.querySelectorAll('[data-copy]').forEach(button=>button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(button.dataset.copy||'');button.dataset.done='1';button.textContent='已复制'}catch(_){button.textContent='请手动复制'}setTimeout(()=>{button.removeAttribute('data-done');button.textContent='复制'},1600)}));const closeContact=()=>{contactPop.hidden=true;contactBtn.setAttribute('aria-expanded','false')};contactBtn.addEventListener('click',event=>{event.stopPropagation();const open=contactPop.hidden;contactPop.hidden=!open;contactBtn.setAttribute('aria-expanded',String(open));if(open&&!contactQr.getAttribute('src'))contactQr.src=contactQr.dataset.src});document.addEventListener('click',event=>{if(!event.target.closest('.contact'))closeContact()});document.addEventListener('keydown',event=>{if(event.key==='Escape')closeContact()});contactCopy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(contactCopy.dataset.copy);contactCopy.textContent='已复制'}catch(_){contactCopy.textContent='请手动复制'}setTimeout(()=>{contactCopy.textContent='复制'},1600)})})();
+  const root = document.documentElement;
+  const theme = document.getElementById('theme');
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  const themeKey = 'ai-cad-install-theme';
+  try {
+    const saved = localStorage.getItem(themeKey);
+    if (saved === 'dark' || saved === 'light') root.dataset.theme = saved;
+  } catch {}
+  function updateTheme() {
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : systemTheme.matches;
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    theme.textContent = dark ? '浅色主题' : '深色主题';
+    theme.setAttribute('aria-label', '切换到' + theme.textContent);
+  }
+  updateTheme();
+  systemTheme.addEventListener('change', updateTheme);
+  theme.addEventListener('click', () => {
+    root.dataset.theme = root.style.colorScheme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(themeKey, root.dataset.theme); } catch {}
+    updateTheme();
+  });
+
+  const contact = document.querySelector('.contact');
+  const contactBtn = document.getElementById('contactBtn');
+  const contactPop = document.getElementById('contactPop');
+  const contactQr = document.getElementById('contactQr');
+  function showContact(open) {
+    contactPop.hidden = !open;
+    contactBtn.setAttribute('aria-expanded', String(open));
+    if (open && !contactQr.hasAttribute('src')) contactQr.src = contactQr.dataset.src;
+  }
+  contactBtn.addEventListener('click', () => showContact(contactPop.hidden));
+  document.addEventListener('click', event => {
+    if (!contact.contains(event.target)) showContact(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !contactPop.hidden) {
+      showContact(false);
+      contactBtn.focus();
+    }
+  });
+
+  document.querySelectorAll('[data-copy]').forEach(button => {
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        button.textContent = '已复制';
+      } catch {
+        button.textContent = '请手动复制';
+      }
+      setTimeout(() => { button.textContent = '复制'; }, 1600);
+    });
+  });
 </script>
 </body>
 </html>
